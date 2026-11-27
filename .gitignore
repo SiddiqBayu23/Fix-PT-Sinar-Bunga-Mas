@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+.firebase/
+firebase-export-*/
+.DS_Store
+*.log
+.env*
+!.env.example
+# Secret penandatangan token sesi konsol (dibuat otomatis oleh server).
+.admin-session-secret
+.admin-accounts.json
