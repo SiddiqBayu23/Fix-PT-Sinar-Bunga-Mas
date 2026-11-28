@@ -95,7 +95,7 @@ export function SbumBadgeIcon({ className = 'w-10 h-10' }: { className?: string 
     <div
       className={`${className} rounded-xl bg-gradient-to-br from-[#F3D16A] via-[#C89312] to-[#986B07] p-[1.5px] shadow-sm shrink-0`}
     >
-      <div className="w-full h-full rounded-[10.5px] bg-gradient-to-b from-[#E5B83E] via-[#C69214] to-[#A6760B] flex items-center justify-center">
+      <div className="w-full h-full rounded-[10.5px] bg-gradient-to-b from-[#E8BE45] via-[#CC9A18] to-[#B8840D] flex items-center justify-center">
         <span className="font-extrabold text-[11px] tracking-tight text-[#0B2453] leading-none">
           SBUM
         </span>

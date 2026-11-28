@@ -17,6 +17,7 @@ import { LoginView } from './shared/LoginView';
 import { ScheduleView } from './roles/karyawan/ScheduleView';
 import { SbumBadgeIcon } from './shared/SbumLogo';
 import { SettingsView } from './shared/SettingsView';
+import { StarryBackdrop } from './shared/StarryBackdrop';
 import { SubmissionsView } from './roles/karyawan/SubmissionsView';
 import { SupervisorDashboardView } from './roles/supervisor/SupervisorDashboardView';
 import { SupervisorPanelView } from './roles/supervisor/SupervisorPanelView';
@@ -138,10 +139,15 @@ function HrisShell() {
   const pendingApprovalsCount = useMemo(
     () =>
       leaves.filter((l) => l.status === 'Menunggu' && canReview(l.uid, l.supervisorUid)).length +
-      overtimes.filter((o) => o.status === 'Menunggu' && canReview(o.uid, o.supervisorUid)).length +
+      overtimes.filter(
+        (o) =>
+          o.status === 'Menunggu' &&
+          canReview(o.uid, o.supervisorUid) &&
+          !(currentUser?.role === 'supervisor' && o.supervisorStatus === 'Disetujui')
+      ).length +
       shiftSwaps.filter((s) => s.status === 'Menunggu' && canReview(s.uid, s.supervisorUid)).length +
       exitClearances.filter((e) => e.status === 'Menunggu' && canReview(e.uid, e.supervisorUid)).length,
-    [leaves, overtimes, shiftSwaps, exitClearances, canReview]
+    [leaves, overtimes, shiftSwaps, exitClearances, canReview, currentUser?.role]
   );
 
   const showToast = (msg: string) => {
@@ -166,11 +172,14 @@ function HrisShell() {
   // Auth Firebase belum selesai dipulihkan atau profil karyawan sedang dimuat.
   if (!authReady || (firebaseUser && !needsEmailVerification && !currentUser)) {
     return (
-      <div className="min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
-        <SbumBadgeIcon className="w-14 h-14" />
-        <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
-          <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
-          <span>Menghubungkan ke Firebase HRIS PT Sinar Bunga Mas...</span>
+      <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
+        <StarryBackdrop />
+        <div className="relative z-10 rounded-3xl bg-white/90 border border-slate-200 px-6 py-5 shadow-lg flex flex-col items-center gap-3.5">
+          <SbumBadgeIcon className="w-14 h-14" />
+          <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
+            <span>Menghubungkan ke Firebase HRIS PT Sinar Bunga Mas...</span>
+          </div>
         </div>
       </div>
     );
@@ -194,14 +203,15 @@ function HrisShell() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col">
+    <div className="relative min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col">
+      <StarryBackdrop />
       <HeaderBar
         activeTab={safeActiveTab}
         onSelectTab={handleSelectTab}
         pendingCount={pendingApprovalsCount}
       />
 
-      <main className="flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 lg:w-[92%] max-w-[1900px] pt-5 pb-24 lg:pb-10">
+      <main className="relative z-10 flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 lg:w-[92%] max-w-[1900px] pt-5 pb-24 lg:pb-10">
         {toast && (
           <div
             role="status"
@@ -277,6 +287,14 @@ function HrisShell() {
           <DocumentsView
             activeSubTab={documentSubTab}
             onChangeSubTab={setDocumentSubTab}
+            onOpenAdminContractManager={
+              isHrd
+                ? () => {
+                    setHrdSubTab('kontrak');
+                    handleSelectTab('hrd');
+                  }
+                : undefined
+            }
           />
         )}
 

@@ -9,12 +9,15 @@ import {
   Clock,
   Download,
   ExternalLink,
+  FileBadge2,
   FileSpreadsheet,
   IdCard,
-  Plus,
+  MapPin,
+  Paperclip,
   Search,
   ShieldAlert,
   ShieldCheck,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -22,40 +25,39 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { AttendanceLocationMap } from '../../shared/AttendanceLocationMap';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
-import {
-  ROLE_LABELS,
-  type Division,
-  type ShiftCode,
-  type UserRole,
-} from '../../types/hris';
+import { ROLE_LABELS } from '../../types/hris';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
-  defaultShiftForDivision,
+  checkLeaveBackupCoverage,
   formatDuration,
   formatRupiah,
   isIsoDateWithinRange,
-  resolveDivisionShiftRule,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
+import { AttendanceLocationSettingsPanel } from './AttendanceLocationSettingsPanel';
+import { AdminContractPanel } from './AdminContractPanel';
 import { AdminPayrollPanel } from './AdminPayrollPanel';
 import { EmployeeDetailPage } from './EmployeeDetailPage';
 import { ExportAllPanel } from './ExportAllPanel';
 import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
+import { NewEmployeePage } from './NewEmployeePage';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
-
 export type HrdSubTab =
   | 'persetujuan'
   | 'karyawan'
+  | 'input-karyawan'
   | 'absensi'
   | 'jadwal'
   | 'payroll'
+  | 'lokasi'
+  | 'kontrak'
   | 'divisi'
   | 'supervisor'
   | 'export';
-
 interface HrdViewProps {
   activeSubTab?: HrdSubTab;
   onChangeSubTab?: (tab: HrdSubTab) => void;
@@ -76,6 +78,7 @@ export function HrdView({
   onCloseDetail,
 }: HrdViewProps = {}) {
   const {
+    attendanceLocation,
     currentUser,
     employees,
     attendance,
@@ -83,6 +86,7 @@ export function HrdView({
     overtimes,
     shiftSwaps,
     exitClearances,
+    schedules,
     localPhotos,
     divisions,
     validateAttendance,
@@ -91,9 +95,7 @@ export function HrdView({
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
-    addEmployeeByHrd,
     isFirebaseSynced,
-    divisionShiftRules,
     shiftTemplateFor,
   } = useHris();
 
@@ -108,31 +110,25 @@ export function HrdView({
   const appliedSearchSeed = useRef(employeeSearchSeed);
   const [divisionFilter, setDivisionFilter] = useState<string>('ALL');
   const [notice, setNotice] = useState<string | null>(null);
-  const [submittingEmp, setSubmittingEmp] = useState(false);
-
   // Panel supervisor yang sedang dipantau Admin HRD (kosong = supervisor pertama)
   const [panelSupervisorUid, setPanelSupervisorUid] = useState<string>('');
 
   // Photo modal preview
   const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
+  const [mapPreview, setMapPreview] = useState<{
+    employeeName: string;
+    date: string;
+    lat: number;
+    lng: number;
+    distanceMeters: number;
+    address: string;
+  } | null>(null);
+  const [leaveBackupChoice, setLeaveBackupChoice] = useState<Record<string, string>>({});
 
   // Attendance validation status filter
   const [attendanceValidationFilter, setAttendanceValidationFilter] = useState<
     'ALL' | 'Menunggu' | 'Valid' | 'Ditolak'
   >('ALL');
-
-  // Simple Email-Based Add Employee form state
-  const [showAddEmp, setShowAddEmp] = useState(false);
-  const [empForm, setEmpForm] = useState({
-    email: '',
-    name: '',
-    position: '',
-    division: (divisions[0] ?? '') as Division,
-    shiftCode: defaultShiftForDivision(divisions[0] ?? 'HRD', divisionShiftRules),
-    role: 'employee' as UserRole,
-    supervisorUid: '',
-    initialPassword: '',
-  });
 
   // Tombol akses cepat karyawan mengisi kolom pencarian tabel data karyawan.
   useEffect(() => {
@@ -140,10 +136,6 @@ export function HrdView({
     appliedSearchSeed.current = employeeSearchSeed;
     if (employeeSearchSeed) setSearchEmp(employeeSearchSeed);
   }, [employeeSearchSeed]);
-
-  /** Shift yang diizinkan untuk satu divisi (aturan jam kerja per divisi). */
-  const allowedShiftCodesFor = (division: Division): ShiftCode[] =>
-    resolveDivisionShiftRule(division, divisionShiftRules).allowedShiftCodes;
 
   const showToast = (msg: string) => {
     setNotice(msg);
@@ -170,10 +162,6 @@ export function HrdView({
     const supervisor = employees.find((e) => e.uid === supervisorUid);
     return supervisor ? ` • atasan: ${supervisor.name}` : ' • langsung ke HRD';
   };
-
-  /** Supervisor aktif pada satu divisi (kandidat atasan langsung). */
-  const divisionSupervisors = (division: Division) =>
-    employees.filter((e) => e.role === 'supervisor' && e.division === division);
 
   /** Semua supervisor untuk pemantauan panel oleh Admin HRD. */
   const supervisors = useMemo(
@@ -213,44 +201,6 @@ export function HrdView({
     showToast(`File Excel rekap absensi (${attendance.length} baris) berhasil diunduh.`);
   };
 
-  const activeFormDivision = divisions.includes(empForm.division)
-    ? empForm.division
-    : (divisions[0] ?? '');
-
-  const handleAddEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmittingEmp(true);
-    try {
-      const res = await addEmployeeByHrd({
-        ...empForm,
-        division: activeFormDivision,
-      });
-      if (!res.ok) {
-        showToast(res.error);
-        return;
-      }
-      const nextDiv = divisions[0] ?? '';
-      setShowAddEmp(false);
-      setEmpForm({
-        email: '',
-        name: '',
-        position: '',
-        division: nextDiv,
-        shiftCode: defaultShiftForDivision(nextDiv || 'HRD', divisionShiftRules),
-        role: 'employee',
-        supervisorUid: '',
-        initialPassword: '',
-      });
-      showToast(
-        isFirebaseSynced
-          ? `Karyawan ${res.employee.name} (${res.employee.nik}) dibuat. Akun login aktif setelah email verifikasi diklik karyawan.`
-          : `Karyawan ${res.employee.name} (${res.employee.nik}) ditambahkan ke direktori (mode demo, belum ada akun Firebase).`
-      );
-    } finally {
-      setSubmittingEmp(false);
-    }
-  };
-
   const detailEmployee = detailUid ? employees.find((emp) => emp.uid === detailUid) ?? null : null;
 
   /** Nama atasan langsung; kosong berarti pengajuan langsung ke HRD. */
@@ -262,6 +212,23 @@ export function HrdView({
       <EmployeeDetailPage
         employee={detailEmployee}
         onBack={() => onCloseDetail?.()}
+        onShowToast={showToast}
+      />
+    );
+  }
+
+  if (subTab === 'input-karyawan') {
+    return (
+      <NewEmployeePage
+        onBack={() => setSubTab('karyawan')}
+        onCreated={(emp) => {
+          setSubTab('karyawan');
+          showToast(
+            isFirebaseSynced
+              ? `Karyawan ${emp.name} (${emp.nik}) dibuat. Akun login aktif setelah email verifikasi diklik karyawan.`
+              : `Karyawan ${emp.name} (${emp.nik}) ditambahkan ke direktori (mode demo, belum ada akun Firebase).`
+          );
+        }}
         onShowToast={showToast}
       />
     );
@@ -300,7 +267,7 @@ export function HrdView({
       {/* HRD Sub-Tab Navigation */}
       <div
         ref={subNavRef}
-        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5"
+        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5"
       >
         {subNavPill && (
           <span
@@ -342,9 +309,19 @@ export function HrdView({
               icon: <Wallet className="w-4 h-4 shrink-0" />,
             },
             {
+              id: 'kontrak',
+              label: 'PKO / PKWT',
+              icon: <FileBadge2 className="w-4 h-4 shrink-0" />,
+            },
+            {
               id: 'divisi',
               label: 'Kelola Divisi',
               icon: <Building2 className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'lokasi',
+              label: 'Lokasi Presensi',
+              icon: <MapPin className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'supervisor',
@@ -404,31 +381,40 @@ export function HrdView({
               <div className="space-y-2.5">
                 {leaves.map((lv) => {
                   const emp = employees.find((e) => e.uid === lv.uid);
-                  const sup = lv.supervisorUid ? employees.find((e) => e.uid === lv.supervisorUid) : null;
-                  const isSupPending = lv.supervisorUid && lv.supervisorStatus !== 'Disetujui';
+                  const coverage = checkLeaveBackupCoverage({
+                    uid: lv.uid,
+                    division: lv.division,
+                    startDate: lv.startDate,
+                    endDate: lv.endDate,
+                    schedules,
+                    employees,
+                  });
+                  const chosenUid = leaveBackupChoice[lv.id] ?? '';
+                  const resolvedBackupName =
+                    (chosenUid ? employees.find((e) => e.uid === chosenUid)?.name : '') ||
+                    lv.backupName ||
+                    coverage.primaryBackupName;
+                  const hasBackup = Boolean(resolvedBackupName);
+                  const divisionColleagues = employees.filter(
+                    (e) => e.division === lv.division && e.uid !== lv.uid && e.active
+                  );
 
-                  let statusBadgeText = 'Menunggu';
-                  let statusBadgeClass = 'bg-amber-100 text-amber-800';
+                  let statusBadgeText = '⏳ Menunggu HRD / Supervisor';
+                  let statusBadgeClass = 'bg-amber-50 text-amber-800 border border-amber-300';
 
                   if (lv.status === 'Disetujui') {
-                    statusBadgeText = '✅ ACC Lengkap (Disetujui)';
+                    statusBadgeText = `✅ Disetujui (${lv.reviewedBy || 'HRD / Supervisor'})`;
                     statusBadgeClass = 'bg-emerald-100 text-emerald-800';
                   } else if (lv.status === 'Ditolak') {
                     statusBadgeText = `❌ Ditolak (${lv.reviewedBy || 'Atasan'})`;
                     statusBadgeClass = 'bg-rose-100 text-rose-800';
-                  } else if (isSupPending) {
-                    statusBadgeText = `⏳ Belum ACC: Supervisor (${sup?.name || 'Supervisor'})`;
-                    statusBadgeClass = 'bg-amber-50 text-amber-800 border border-amber-300';
-                  } else {
-                    statusBadgeText = `⏳ Menunggu ACC Final: Admin HRD`;
-                    statusBadgeClass = 'bg-blue-50 text-blue-800 border border-blue-300';
                   }
 
                   return (
                     <ApprovalCard
                       key={lv.id}
                       title={`${lv.employeeName} (${lv.nik})`}
-                      meta={`${lv.type} • ${lv.startDate} s/d ${lv.endDate} • ${lv.days} hari • ${lv.division}${routingLabel(lv.supervisorUid ?? '')} • Sisa Kuota: ${emp?.leaveQuota ?? 12} hari`}
+                      meta={`${lv.type} • ${lv.startDate} s/d ${lv.endDate} • ${lv.days} hari • ${lv.division}${routingLabel(lv.supervisorUid ?? '')} • ${lv.type === 'Cuti Tahunan' ? `Sisa Kuota: ${emp?.leaveQuota ?? 12} hari` : 'Tidak potong kuota cuti'}`}
                       status={lv.status}
                       statusBadge={
                         <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full whitespace-nowrap ${statusBadgeClass}`}>
@@ -436,10 +422,81 @@ export function HrdView({
                         </span>
                       }
                       reason={lv.reason}
-                      approveLabel="ACC &amp; Setujui Final"
+                      extraContent={
+                        <div className="space-y-2 pt-1">
+                          <div
+                            className={`rounded-xl border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                              hasBackup
+                                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5 font-bold">
+                              {hasBackup ? (
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              ) : (
+                                <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              )}
+                              {lv.type === 'Izin Sakit' && lv.backupActivated && resolvedBackupName
+                                ? `Izin Sakit • Pengganti Langsung Aktif: ${resolvedBackupName}`
+                                : hasBackup
+                                  ? `Backup Pengganti: ${resolvedBackupName}`
+                                  : 'Belum ada backup pengganti terjadwal pada tanggal ini'}
+                            </span>
+                          </div>
+                          {lv.status === 'Menunggu' &&
+                            !lv.backupName &&
+                            !coverage.hasScheduledBackup &&
+                            divisionColleagues.length > 0 && (
+                              <select
+                                aria-label={`Pilih pengganti untuk ${lv.employeeName}`}
+                                value={chosenUid}
+                                onChange={(e) =>
+                                  setLeaveBackupChoice((prev) => ({
+                                    ...prev,
+                                    [lv.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#0B2453]"
+                              >
+                                <option value="">-- Pilih Pengganti Satu Divisi (Opsional) --</option>
+                                {divisionColleagues.map((col) => (
+                                  <option key={col.uid} value={col.uid}>
+                                    {col.name} ({col.nik})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          {lv.attachmentUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPhotoPreview({
+                                  url: lv.attachmentUrl!,
+                                  title: `Lampiran ${lv.type} — ${lv.employeeName}`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0B2453] hover:text-[#C69214] cursor-pointer"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                              <span>Lihat Lampiran Gambar</span>
+                            </button>
+                          )}
+                        </div>
+                      }
+                      approveLabel="Setujui Izin/Cuti"
                       onApprove={() => {
-                        void reviewLeave(lv.id, 'Disetujui').then(() =>
-                          showToast(`Izin/Cuti ${lv.employeeName} disetujui (ACC Final HRD).`)
+                        const selectedEmp = chosenUid
+                          ? employees.find((e) => e.uid === chosenUid)
+                          : null;
+                        void reviewLeave(
+                          lv.id,
+                          'Disetujui',
+                          selectedEmp
+                            ? { uid: selectedEmp.uid, name: selectedEmp.name }
+                            : undefined
+                        ).then(() =>
+                          showToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
                         );
                       }}
                       onReject={() => {
@@ -472,25 +529,68 @@ export function HrdView({
                 </p>
               )}
 
-              {overtimes.map((ot) => (
-                <ApprovalCard
-                  key={ot.id}
-                  title={`Lembur: ${ot.employeeName} (${ot.nik})`}
-                  meta={`${ot.date} • ${ot.startTime}-${ot.endTime} • ${ot.hours} jam • ${formatRupiah(ot.estimatedPay)} • ${ot.division}${routingLabel(ot.supervisorUid ?? '')}`}
-                  status={ot.status}
-                  reason={ot.reason}
-                  onApprove={() => {
-                    void reviewOvertime(ot.id, 'Disetujui').then(() =>
-                      showToast(`Lembur ${ot.employeeName} disetujui.`)
-                    );
-                  }}
-                  onReject={() => {
-                    void reviewOvertime(ot.id, 'Ditolak').then(() =>
-                      showToast(`Lembur ${ot.employeeName} ditolak.`)
-                    );
-                  }}
-                />
-              ))}
+              {overtimes.map((ot) => {
+                const sup = ot.supervisorUid
+                  ? employees.find((e) => e.uid === ot.supervisorUid)
+                  : null;
+                const supNeedsApproval = Boolean(
+                  ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus !== 'Disetujui'
+                );
+                const supApproved = Boolean(
+                  ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus === 'Disetujui'
+                );
+                return (
+                  <div key={ot.id} className="space-y-1.5">
+                    {supNeedsApproval && (
+                      <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
+                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>
+                          Tahap 1: Lembur wajib disetujui Atasan (
+                          <strong>{sup?.name ?? 'Supervisor'}</strong>) terlebih dahulu sebelum ACC final HRD.
+                        </span>
+                      </div>
+                    )}
+                    {supApproved && (
+                      <div className="text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          Tahap 1 Selesai: Disetujui Atasan (
+                          <strong>{ot.supervisorReviewedBy ?? sup?.name ?? 'Supervisor'}</strong>). Siap ACC final HRD.
+                        </span>
+                      </div>
+                    )}
+                    <ApprovalCard
+                      title={`Lembur: ${ot.employeeName} (${ot.nik})`}
+                      meta={`${ot.date} • ${ot.startTime}-${ot.endTime} • ${ot.hours} jam • ${formatRupiah(ot.estimatedPay)} • ${ot.division}${routingLabel(ot.supervisorUid ?? '')}`}
+                      status={ot.status}
+                      reason={ot.reason}
+                      approveLabel={supNeedsApproval ? 'Menunggu Atasan' : 'Setujui'}
+                      onApprove={
+                        supNeedsApproval
+                          ? undefined
+                          : () => {
+                              void reviewOvertime(ot.id, 'Disetujui').then((res) =>
+                                showToast(
+                                  res.ok
+                                    ? `Lembur ${ot.employeeName} disetujui.`
+                                    : (res.error ?? 'Lembur gagal disetujui.')
+                                )
+                              );
+                            }
+                      }
+                      onReject={() => {
+                        void reviewOvertime(ot.id, 'Ditolak').then((res) =>
+                          showToast(
+                            res.ok
+                              ? `Lembur ${ot.employeeName} ditolak.`
+                              : (res.error ?? 'Lembur gagal ditolak.')
+                          )
+                        );
+                      }}
+                    />
+                  </div>
+                );
+              })}
 
               {shiftSwaps.map((sw) => {
                 const peerNeedsApproval = Boolean(sw.targetUid && sw.peerStatus === 'Menunggu');
@@ -616,134 +716,14 @@ export function HrdView({
 
             <button
               type="button"
-              onClick={() => setShowAddEmp((v) => !v)}
+              onClick={() => setSubTab('input-karyawan')}
               className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Karyawan (Email)</span>
+              <UserPlus className="w-4 h-4" />
+              <span>Input Karyawan Baru</span>
             </button>
           </div>
 
-          {showAddEmp && (
-            <form
-              onSubmit={(e) => void handleAddEmployee(e)}
-              className="rounded-2xl border border-[#C69214]/40 bg-[#FFFBEB]/60 p-4 space-y-3"
-            >
-              <p className="text-xs font-semibold text-[#784B08]">
-                Cukup masukkan email aktif, kata sandi awal, dan data dasar karyawan. NIK dibuat
-                otomatis berdasarkan divisi, dan email verifikasi dikirim ke karyawan tersebut.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
-                  type="email"
-                  required
-                  placeholder="Email Aktif (mis. budi@gmail.com)"
-                  value={empForm.email}
-                  onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  placeholder="Kata Sandi Awal (min. 6 karakter)"
-                  aria-label="Kata sandi awal akun login karyawan"
-                  value={empForm.initialPassword}
-                  onChange={(e) => setEmpForm({ ...empForm, initialPassword: e.target.value })}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Nama Lengkap"
-                  value={empForm.name}
-                  onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="Jabatan (opsional)"
-                  value={empForm.position}
-                  onChange={(e) => setEmpForm({ ...empForm, position: e.target.value })}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                />
-                <select
-                  aria-label="Pilih divisi karyawan baru"
-                  value={activeFormDivision}
-                  onChange={(e) => {
-                    const nextDivision = e.target.value as Division;
-                    setEmpForm({
-                      ...empForm,
-                      division: nextDivision,
-                      supervisorUid: '',
-                      role:
-                        nextDivision === 'HRD' || empForm.role !== 'hrd' ? empForm.role : 'employee',
-                      shiftCode: defaultShiftForDivision(nextDivision, divisionShiftRules),
-                    });
-                  }}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                >
-                  {divisions.length === 0 ? (
-                    <option value="">-- Buat divisi dulu di Kelola Divisi --</option>
-                  ) : (
-                    divisions.map((div) => (
-                      <option key={div} value={div}>
-                        {div}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <select
-                  aria-label="Pilih peran karyawan baru"
-                  value={empForm.role}
-                  onChange={(e) =>
-                    setEmpForm({ ...empForm, role: e.target.value as UserRole, supervisorUid: '' })
-                  }
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                >
-                  <option value="employee">Karyawan</option>
-                  <option value="supervisor">Supervisor</option>
-                  {activeFormDivision === 'HRD' && <option value="hrd">Admin HRD</option>}
-                </select>
-                <select
-                  aria-label="Pilih atasan langsung karyawan baru"
-                  value={empForm.supervisorUid}
-                  onChange={(e) => setEmpForm({ ...empForm, supervisorUid: e.target.value })}
-                  disabled={empForm.role !== 'employee'}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs disabled:bg-slate-100 disabled:text-slate-400"
-                >
-                  <option value="">Tanpa atasan (langsung HRD)</option>
-                  {divisionSupervisors(activeFormDivision).map((sup) => (
-                    <option key={sup.uid} value={sup.uid}>
-                      {sup.name} — {sup.position}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Pilih shift karyawan baru"
-                  value={empForm.shiftCode}
-                  onChange={(e) => setEmpForm({ ...empForm, shiftCode: e.target.value as ShiftCode })}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs"
-                >
-                  {allowedShiftCodesFor(activeFormDivision || 'HRD').map((code) => {
-                    const tpl = shiftTemplateFor(code, activeFormDivision || 'HRD');
-                    return (
-                      <option key={code} value={code}>
-                        {tpl.name} ({tpl.startTime}–{tpl.endTime})
-                      </option>
-                    );
-                  })}
-                </select>
-                <button
-                  type="submit"
-                  disabled={submittingEmp || divisions.length === 0 || !activeFormDivision}
-                  className="h-10 rounded-xl bg-[#0B2453] text-white text-xs font-bold hover:bg-[#163A7A] cursor-pointer disabled:opacity-60"
-                >
-                  {submittingEmp ? 'Menyimpan...' : 'Buat Akun & Simpan'}
-                </button>
-              </div>
-            </form>
-          )}
 
           {filteredEmployees.length === 0 && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-1">
@@ -947,7 +927,7 @@ export function HrdView({
               onClick={() => setAttendanceValidationFilter('Menunggu')}
               className={`h-8 px-3 rounded-lg transition-all cursor-pointer ${
                 attendanceValidationFilter === 'Menunggu'
-                  ? 'bg-amber-600 text-white'
+                  ? 'bg-amber-700 text-white'
                   : 'bg-slate-100 text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -960,7 +940,7 @@ export function HrdView({
               onClick={() => setAttendanceValidationFilter('Valid')}
               className={`h-8 px-3 rounded-lg transition-all cursor-pointer ${
                 attendanceValidationFilter === 'Valid'
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-emerald-700 text-white'
                   : 'bg-slate-100 text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -1092,20 +1072,39 @@ export function HrdView({
                             <div className="text-slate-700 truncate font-medium">
                               {rec.clockInAddress || 'Area Kantor Pusat'}
                             </div>
-                            <div className="text-[10px] text-slate-500 font-mono flex items-center gap-2">
+                            <div className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-2">
                               <span>
                                 {rec.clockInLat.toFixed(4)}, {rec.clockInLng.toFixed(4)} ({rec.clockInDistanceMeters}m)
                               </span>
                               {rec.clockInLat !== 0 && (
-                                <a
-                                  href={`https://www.google.com/maps?q=${rec.clockInLat},${rec.clockInLng}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-blue-600 hover:underline inline-flex items-center gap-0.5"
-                                >
-                                  <span>Maps</span>
-                                  <ExternalLink className="w-2.5 h-2.5" />
-                                </a>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setMapPreview({
+                                        employeeName: rec.employeeName,
+                                        date: rec.date,
+                                        lat: rec.clockInLat,
+                                        lng: rec.clockInLng,
+                                        distanceMeters: rec.clockInDistanceMeters,
+                                        address: rec.clockInAddress || 'Lokasi Absen',
+                                      })
+                                    }
+                                    className="text-[#0B2453] hover:text-[#C69214] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                                  >
+                                    <MapPin className="w-2.5 h-2.5" />
+                                    <span>Peta</span>
+                                  </button>
+                                  <a
+                                    href={`https://www.google.com/maps?q=${rec.clockInLat},${rec.clockInLng}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-blue-600 hover:underline inline-flex items-center gap-0.5"
+                                  >
+                                    <span>Maps</span>
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </a>
+                                </>
                               )}
                             </div>
                           </td>
@@ -1139,7 +1138,7 @@ export function HrdView({
                                     showToast(`Absensi ${rec.employeeName} divalidasi Valid.`)
                                   );
                                 }}
-                                className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Check className="w-3 h-3" /> Valid
                               </button>
@@ -1172,8 +1171,14 @@ export function HrdView({
       {/* SUBTAB 5: SLIP GAJI PER KARYAWAN */}
       {subTab === 'payroll' && <AdminPayrollPanel onShowToast={showToast} />}
 
+      {/* SUBTAB 6: KELOLA KONTRAK PKO / PKWT PER KARYAWAN */}
+      {subTab === 'kontrak' && <AdminContractPanel onShowToast={showToast} />}
+
       {/* SUBTAB 5: KELOLA DIVISI */}
       {subTab === 'divisi' && (<DivisiShiftPanel onShowToast={showToast} />)}
+
+      {/* SUBTAB 5b: PENGATURAN LOKASI & RADIUS PRESENSI */}
+      {subTab === 'lokasi' && <AttendanceLocationSettingsPanel onShowToast={showToast} />}
 
       {/* SUBTAB 5: PANEL SUPERVISOR */}
       {subTab === 'supervisor' && (
@@ -1252,6 +1257,50 @@ export function HrdView({
                 alt="Foto Selfie"
                 className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Preview Peta Absensi Karyawan */}
+      {mapPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200">
+            <div className="bg-[#0B2453] p-4 text-white flex items-center justify-between">
+              <div className="min-w-0 pr-2">
+                <h3 className="text-sm font-bold truncate">
+                  Peta Presensi — {mapPreview.employeeName}
+                </h3>
+                <p className="text-[11px] text-white/75 truncate">
+                  {mapPreview.date} &bull; Jarak {mapPreview.distanceMeters} m dari titik pusat
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapPreview(null)}
+                aria-label="Tutup peta"
+                className="p-1 rounded-lg text-white/70 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-2.5">
+              <AttendanceLocationMap
+                centerLat={attendanceLocation.lat}
+                centerLng={attendanceLocation.lng}
+                radiusMeters={attendanceLocation.radiusMeters}
+                centerLabel={attendanceLocation.name}
+                employeeLat={mapPreview.lat}
+                employeeLng={mapPreview.lng}
+                employeeLabel={`${mapPreview.employeeName} (${mapPreview.distanceMeters}m)`}
+                withinRadius={mapPreview.distanceMeters <= attendanceLocation.radiusMeters}
+                heightClass="h-72"
+              />
+              <p className="text-xs text-slate-600">{mapPreview.address}</p>
             </div>
           </div>
         </div>

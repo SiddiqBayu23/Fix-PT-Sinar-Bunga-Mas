@@ -8,8 +8,8 @@ import {
   X,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import { AttendanceLocationMap } from './AttendanceLocationMap';
 import {
-  OFFICE_COORDS,
   calculateDistanceMeters,
   renderWatermarkedPhoto,
 } from '../utils/hrisLogic';
@@ -21,7 +21,14 @@ interface AttendanceModalProps {
 }
 
 export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalProps) {
-  const { currentUser, wibNow, recordClockIn, recordClockOut, currentLeaveToday } = useHris();
+  const {
+    currentUser,
+    wibNow,
+    recordClockIn,
+    recordClockOut,
+    currentLeaveToday,
+    attendanceLocation,
+  } = useHris();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -86,10 +93,10 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
     setGpsStatus('loading');
     if (!navigator.geolocation) {
       setCoords({
-        lat: OFFICE_COORDS.lat,
-        lng: OFFICE_COORDS.lng,
-        address: OFFICE_COORDS.name,
-        distanceMeters: 12,
+        lat: attendanceLocation.lat,
+        lng: attendanceLocation.lng,
+        address: attendanceLocation.name,
+        distanceMeters: 0,
         source: 'simulated',
       });
       setGpsStatus('fallback');
@@ -99,13 +106,18 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
       (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        const dist = calculateDistanceMeters(lat, lng, OFFICE_COORDS.lat, OFFICE_COORDS.lng);
+        const dist = calculateDistanceMeters(
+          lat,
+          lng,
+          attendanceLocation.lat,
+          attendanceLocation.lng
+        );
         setCoords({
           lat,
           lng,
           address:
-            dist <= OFFICE_COORDS.maxRadiusMeters
-              ? OFFICE_COORDS.name
+            dist <= attendanceLocation.radiusMeters
+              ? attendanceLocation.name
               : 'Lokasi Lapangan Terdeteksi GPS',
           distanceMeters: dist,
           source: 'gps',
@@ -114,10 +126,10 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
       },
       () => {
         setCoords({
-          lat: OFFICE_COORDS.lat,
-          lng: OFFICE_COORDS.lng,
-          address: OFFICE_COORDS.name,
-          distanceMeters: 15,
+          lat: attendanceLocation.lat,
+          lng: attendanceLocation.lng,
+          address: attendanceLocation.name,
+          distanceMeters: 0,
           source: 'simulated',
         });
         setGpsStatus('fallback');
@@ -128,19 +140,24 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
 
   useEffect(() => {
     acquireGps();
-  }, []);
+  }, [attendanceLocation.lat, attendanceLocation.lng, attendanceLocation.radiusMeters, attendanceLocation.name]);
 
   if (!currentUser) return null;
+
+  const isOutsideRadius = Boolean(
+    coords &&
+      attendanceLocation.enforceRadius &&
+      coords.distanceMeters > attendanceLocation.radiusMeters
+  );
 
   const handleCapturePhoto = () => {
     setError(null);
     const activeCoords = coords ?? {
-      lat: OFFICE_COORDS.lat,
-      lng: OFFICE_COORDS.lng,
-      address: OFFICE_COORDS.name,
-      distanceMeters: 15,
+      lat: attendanceLocation.lat,
+      lng: attendanceLocation.lng,
+      address: attendanceLocation.name,
+      distanceMeters: 0,
     };
-
     const dataUrl = renderWatermarkedPhoto({
       video: cameraState === 'live' ? videoRef.current : null,
       employeeName: currentUser.name,
@@ -260,18 +277,44 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
             </div>
 
             {coords ? (
-              <div className="text-xs text-slate-700 space-y-1">
-                <div className="font-semibold text-slate-900">{coords.address}</div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono tabular-nums">
-                  <span>
-                    Koordinat: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
-                  </span>
-                  <span>&bull;</span>
-                  <span>
-                    Jarak Kantor: {coords.distanceMeters}m{' '}
-                    {gpsStatus === 'fallback' ? '(GPS Terkalibrasi SBM)' : '(GPS Akurat)'}
-                  </span>
+              <div className="space-y-2.5">
+                <div className="text-xs text-slate-700 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{coords.address}</span>
+                    <span
+                      className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                        isOutsideRadius
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      }`}
+                    >
+                      {isOutsideRadius
+                        ? `Di luar radius (${coords.distanceMeters} m > ${attendanceLocation.radiusMeters} m)`
+                        : `Dalam radius (${coords.distanceMeters} m / maks ${attendanceLocation.radiusMeters} m)`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono tabular-nums">
+                    <span>
+                      Koordinat: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                    </span>
+                    <span>&bull;</span>
+                    <span>
+                      Jarak Titik Pusat: {coords.distanceMeters}m{' '}
+                      {gpsStatus === 'fallback' ? '(GPS Terkalibrasi SBM)' : '(GPS Akurat)'}
+                    </span>
+                  </div>
                 </div>
+                <AttendanceLocationMap
+                  centerLat={attendanceLocation.lat}
+                  centerLng={attendanceLocation.lng}
+                  radiusMeters={attendanceLocation.radiusMeters}
+                  centerLabel={attendanceLocation.name}
+                  employeeLat={coords.lat}
+                  employeeLng={coords.lng}
+                  employeeLabel={gpsStatus === 'fallback' ? 'Lokasi Terkalibrasi' : 'Posisi GPS Anda'}
+                  withinRadius={!isOutsideRadius}
+                  heightClass="h-44"
+                />
               </div>
             ) : (
               <div className="text-xs text-slate-500">Mendeteksi sinyal GPS perangkat...</div>
@@ -359,7 +402,7 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                   </button>
                   <button
                     type="button"
-                    disabled={submitting || Boolean(currentLeaveToday)}
+                    disabled={submitting || Boolean(currentLeaveToday) || isOutsideRadius}
                     onClick={handleConfirm}
                     className={`flex-1 h-11 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer ${
                       mode === 'in'
@@ -371,11 +414,13 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                     <span>
                       {currentLeaveToday
                         ? 'Sedang Izin/Cuti — Diblokir'
-                        : submitting
-                          ? 'Menyimpan...'
-                          : mode === 'in'
-                            ? 'Kirim Absen Masuk'
-                            : 'Kirim Absen Pulang'}
+                        : isOutsideRadius
+                          ? 'Di Luar Radius Presensi'
+                          : submitting
+                            ? 'Menyimpan...'
+                            : mode === 'in'
+                              ? 'Kirim Absen Masuk'
+                              : 'Kirim Absen Pulang'}
                     </span>
                   </button>
                 </div>

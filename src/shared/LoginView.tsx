@@ -6,12 +6,15 @@ import {
   KeyRound,
   LogOut,
   Mail,
+  Moon,
   RefreshCw,
   ShieldCheck,
+  Sun,
   Zap,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import { SbumFullLogo } from './SbumLogo';
+import { StarryBackdrop } from './StarryBackdrop';
 
 interface LoginViewProps {
   onLoginSuccess: () => void;
@@ -28,6 +31,8 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     firebaseUser,
     needsEmailVerification,
     accountDisabledNotice,
+    theme,
+    toggleTheme,
     loginWithEmail,
     loginWithGoogle,
     sendResetPassword,
@@ -142,10 +147,25 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#F4F7FB] flex items-center justify-center p-3 sm:p-6 lg:p-8">
-      <main className="w-full max-w-5xl mx-auto">
+    <div className="relative min-h-screen w-full bg-[#F4F7FB] flex items-center justify-center p-3 sm:p-6 lg:p-8">
+      <StarryBackdrop />
+      <main className="relative z-10 w-full max-w-5xl mx-auto space-y-3">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Ganti Light Mode atau Night Mode"
+            className="h-9 px-3.5 rounded-full bg-white/95 border border-slate-200 text-xs font-extrabold text-[#0B2453] shadow-xs inline-flex items-center gap-1.5 hover:border-[#C69214] transition-colors cursor-pointer"
+          >
+            {theme === 'dark' ? (
+              <Moon className="w-3.5 h-3.5 text-[#C69214]" />
+            ) : (
+              <Sun className="w-3.5 h-3.5 text-[#C69214]" />
+            )}
+            <span>{theme === 'dark' ? 'Night Mode' : 'Light Mode'}</span>
+          </button>
+        </div>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-          {/* Brand panel */}
           <section className="lg:col-span-7 rounded-3xl bg-gradient-to-br from-[#0B2453] via-[#12305F] to-[#0B2453] text-white p-7 sm:p-9 flex flex-col justify-between gap-8 shadow-xl">
             <div className="space-y-5">
               <SbumFullLogo className="items-start" onDark />
@@ -175,7 +195,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               </li>
             </ul>
 
-            <div className="text-[11px] text-white/40">
+            <div className="text-[11px] text-white/60">
               PT Sinar Bunga Mas &bull; One Stop Business Services
             </div>
           </section>

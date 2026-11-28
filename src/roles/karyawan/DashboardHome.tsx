@@ -159,7 +159,7 @@ export function DashboardHome({
       label: 'Profil Saya',
       icon: <User className="w-6 h-6 text-[#0B2453]" />,
       iconBg: 'bg-sky-50',
-      onClick: () => onNavigateDocument('profil'),
+      onClick: () => onNavigateTab('pengaturan'),
     },
   ];
 
@@ -454,7 +454,7 @@ export function DashboardHome({
             </div>
             <button
               type="button"
-              onClick={() => onNavigateDocument('profil')}
+              onClick={() => onNavigateTab('pengaturan')}
               className="text-xs font-bold text-[#C69214] hover:text-[#0B2453] transition-colors cursor-pointer"
             >
               Lihat Profil &rarr;

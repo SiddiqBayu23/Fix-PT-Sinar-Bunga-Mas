@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Camera, ImagePlus, KeyRound, Loader2, Moon, Palette, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Camera, ImagePlus, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../firebase';
-import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, ROLE_LABELS } from '../types/hris';
-import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus } from '../types/hris';
-import { renderSquareAvatar } from '../utils/hrisLogic';
+import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
+import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus } from '../types/hris';
+import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
 import { ChangePasswordForm } from './ChangePasswordForm';
 import { EmployeeAvatar } from './EmployeeAvatar';
 
@@ -85,6 +85,8 @@ export function SettingsView() {
     emergencyContactName: string;
     emergencyContactPhone: string;
     lastEducation: EducationLevel | '';
+    ptkpStatus: PtkpStatus | '';
+    npwpNumber: string;
   }>({
     phone: '',
     address: '',
@@ -103,7 +105,10 @@ export function SettingsView() {
     emergencyContactName: '',
     emergencyContactPhone: '',
     lastEducation: '',
+    ptkpStatus: '',
+    npwpNumber: '',
   });
+  const [isEditing, setIsEditing] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -111,20 +116,44 @@ export function SettingsView() {
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
 
+  const syncProfileFromUser = (user: NonNullable<typeof currentUser>) => {
+    setProfile({
+      phone: user.phone ?? '', address: user.address ?? '',
+      fullNameKtp: user.fullNameKtp ?? '', birthPlace: user.birthPlace ?? '',
+      birthDate: user.birthDate ?? '', ktpAddress: user.ktpAddress ?? '',
+      gender: user.gender ?? '', motherName: user.motherName ?? '',
+      workRegion: user.workRegion ?? '', maritalStatus: user.maritalStatus ?? '',
+      childrenCount: user.childrenCount ?? 0, bankName: user.bankName ?? '',
+      bankAccountNumber: user.bankAccountNumber ?? '', bankAccountName: user.bankAccountName ?? '',
+      emergencyContactName: user.emergencyContactName ?? '',
+      emergencyContactPhone: user.emergencyContactPhone ?? '', lastEducation: user.lastEducation ?? '',
+      ptkpStatus: user.ptkpStatus ?? '', npwpNumber: user.npwpNumber ?? '',
+    });
+  };
+
   useEffect(() => {
     if (!currentUser) return;
-    setProfile({
-      phone: currentUser.phone ?? '', address: currentUser.address ?? '',
-      fullNameKtp: currentUser.fullNameKtp ?? '', birthPlace: currentUser.birthPlace ?? '',
-      birthDate: currentUser.birthDate ?? '', ktpAddress: currentUser.ktpAddress ?? '',
-      gender: currentUser.gender ?? '', motherName: currentUser.motherName ?? '',
-      workRegion: currentUser.workRegion ?? '', maritalStatus: currentUser.maritalStatus ?? '',
-      childrenCount: currentUser.childrenCount ?? 0, bankName: currentUser.bankName ?? '',
-      bankAccountNumber: currentUser.bankAccountNumber ?? '', bankAccountName: currentUser.bankAccountName ?? '',
-      emergencyContactName: currentUser.emergencyContactName ?? '',
-      emergencyContactPhone: currentUser.emergencyContactPhone ?? '', lastEducation: currentUser.lastEducation ?? '',
-    });
+    syncProfileFromUser(currentUser);
   }, [currentUser]);
+
+  const handleEnableEdit = () => {
+    setProfileError(null);
+    setProfileNotice(null);
+    setPhotoError(null);
+    setPhotoNotice(null);
+    setDocumentError(null);
+    setDocumentNotice(null);
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    if (currentUser) syncProfileFromUser(currentUser);
+    setProfileError(null);
+    setProfileNotice(null);
+    setPhotoError(null);
+    setDocumentError(null);
+    setIsEditing(false);
+  };
 
   const updateProfileField = (field: keyof typeof profile, value: string | number) =>
     setProfile((prev) => ({ ...prev, [field]: value }));
@@ -134,18 +163,27 @@ export function SettingsView() {
       <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{label}</span>
       <input
         type={type}
+        disabled={!isEditing}
         value={String(profile[field])}
         onChange={(event) => updateProfileField(field, event.target.value)}
-        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 shadow-xs transition-colors placeholder:text-slate-400 focus:border-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#0B2453]/10"
+        className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 shadow-xs transition-colors placeholder:text-slate-400 focus:border-[#0B2453] focus:outline-none focus:ring-2 focus:ring-[#0B2453]/10 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
       />
     </label>
   );
 
   const handleProfileSave = async () => {
-    if (!currentUser) return;
+    if (!currentUser || !isEditing) return;
+    const rawNpwpDigits = profile.npwpNumber.replace(/[^0-9]/g, '');
+    if (rawNpwpDigits.length > 0 && !isValidNpwpDigits(rawNpwpDigits)) {
+      setProfileError('NPWP harus 15 atau 16 digit angka.');
+      return;
+    }
     setProfileBusy(true); setProfileError(null); setProfileNotice(null);
     try {
-      await updateEmployeeProfile(currentUser.uid, profile as Partial<HrdEditableEmployeeFields>);
+      await updateEmployeeProfile(currentUser.uid, {
+        ...profile,
+        npwpNumber: sanitizeNpwpDigits(profile.npwpNumber),
+      } as Partial<HrdEditableEmployeeFields>);
       setProfileNotice('Data pribadi berhasil diperbarui.');
     } catch {
       setProfileError('Gagal memperbarui data pribadi. Periksa koneksi lalu coba lagi.');
@@ -159,7 +197,7 @@ export function SettingsView() {
   const handlePhotoSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
+    if (!file || !isEditing) return;
     if (!file.type.startsWith('image/')) {
       setPhotoError('Pilih berkas gambar (JPG, PNG, atau WebP).');
       setPhotoNotice(null);
@@ -186,6 +224,7 @@ export function SettingsView() {
   };
 
   const handlePhotoRemove = async () => {
+    if (!isEditing) return;
     setPhotoBusy(true);
     setPhotoError(null);
     setPhotoNotice(null);
@@ -200,7 +239,7 @@ export function SettingsView() {
   };
 
   const handleDocumentSelected = async (kind: EmployeeDocumentKind, file: File | undefined) => {
-    if (!file || busyDocument) return;
+    if (!isEditing || !file || busyDocument) return;
     setBusyDocument(kind);
     setDocumentError(null);
     setDocumentNotice(null);
@@ -220,7 +259,7 @@ export function SettingsView() {
   };
 
   const handleDocumentDelete = async (kind: EmployeeDocumentKind) => {
-    if (busyDocument) return;
+    if (!isEditing || busyDocument) return;
     setBusyDocument(kind);
     setDocumentError(null);
     setDocumentNotice(null);
@@ -236,6 +275,71 @@ export function SettingsView() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 sm:space-y-6">
+      {/* Bilah Status Mode Edit Pengaturan */}
+      <section
+        aria-label="Kontrol Mode Edit Pengaturan"
+        className={`rounded-3xl border p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          isEditing
+            ? 'border-[#C69214] bg-[#FFFBEB]'
+            : 'border-slate-200/80 bg-white'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <span
+            className={`w-10 h-10 rounded-2xl grid place-items-center shrink-0 ${
+              isEditing
+                ? 'bg-[#C69214] text-white'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {isEditing ? <Pencil className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base sm:text-lg font-extrabold text-[#0B2453]">
+                Pengaturan Akun &amp; Profil
+              </h1>
+              <span
+                className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                  isEditing
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {isEditing ? 'Mode Edit Aktif' : 'Terkunci (Mode Baca)'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {isEditing
+                ? 'Pengaturan terbuka untuk diubah. Klik "Kunci / Batal" setelah selesai agar data tetap aman.'
+                : 'Pengaturan terkunci agar tidak berubah secara tidak sengaja. Klik "Aktifkan Edit" untuk mulai mengubah data.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!isEditing ? (
+            <button
+              type="button"
+              onClick={handleEnableEdit}
+              className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 text-[#F3CA62]" />
+              <span>Aktifkan Edit</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleCancelEdit}
+              className="h-10 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Kunci / Batal Edit</span>
+            </button>
+          )}
+        </div>
+      </section>
+
       {/* Kartu Profil */}
       <section
         aria-labelledby="settings-profile-heading"
@@ -267,8 +371,9 @@ export function SettingsView() {
               <button
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
-                disabled={photoBusy}
-                className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1.5 hover:bg-[#132f63] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
+                disabled={photoBusy || !isEditing}
+                title={!isEditing ? 'Aktifkan mode edit untuk mengubah foto profil' : undefined}
+                className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1.5 hover:bg-[#132f63] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 {photoBusy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -280,8 +385,10 @@ export function SettingsView() {
               {currentUser.photoUrl && !photoBusy && (
                 <button
                   type="button"
+                  disabled={!isEditing}
+                  title={!isEditing ? 'Aktifkan mode edit untuk menghapus foto profil' : undefined}
                   onClick={() => void handlePhotoRemove()}
-                  className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 hover:border-rose-300 hover:text-rose-600 transition-colors cursor-pointer"
+                  className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 hover:border-rose-300 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Hapus</span>
@@ -331,15 +438,36 @@ export function SettingsView() {
             <h2 className="text-base font-extrabold text-[#0B2453] sm:text-lg">Data Pribadi Saya</h2>
             <p className="mt-1 text-xs text-slate-500">Kelola informasi kontak, identitas, keluarga, dan rekening Anda.</p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleProfileSave()}
-            disabled={profileBusy}
-            className="h-10 shrink-0 rounded-xl bg-[#0B2453] px-4 text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition-colors hover:bg-[#163A7A] disabled:cursor-wait disabled:opacity-60 cursor-pointer"
-          >
-            {profileBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {profileBusy ? 'Menyimpan…' : 'Simpan Perubahan'}
-          </button>
+          {isEditing ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                disabled={profileBusy}
+                className="h-10 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleProfileSave()}
+                disabled={profileBusy}
+                className="h-10 rounded-xl bg-[#0B2453] px-4 text-xs font-bold text-white inline-flex items-center justify-center gap-1.5 transition-colors hover:bg-[#163A7A] disabled:cursor-wait disabled:opacity-60 cursor-pointer"
+              >
+                {profileBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                {profileBusy ? 'Menyimpan…' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleEnableEdit}
+              className="h-10 shrink-0 rounded-xl border border-slate-300 bg-slate-50 px-4 text-xs font-bold text-[#0B2453] inline-flex items-center justify-center gap-1.5 hover:bg-slate-100 cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#C69214]" />
+              <span>Aktifkan Edit</span>
+            </button>
+          )}
         </div>
         {(profileError || profileNotice) && (
           <p role={profileError ? 'alert' : 'status'} className={`mt-4 rounded-xl border px-3 py-2 text-xs font-semibold ${profileError ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
@@ -364,15 +492,17 @@ export function SettingsView() {
             {profileInput('ktpAddress', 'Alamat Sesuai KTP')}
             {profileInput('motherName', 'Nama Ibu Kandung')}
             <div className="grid grid-cols-2 gap-3">
-              <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Jenis Kelamin</span><select value={profile.gender} onChange={(event) => updateProfileField('gender', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none"><option value="">Pilih</option>{GENDERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-              <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Jumlah Anak</span><input type="number" min={0} max={20} value={profile.childrenCount} onChange={(event) => updateProfileField('childrenCount', Number(event.target.value))} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none" /></label>
+              <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Jenis Kelamin</span><select disabled={!isEditing} value={profile.gender} onChange={(event) => updateProfileField('gender', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{GENDERS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+              <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Jumlah Anak</span><input type="number" min={0} max={20} disabled={!isEditing} value={profile.childrenCount} onChange={(event) => updateProfileField('childrenCount', Number(event.target.value))} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed" /></label>
             </div>
           </fieldset>
           <fieldset className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <legend className="px-1 text-xs font-extrabold text-[#0B2453]">Kerja &amp; Rekening</legend>
             {profileInput('workRegion', 'Wilayah Kerja')}
-            <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status Pernikahan</span><select value={profile.maritalStatus} onChange={(event) => updateProfileField('maritalStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none"><option value="">Pilih</option>{MARITAL_STATUSES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-            <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pendidikan Terakhir</span><select value={profile.lastEducation} onChange={(event) => updateProfileField('lastEducation', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none"><option value="">Pilih</option>{EDUCATION_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status Pernikahan</span><select disabled={!isEditing} value={profile.maritalStatus} onChange={(event) => updateProfileField('maritalStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{MARITAL_STATUSES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pendidikan Terakhir</span><select disabled={!isEditing} value={profile.lastEducation} onChange={(event) => updateProfileField('lastEducation', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{EDUCATION_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status PTKP</span><select disabled={!isEditing} value={profile.ptkpStatus} onChange={(event) => updateProfileField('ptkpStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{PTKP_STATUSES.map((code) => <option key={code} value={code}>{PTKP_LABELS[code]}</option>)}</select></label>
+            {profileInput('npwpNumber', 'NPWP (15/16 Digit)')}
             {profileInput('bankName', 'Nama Bank')}
             {profileInput('bankAccountNumber', 'Nomor Rekening')}
             {profileInput('bankAccountName', 'Nama Pemilik Rekening')}
@@ -411,12 +541,13 @@ export function SettingsView() {
                   <input ref={documentInputRefs[kind]} type="file" accept="image/*" className="hidden"
                     onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void handleDocumentSelected(kind, file); }} />
                   <div className="flex gap-2">
-                    <button type="button" disabled={busyDocument !== null} onClick={() => documentInputRefs[kind].current?.click()}
-                      className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer">
+                    <button type="button" disabled={!isEditing || busyDocument !== null} onClick={() => documentInputRefs[kind].current?.click()}
+                      title={!isEditing ? 'Aktifkan mode edit untuk mengunggah dokumen' : undefined}
+                      className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
                       {busy ? 'Memproses…' : dataUrl ? 'Ganti' : 'Unggah'}
                     </button>
-                    {dataUrl && !busy && <button type="button" onClick={() => void handleDocumentDelete(kind)} className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 hover:border-rose-300 hover:text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" />Hapus</button>}
+                    {dataUrl && !busy && <button type="button" disabled={!isEditing} title={!isEditing ? 'Aktifkan mode edit untuk menghapus dokumen' : undefined} onClick={() => void handleDocumentDelete(kind)} className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 hover:border-rose-300 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"><Trash2 className="w-3.5 h-3.5" />Hapus</button>}
                   </div>
                 </div>
               </article>
@@ -437,7 +568,9 @@ export function SettingsView() {
           </h2>
         </div>
         <p className="text-xs text-slate-600">
-          Pilih tema terang atau gelap. Pilihan disimpan di perangkat ini dan langsung berlaku.
+          Pilih <strong>Light Mode</strong> (kartu kaca terang) atau <strong>Night Mode</strong>{' '}
+          (kartu kaca malam) di atas latar bintang Cosmic Glassmorphism. Pilihan disimpan di
+          perangkat ini dan langsung berlaku.
         </p>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -451,8 +584,8 @@ export function SettingsView() {
                 : 'border-slate-200 bg-[#F9FBFE] text-slate-600 hover:border-slate-300'
             }`}
           >
-            <Sun className="w-5 h-5 text-[#C69214]" />
-            <span>Terang (Light)</span>
+            <Sun className="w-5 h-5 text-[#C69214] shrink-0" />
+            <span>Light Mode (Siang)</span>
           </button>
 
           <button
@@ -465,8 +598,12 @@ export function SettingsView() {
                 : 'border-slate-200 bg-[#F9FBFE] text-slate-600 hover:border-slate-300'
             }`}
           >
-            <Moon className={`w-5 h-5 ${theme === 'dark' ? 'text-[#C69214]' : 'text-slate-500'}`} />
-            <span>Gelap (Dark)</span>
+            <Moon
+              className={`w-5 h-5 shrink-0 ${
+                theme === 'dark' ? 'text-[#C69214]' : 'text-slate-500'
+              }`}
+            />
+            <span>Night Mode (Malam)</span>
           </button>
         </div>
       </section>
@@ -489,7 +626,7 @@ export function SettingsView() {
           Gunakan minimal 6 karakter. Setelah disimpan, sesi lain otomatis keluar.
         </p>
         <div className="max-w-none sm:max-w-xl">
-          <ChangePasswordForm />
+          <ChangePasswordForm disabled={!isEditing} />
         </div>
       </section>
 
@@ -534,7 +671,8 @@ export function SettingsView() {
           )}
           <button
             type="button"
-            disabled={resetBusy}
+            disabled={resetBusy || !isEditing}
+            title={!isEditing ? 'Aktifkan mode edit terlebih dahulu' : undefined}
             onClick={async () => {
               const confirmed = window.confirm(
                 'HAPUS SEMUA DATA aplikasi (divisi, shift, karyawan lain, presensi, pengajuan, jadwal, komponen gaji, dan todo list) dan sisakan Admin saja?\n\nTindakan ini tidak dapat dibatalkan.'
@@ -553,7 +691,7 @@ export function SettingsView() {
                 );
               }
             }}
-            className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {resetBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
             <span>{resetBusy ? 'Menghapus Semua Data...' : 'Hapus Semua Data (Sisakan Admin)'}</span>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 
@@ -8,6 +8,8 @@ interface ChangePasswordFormProps {
   /** Bila diisi, tombol "Batal" ditampilkan dan memanggil callback ini. */
   onCancel?: () => void;
   submitLabel?: string;
+  /** Jika true, seluruh input dan tombol ubah kata sandi dikunci (mode baca). */
+  disabled?: boolean;
 }
 
 /**
@@ -18,6 +20,7 @@ export function ChangePasswordForm({
   onSuccess,
   onCancel,
   submitLabel = 'Simpan Sandi',
+  disabled = false,
 }: ChangePasswordFormProps) {
   const { changePassword } = useHris();
   const [newPwd, setNewPwd] = useState('');
@@ -26,6 +29,13 @@ export function ChangePasswordForm({
   const [pwdSuccess, setPwdSuccess] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
 
+  useEffect(() => {
+    if (!disabled) return;
+    setNewPwd('');
+    setConfirmPwd('');
+    setPwdError(null);
+  }, [disabled]);
+
   const resetFeedback = () => {
     setPwdError(null);
     setPwdSuccess(false);
@@ -33,7 +43,7 @@ export function ChangePasswordForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPwdError(null);
+    if (disabled) return;
     if (newPwd !== confirmPwd) {
       setPwdError('Konfirmasi kata sandi baru tidak sama.');
       return;
@@ -77,13 +87,14 @@ export function ChangePasswordForm({
           type="password"
           required
           minLength={6}
+          disabled={disabled || savingPwd}
           value={newPwd}
           onChange={(e) => {
             setNewPwd(e.target.value);
             resetFeedback();
           }}
           placeholder="Minimal 6 karakter"
-          className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
+          className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -96,13 +107,14 @@ export function ChangePasswordForm({
           type="password"
           required
           minLength={6}
+          disabled={disabled || savingPwd}
           value={confirmPwd}
           onChange={(e) => {
             setConfirmPwd(e.target.value);
             resetFeedback();
           }}
           placeholder="Ulangi kata sandi baru"
-          className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
+          className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
         />
       </div>
 
@@ -118,8 +130,8 @@ export function ChangePasswordForm({
         )}
         <button
           type="submit"
-          disabled={savingPwd}
-          className="h-11 px-5 rounded-xl bg-[#0B2453] text-white text-sm font-bold hover:bg-[#143470] disabled:opacity-60 cursor-pointer"
+          disabled={disabled || savingPwd}
+          className="h-11 px-5 rounded-xl bg-[#0B2453] text-white text-sm font-bold hover:bg-[#143470] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {savingPwd ? 'Menyimpan...' : submitLabel}
         </button>

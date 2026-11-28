@@ -18,6 +18,7 @@ interface ApprovalCardProps {
   status: ApprovalStatus;
   statusBadge?: React.ReactNode;
   reason?: string;
+  extraContent?: React.ReactNode;
   approveLabel?: string;
   onApprove?: () => void;
   onReject?: () => void;
@@ -33,6 +34,7 @@ export function ApprovalCard({
   status,
   statusBadge,
   reason,
+  extraContent,
   approveLabel = 'Setujui',
   onApprove,
   onReject,
@@ -48,13 +50,14 @@ export function ApprovalCard({
         {statusBadge ?? <ApprovalStatusBadge status={status} />}
       </div>
       {reason && <p className="text-xs text-slate-600">{reason}</p>}
+      {extraContent}
       {actionable && (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           {onApprove && (
             <button
               type="button"
               onClick={onApprove}
-              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              className="h-9 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" /> {approveLabel}
             </button>

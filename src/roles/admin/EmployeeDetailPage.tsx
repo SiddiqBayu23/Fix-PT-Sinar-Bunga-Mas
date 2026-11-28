@@ -18,6 +18,8 @@ import {
   EDUCATION_LEVELS,
   GENDERS,
   MARITAL_STATUSES,
+  PTKP_LABELS,
+  PTKP_STATUSES,
   ROLE_LABELS,
   type Division,
   type EducationLevel,
@@ -26,6 +28,7 @@ import {
   type EmployeeGender,
   type HrdEditableEmployeeFields,
   type MaritalStatus,
+  type PtkpStatus,
   type ShiftCode,
   type UserRole,
 } from '../../types/hris';
@@ -34,8 +37,10 @@ import {
   formatRupiah,
   formatThousands,
   isSixteenDigits,
+  isValidNpwpDigits,
   resolveDivisionShiftRule,
   sanitizeSixteenDigits,
+  sanitizeNpwpDigits,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 
@@ -65,6 +70,8 @@ interface DetailForm {
   emergencyContactName: string;
   emergencyContactPhone: string;
   lastEducation: string;
+  ptkpStatus: string;
+  npwpNumber: string;
   phone: string;
   address: string;
   baseSalary: string;
@@ -95,6 +102,8 @@ function initialForm(employee: Employee): DetailForm {
     emergencyContactName: employee.emergencyContactName ?? '',
     emergencyContactPhone: employee.emergencyContactPhone ?? '',
     lastEducation: employee.lastEducation ?? '',
+    ptkpStatus: employee.ptkpStatus ?? '',
+    npwpNumber: employee.npwpNumber ?? '',
     phone: employee.phone,
     address: employee.address,
     baseSalary: String(employee.baseSalary ?? 0),
@@ -411,6 +420,11 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast('Nomor Kartu Keluarga harus tepat 16 digit angka.');
       return;
     }
+    const npwpNumber = sanitizeNpwpDigits(form.npwpNumber);
+    if (form.npwpNumber.replace(/[^0-9]/g, '').length > 0 && !isValidNpwpDigits(npwpNumber)) {
+      onShowToast('NPWP harus 15 atau 16 digit angka.');
+      return;
+    }
     if (form.birthDate && form.birthDate > wibNow.isoDate) {
       onShowToast('Tanggal lahir tidak boleh di masa depan.');
       return;
@@ -454,6 +468,10 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     if (form.lastEducation !== (employee.lastEducation ?? '')) {
       next.lastEducation = form.lastEducation as EducationLevel | '';
     }
+    if (form.ptkpStatus !== (employee.ptkpStatus ?? '')) {
+      next.ptkpStatus = form.ptkpStatus as PtkpStatus | '';
+    }
+    if (npwpNumber !== (employee.npwpNumber ?? '')) next.npwpNumber = npwpNumber;
     if (text(form.phone) !== employee.phone) next.phone = text(form.phone);
     if (text(form.address) !== employee.address) next.address = text(form.address);
     const parseMoney = (raw: string, max: number) => {
@@ -766,6 +784,33 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   onChange={(e) => setValue('workRegion', e.target.value)}
                   className={inputClass}
                   placeholder="mis. Jakarta Selatan"
+                />
+              </Field>
+              <Field id="detail-ptkp" label="Status PTKP" hint="Status pajak Penghasilan Tidak Kena Pajak.">
+                <select
+                  id="detail-ptkp"
+                  value={form.ptkpStatus}
+                  onChange={(e) => setValue('ptkpStatus', e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="">Belum diisi</option>
+                  {PTKP_STATUSES.map((code) => (
+                    <option key={code} value={code}>
+                      {PTKP_LABELS[code]}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field id="detail-npwp" label="NPWP" hint="15 atau 16 digit angka.">
+                <input
+                  id="detail-npwp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={16}
+                  value={form.npwpNumber}
+                  onChange={(e) => setValue('npwpNumber', e.target.value.replace(/[^0-9]/g, ''))}
+                  className={inputClass}
+                  placeholder="15 atau 16 digit"
                 />
               </Field>
             </div>

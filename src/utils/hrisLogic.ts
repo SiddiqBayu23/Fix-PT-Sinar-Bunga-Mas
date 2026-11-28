@@ -1,5 +1,6 @@
 import type {
   AttendanceRecord,
+  AttendanceLocationSetting,
   BuiltinShiftCode,
   Division,
   DivisionShiftRule,
@@ -28,6 +29,72 @@ export const OFFICE_COORDS = {
   name: 'Kantor Pusat PT Sinar Bunga Mas, Jakarta',
   maxRadiusMeters: 500,
 };
+
+export const DEFAULT_ATTENDANCE_LOCATION: AttendanceLocationSetting = {
+  name: OFFICE_COORDS.name,
+  lat: OFFICE_COORDS.lat,
+  lng: OFFICE_COORDS.lng,
+  radiusMeters: OFFICE_COORDS.maxRadiusMeters,
+  enforceRadius: true,
+};
+
+/**
+ * Menormalkan pengaturan titik lokasi & radius presensi agar koordinat dan radius selalu berada di rentang sah.
+ */
+export function normalizeAttendanceLocation(
+  raw?: Partial<AttendanceLocationSetting> | null
+): AttendanceLocationSetting {
+  const name =
+    typeof raw?.name === 'string' && raw.name.trim().length >= 2
+      ? raw.name.trim().slice(0, 160)
+      : DEFAULT_ATTENDANCE_LOCATION.name;
+  const lat =
+    typeof raw?.lat === 'number' && Number.isFinite(raw.lat) && raw.lat >= -90 && raw.lat <= 90
+      ? Number(raw.lat.toFixed(6))
+      : DEFAULT_ATTENDANCE_LOCATION.lat;
+  const lng =
+    typeof raw?.lng === 'number' && Number.isFinite(raw.lng) && raw.lng >= -180 && raw.lng <= 180
+      ? Number(raw.lng.toFixed(6))
+      : DEFAULT_ATTENDANCE_LOCATION.lng;
+  const radiusRaw =
+    typeof raw?.radiusMeters === 'number' && Number.isFinite(raw.radiusMeters)
+      ? Math.round(raw.radiusMeters)
+      : DEFAULT_ATTENDANCE_LOCATION.radiusMeters;
+  const radiusMeters = Math.min(50_000, Math.max(10, radiusRaw));
+  const enforceRadius =
+    typeof raw?.enforceRadius === 'boolean'
+      ? raw.enforceRadius
+      : DEFAULT_ATTENDANCE_LOCATION.enforceRadius;
+  return {
+    name,
+    lat,
+    lng,
+    radiusMeters,
+    enforceRadius,
+    ...(typeof raw?.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+    ...(typeof raw?.updatedBy === 'string' ? { updatedBy: raw.updatedBy } : {}),
+  };
+}
+
+/**
+ * Memvalidasi jarak karyawan terhadap radius titik lokasi presensi yang ditetapkan Admin.
+ */
+export function validateAttendanceRadius(
+  distanceMeters: number,
+  setting: AttendanceLocationSetting
+): { ok: true } | { ok: false; error: string } {
+  if (!setting.enforceRadius) return { ok: true };
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) {
+    return { ok: false, error: 'Jarak lokasi GPS tidak valid.' };
+  }
+  if (distanceMeters > setting.radiusMeters) {
+    return {
+      ok: false,
+      error: `Lokasi Anda berjarak ${Math.round(distanceMeters)} m dari ${setting.name} (maksimal radius ${setting.radiusMeters} m).`,
+    };
+  }
+  return { ok: true };
+}
 
 export const SHIFT_TEMPLATES: Record<ShiftCode, ShiftTemplate> = {
   REGULER: {
@@ -383,6 +450,20 @@ export function isSixteenDigits(value: string): boolean {
 export function sanitizeSixteenDigits(value: string): string {
   const digits = value.replace(/[^0-9]/g, '');
   return isSixteenDigits(digits) ? digits : '';
+}
+
+/** True untuk NPWP 15 digit (format lama) atau 16 digit (format baru/NIK). */
+export function isValidNpwpDigits(value: string): boolean {
+  return /^[0-9]{15,16}$/.test(value.trim());
+}
+
+/**
+ * Menyaring masukan NPWP: buang titik/spasi/tanda hubung, terima hanya
+ * bila hasilnya 15 atau 16 digit — selain itu '' (agar rules Firestore tetap lolos).
+ */
+export function sanitizeNpwpDigits(value: string): string {
+  const digits = value.replace(/[^0-9]/g, '');
+  return isValidNpwpDigits(digits) ? digits : '';
 }
 
 /**
@@ -1768,4 +1849,137 @@ export function checkScheduleGaps(params: {
   }
 
   return warnings;
+}
+
+/** Judul lengkap dokumen perjanjian kerja berdasarkan tipe kontrak karyawan. */
+export function contractTypeFullLabel(contractType: Employee['contractType']): string {
+  if (contractType === 'PKO') return 'PERJANJIAN KERJA OPERASIONAL (PKO)';
+  if (contractType === 'PKWTT') return 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)';
+  return 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)';
+}
+
+/** Menambah `months` bulan kalender ke tanggal ISO `YYYY-MM-DD` (aman untuk akhir bulan). */
+export function addMonthsToIsoDate(isoDate: string, months: number): string {
+  if (!isValidIsoDateString(isoDate) || !Number.isFinite(months)) return isoDate;
+  const [yearStr, monthStr, dayStr] = isoDate.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr) - 1;
+  const day = Number(dayStr);
+  const targetMonthIndex = month + Math.trunc(months);
+  const targetYear = year + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+  return `${targetYear}-${String(normalizedMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+/** Selisih hari dari `todayIso` sampai `contractEnd` (<0 = berakhir, 0 = hari ini). */
+export function contractRemainingDays(contractEnd: string, todayIso: string): number | null {
+  if (!isValidIsoDateString(contractEnd) || !isValidIsoDateString(todayIso)) return null;
+  const endMs = Date.parse(`${contractEnd}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+  return Math.round((endMs - todayMs) / 86_400_000);
+}
+
+/** Menghasilkan nomor surat, pembuka, dan pasal-pasal bawaan kontrak kerja bila belum dikustomisasi HRD. */
+export function buildDefaultContractDocument(
+  employee: Pick<Employee, 'nik' | 'contractType' | 'baseSalary' | 'leaveQuota'>,
+  year = 2026
+): { contractNumber: string; introText: string; clauses: string[]; notes: string } {
+  return {
+    contractNumber: `No. SBM/HRD/${employee.contractType}/${employee.nik}/${year}`,
+    introText:
+      'Pada hari ini dibuat kesepakatan hubungan kerja antara PT Sinar Bunga Mas (Pihak Pertama) dengan karyawan di bawah ini (Pihak Kedua):',
+    clauses: [
+      'Pihak Kedua wajib mematuhi SOP kehadiran digital PT Sinar Bunga Mas menggunakan Kamera Live ber-watermark GPS Timestamp sesuai jadwal shift yang ditetapkan.',
+      `Kompensasi bulanan terdiri dari Gaji Pokok sebesar ${formatRupiah(employee.baseSalary)} serta tunjangan jabatan dan operasional sesuai peraturan perusahaan.`,
+      `Hak cuti tahunan diberikan sebesar ${employee.leaveQuota} hari kerja per tahun setelah memenuhi masa kerja ketentuan peraturan ketenagakerjaan.`,
+    ],
+    notes: '',
+  };
+}
+
+export interface LeaveBackupCandidate {
+  uid: string;
+  name: string;
+  nik: string;
+  date: string;
+  shiftCode: ShiftCode;
+}
+
+export interface LeaveBackupCoverage {
+  dates: string[];
+  scheduledDutyDates: string[];
+  scheduledBackupStaff: LeaveBackupCandidate[];
+  primaryBackupUid: string;
+  primaryBackupName: string;
+  hasScheduledBackup: boolean;
+}
+
+/**
+ * Mengecek apakah terdapat petugas backup / pengganti terjadwal di divisi yang sama
+ * pada rentang tanggal pengajuan izin/cuti (`startDate` s/d `endDate`).
+ */
+export function checkLeaveBackupCoverage(params: {
+  uid: string;
+  division: Division;
+  startDate: string;
+  endDate: string;
+  schedules: ScheduleEntry[];
+  employees: Employee[];
+}): LeaveBackupCoverage {
+  const { uid, division, startDate, endDate, schedules, employees } = params;
+  const days = calculateInclusiveDays(startDate, endDate);
+  if (days <= 0 || !isValidIsoDateString(startDate)) {
+    return {
+      dates: [],
+      scheduledDutyDates: [],
+      scheduledBackupStaff: [],
+      primaryBackupUid: '',
+      primaryBackupName: '',
+      hasScheduledBackup: false,
+    };
+  }
+
+  const dates: string[] = [];
+  const scheduledDutyDates: string[] = [];
+  const scheduledBackupStaff: LeaveBackupCandidate[] = [];
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+
+  for (let i = 0; i < Math.min(days, 60); i += 1) {
+    const iso = new Date(startMs + i * 86_400_000).toISOString().slice(0, 10);
+    dates.push(iso);
+
+    const myDuty = schedules.find((s) => s.uid === uid && s.date === iso && !s.isBackup);
+    if (myDuty) scheduledDutyDates.push(iso);
+
+    const backupEntries = schedules.filter((s) => {
+      if (s.date !== iso || !s.isBackup || s.uid === uid) return false;
+      if (myDuty && s.shiftCode !== myDuty.shiftCode) return false;
+      const emp = employees.find((e) => e.uid === s.uid);
+      return Boolean(emp && emp.active && emp.division === division);
+    });
+
+    for (const entry of backupEntries) {
+      const emp = employees.find((e) => e.uid === entry.uid);
+      if (!emp) continue;
+      scheduledBackupStaff.push({
+        uid: emp.uid,
+        name: emp.name,
+        nik: emp.nik,
+        date: iso,
+        shiftCode: entry.shiftCode,
+      });
+    }
+  }
+
+  const first = scheduledBackupStaff[0];
+  return {
+    dates,
+    scheduledDutyDates,
+    scheduledBackupStaff,
+    primaryBackupUid: first?.uid ?? '',
+    primaryBackupName: first?.name ?? '',
+    hasScheduledBackup: scheduledBackupStaff.length > 0,
+  };
 }

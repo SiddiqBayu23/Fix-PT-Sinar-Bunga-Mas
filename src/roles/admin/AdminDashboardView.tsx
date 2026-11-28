@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Banknote,
   Building2,
   CalendarClock,
   Camera,
@@ -10,6 +9,7 @@ import {
   ClipboardCheck,
   Cloud,
   CloudOff,
+  FileBadge2,
   FileSpreadsheet,
   MapPin,
   Search,
@@ -19,13 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import type { Division, MainTab, ShiftCode } from '../../types/hris';
+import type { MainTab } from '../../types/hris';
 import {
   calculatePayslip,
-  defaultShiftForDivision,
   formatDuration,
   formatRupiah,
-  resolveDivisionShiftRule,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 import type { HrdSubTab } from './HrdView';
@@ -60,34 +58,21 @@ export function AdminDashboardView({
     exitClearances,
     wibNow,
     loginWithGoogle,
-    addEmployeeByHrd,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
     divisions,
-    divisionShiftRules,
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
     addDivision,
-    shiftTemplateFor,
   } = useHris();
 
-  const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [syncingFirebase, setSyncingFirebase] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [addingEmp, setAddingEmp] = useState(false);
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [directoryDivision, setDirectoryDivision] = useState<string>('ALL');
-  const [empForm, setEmpForm] = useState({
-    email: '',
-    name: '',
-    position: '',
-    division: (divisions[0] ?? '') as Division,
-    shiftCode: defaultShiftForDivision(divisions[0] ?? 'HRD', divisionShiftRules),
-    initialPassword: '',
-  });
 
   const todayAttendance = useMemo(
     () => attendance.filter((a) => a.date === wibNow.isoDate),
@@ -179,37 +164,6 @@ export function AdminDashboardView({
     onShowToast('Berhasil terhubung ke Cloud Firestore PT Sinar Bunga Mas.');
   };
 
-  const activeFormDivision = divisions.includes(empForm.division)
-    ? empForm.division
-    : (divisions[0] ?? '');
-
-  const handleQuickAddEmployee = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAddingEmp(true);
-    try {
-      const res = await addEmployeeByHrd({
-        ...empForm,
-        division: activeFormDivision,
-      });
-      if (!res.ok) {
-        onShowToast(res.error);
-        return;
-      }
-      const nextDiv = divisions[0] ?? '';
-      setEmpForm({
-        email: '',
-        name: '',
-        position: '',
-        division: nextDiv,
-        shiftCode: defaultShiftForDivision(nextDiv || 'HRD', divisionShiftRules),
-        initialPassword: '',
-      });
-      setShowQuickAdd(false);
-      onShowToast(`Karyawan ${res.employee.name} (${res.employee.nik}) berhasil ditambahkan.`);
-    } finally {
-      setAddingEmp(false);
-    }
-  };
 
   const quickActions = [
     {
@@ -248,11 +202,11 @@ export function AdminDashboardView({
       onClick: () => onNavigateTab('schedule'),
     },
     {
-      label: 'Slip & Dokumen',
-      sub: 'Payroll & PKO/PKWT',
-      icon: <Banknote className="w-5 h-5 text-indigo-700" />,
+      label: 'Kelola PKO/PKWT',
+      sub: 'Edit kontrak per user',
+      icon: <FileBadge2 className="w-5 h-5 text-indigo-700" />,
       accent: 'bg-indigo-50/70 border-indigo-200/80',
-      onClick: () => onNavigateTab('dokumen'),
+      onClick: () => onOpenHrdSubTab('kontrak'),
     },
   ];
 
@@ -300,7 +254,7 @@ export function AdminDashboardView({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setShowQuickAdd((v) => !v)}
+              onClick={() => onOpenHrdSubTab('input-karyawan')}
               className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#D4A424] to-[#B6810C] hover:brightness-105 text-[#0A1E46] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
             >
               <UserPlus className="w-4 h-4" />
@@ -321,6 +275,14 @@ export function AdminDashboardView({
             >
               <Camera className="w-4 h-4 text-emerald-300" />
               <span>Absen Pribadi</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenHrdSubTab('lokasi')}
+              className="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <MapPin className="w-4 h-4 text-[#F3CA62]" />
+              <span>Lokasi &amp; Radius</span>
             </button>
           </div>
 
@@ -350,115 +312,6 @@ export function AdminDashboardView({
           </div>
         )}
       </section>
-
-      {/* Inline Quick Add Employee Drawer */}
-      {showQuickAdd && (
-        <section
-          aria-label="Tambah Karyawan Cepat"
-          className="rounded-3xl bg-white p-5 shadow-sm border border-[#C69214]/45 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
-              <h2 className="text-sm sm:text-base font-extrabold text-[#0B2453]">
-                Tambah Karyawan Baru Pakai Email
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowQuickAdd(false)}
-              aria-label="Tutup form tambah karyawan"
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <form
-            onSubmit={(e) => void handleQuickAddEmployee(e)}
-            className="grid grid-cols-1 sm:grid-cols-3 gap-3"
-          >
-            <input
-              type="email"
-              required
-              placeholder="Email Aktif (mis. sari@gmail.com)"
-              value={empForm.email}
-              onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
-              className="h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
-            />
-            <input
-              type="text"
-              required
-              placeholder="Nama Lengkap Karyawan"
-              value={empForm.name}
-              onChange={(e) => setEmpForm({ ...empForm, name: e.target.value })}
-              className="h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
-            />
-            <input
-              type="text"
-              placeholder="Jabatan (opsional)"
-              value={empForm.position}
-              onChange={(e) => setEmpForm({ ...empForm, position: e.target.value })}
-              className="h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
-            />
-            <input
-              type="password"
-              minLength={6}
-              placeholder="Kata Sandi Awal (min. 6)"
-              aria-label="Kata sandi awal akun login karyawan"
-              value={empForm.initialPassword}
-              onChange={(e) => setEmpForm({ ...empForm, initialPassword: e.target.value })}
-              className="h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
-            />
-            <select
-              aria-label="Divisi karyawan baru"
-              value={activeFormDivision}
-              onChange={(e) => {
-                const nextDivision = e.target.value as Division;
-                setEmpForm({
-                  ...empForm,
-                  division: nextDivision,
-                  shiftCode: defaultShiftForDivision(nextDivision, divisionShiftRules),
-                });
-              }}
-              className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm"
-            >
-              {divisions.length === 0 ? (
-                <option value="">-- Buat divisi dulu di Kelola Divisi --</option>
-              ) : (
-                divisions.map((div) => (
-                  <option key={div} value={div}>
-                    {div}
-                  </option>
-                ))
-              )}
-            </select>
-            <select
-              aria-label="Shift karyawan baru"
-              value={empForm.shiftCode}
-              onChange={(e) => setEmpForm({ ...empForm, shiftCode: e.target.value as ShiftCode })}
-              className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm"
-            >
-              {resolveDivisionShiftRule(activeFormDivision || 'HRD', divisionShiftRules).allowedShiftCodes.map(
-                (code) => {
-                  const tpl = shiftTemplateFor(code, activeFormDivision || 'HRD');
-                  return (
-                    <option key={code} value={code}>
-                      {tpl.name} ({tpl.startTime}–{tpl.endTime})
-                    </option>
-                  );
-                }
-              )}
-            </select>
-            <button
-              type="submit"
-              disabled={addingEmp || divisions.length === 0 || !activeFormDivision}
-              className="h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
-            >
-              {addingEmp ? 'Menyimpan...' : 'Simpan Karyawan'}
-            </button>
-          </form>
-        </section>
-      )}
 
       {/* 4 Executive KPI Cards */}
       <section aria-label="Ringkasan KPI Admin" className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -711,6 +564,20 @@ export function AdminDashboardView({
                     <div className="text-xs text-slate-600">
                       {lv.startDate} s/d {lv.endDate} ({lv.days} hr) &bull; {lv.reason}
                     </div>
+                    {(lv.backupName || lv.attachmentUrl) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        {lv.backupName && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            {lv.backupActivated ? `Pengganti Aktif: ${lv.backupName}` : `Backup: ${lv.backupName}`}
+                          </span>
+                        )}
+                        {lv.attachmentUrl && (
+                          <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                            Ada Lampiran Gambar
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -720,7 +587,7 @@ export function AdminDashboardView({
                           onShowToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
                         )
                       }
-                      className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" /> Setujui
                     </button>
@@ -739,47 +606,65 @@ export function AdminDashboardView({
                 </div>
               ))}
 
-              {pendingOvertimes.slice(0, 2).map((ot) => (
-                <div
-                  key={ot.id}
-                  className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="text-xs font-extrabold text-indigo-700 uppercase">Lembur</div>
-                    <div className="text-sm font-bold text-[#0B2453]">
-                      {ot.employeeName} ({ot.nik})
+              {pendingOvertimes.slice(0, 2).map((ot) => {
+                const otNeedsSup = Boolean(ot.supervisorUid && ot.supervisorStatus !== 'Disetujui');
+                return (
+                  <div
+                    key={ot.id}
+                    className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-extrabold text-indigo-700 uppercase">Lembur</div>
+                      <div className="text-sm font-bold text-[#0B2453]">
+                        {ot.employeeName} ({ot.nik})
+                      </div>
+                      <div className="text-xs text-slate-600 font-mono tabular-nums">
+                        {ot.date} &bull; {ot.startTime}-{ot.endTime} ({ot.hours}j) &bull;{' '}
+                        {formatRupiah(ot.estimatedPay)}
+                      </div>
+                      {otNeedsSup && (
+                        <div className="mt-1 text-[10px] font-bold text-amber-800">
+                          Menunggu persetujuan Atasan/Supervisor terlebih dahulu
+                        </div>
+                      )}
                     </div>
-                    <div className="text-xs text-slate-600 font-mono tabular-nums">
-                      {ot.date} &bull; {ot.startTime}-{ot.endTime} ({ot.hours}j) &bull;{' '}
-                      {formatRupiah(ot.estimatedPay)}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!otNeedsSup && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void reviewOvertime(ot.id, 'Disetujui').then((res) =>
+                              onShowToast(
+                                res.ok
+                                  ? `Lembur ${ot.employeeName} disetujui.`
+                                  : (res.error ?? 'Lembur gagal disetujui.')
+                              )
+                            )
+                          }
+                          className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Setujui
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void reviewOvertime(ot.id, 'Ditolak').then((res) =>
+                            onShowToast(
+                              res.ok
+                                ? `Lembur ${ot.employeeName} ditolak.`
+                                : (res.error ?? 'Lembur gagal ditolak.')
+                            )
+                          )
+                        }
+                        className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" /> Tolak
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void reviewOvertime(ot.id, 'Disetujui').then(() =>
-                          onShowToast(`Lembur ${ot.employeeName} disetujui.`)
-                        )
-                      }
-                      className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" /> Setujui
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void reviewOvertime(ot.id, 'Ditolak').then(() =>
-                          onShowToast(`Lembur ${ot.employeeName} ditolak.`)
-                        )
-                      }
-                      className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" /> Tolak
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
 
               {pendingSwaps.slice(0, 2).map((sw) => (
                 <div
@@ -807,7 +692,7 @@ export function AdminDashboardView({
                           )
                         )
                       }
-                      className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" /> Setujui
                     </button>
@@ -853,7 +738,7 @@ export function AdminDashboardView({
                         onShowToast(`Exit Clearance ${ex.employeeName} difinalisasi.`)
                       )
                     }
-                    className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Check className="w-3.5 h-3.5" /> Finalisasi
                   </button>

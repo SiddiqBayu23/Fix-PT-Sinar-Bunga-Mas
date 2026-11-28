@@ -41,94 +41,112 @@
 
 @media screen {
   :root {
-    --sbm-canvas: #F1F5FA;
-    --sbm-surface: #FFFFFF;
-    --sbm-surface-95: rgb(255 255 255 / 0.95);
-    --sbm-surface-90: rgb(255 255 255 / 0.9);
-    --sbm-surface-80: rgb(255 255 255 / 0.85);
-    --sbm-surface-70: rgb(255 255 255 / 0.75);
-    --sbm-subtle: #F6F9FD;
-    --sbm-tint: #EBF1FA;
-    --sbm-tint-deep: #DCE6F5;
-    --sbm-hover-subtle: #EDF3FC;
-    --sbm-hover-tint: #E2EAF6;
+    --sbm-canvas: transparent;
+    --sbm-surface: rgb(255 255 255 / 0.93);
+    --sbm-surface-95: rgb(255 255 255 / 0.97);
+    --sbm-surface-90: rgb(255 255 255 / 0.95);
+    --sbm-surface-80: rgb(255 255 255 / 0.90);
+    --sbm-surface-70: rgb(255 255 255 / 0.84);
+    --sbm-subtle: rgb(244 248 255 / 0.94);
+    --sbm-tint: rgb(234 242 253 / 0.92);
+    --sbm-tint-deep: rgb(219 231 249 / 0.94);
+    --sbm-hover-subtle: rgb(238 245 255 / 0.97);
+    --sbm-hover-tint: rgb(225 235 250 / 0.97);
 
-    --sbm-gold-soft: #FDF6E2;
-    --sbm-gold-soft-60: rgb(253 246 226 / 0.6);
-    --sbm-gold-soft-hover: #F9EBC3;
+    --sbm-gold-soft: rgb(254 247 224 / 0.92);
+    --sbm-gold-soft-60: rgb(254 247 224 / 0.78);
+    --sbm-gold-soft-hover: rgb(250 237 198 / 0.96);
 
-    --sbm-navy-ink: #132B54;
-    --sbm-navy-ink-soft: #1C4082;
+    --sbm-navy-ink: #112954;
+    --sbm-navy-ink-soft: #1B3F82;
     --sbm-navy-btn: #112A58;
     --sbm-navy-btn-hover: #1B3C78;
+    /* Panel navy harus pekat: gradasi transparan di atas langit terang memudar jadi biru
+     * keabuan (rgb 62 89 139) dan teks emas/putih di atasnya kehilangan kontras. */
     --sbm-navy-grad-from: #0D234D;
     --sbm-navy-grad-via: #17366E;
     --sbm-navy-grad-to: #102854;
 
     --sbm-gold-fill: #D49B16;
-    --sbm-gold-text: #8D6106;
-    --sbm-gold-accent: #B8800C;
-    --sbm-gold-border: #E8CA7A;
+    --sbm-gold-text: #7A5203;
+    --sbm-gold-accent: #8A5E00;
+    --sbm-gold-border: rgb(232 202 122 / 0.90);
     --sbm-gold-btn-from: #9E6806;
     --sbm-gold-btn-to: #7D5004;
     --sbm-gold-cta-from: #EAB938;
     --sbm-gold-cta-to: #CC9414;
 
-    --sbm-border: #DCE4F0;
-    --sbm-border-subtle: #E9EFF7;
-    --sbm-border-strong: #C5D1E2;
-    --sbm-shadow-card: 0 6px 24px rgba(17, 42, 88, 0.055);
-    --sbm-shadow-nav: 0 -4px 16px rgba(17, 42, 88, 0.06);
-    --sbm-shadow-hero: 0 10px 30px rgba(13, 35, 77, 0.18);
+    --sbm-border: #CBD8EC;
+    --sbm-border-subtle: #E2EAF6;
+    --sbm-border-strong: #B0C4E0;
+    --sbm-shadow-card:
+      0 10px 28px rgba(20, 52, 110, 0.10),
+      0 1px 2px rgba(20, 52, 110, 0.07),
+      inset 0 1px 0 rgba(255, 255, 255, 0.90);
+    --sbm-shadow-nav:
+      0 -6px 22px rgba(20, 52, 110, 0.10),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --sbm-shadow-hero:
+      0 14px 34px rgba(8, 30, 74, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 0 24px rgba(125, 211, 252, 0.16);
   }
 
   .dark {
     color-scheme: dark;
     --sbm-selection-bg: #EAB938;
     --sbm-selection-fg: #0C2147;
-    --sbm-accent: #EAB938;
-    scrollbar-color: #3D4E6E transparent;
+    --sbm-accent: #F3CA62;
+    scrollbar-color: rgb(148 197 255 / 0.35) transparent;
 
-    /* 4 tingkat elevasi agar mata nyaman & hierarki tetap tegas */
-    --sbm-canvas: #0B1220;
-    --sbm-surface: #141E30;
-    --sbm-surface-95: rgb(20 30 48 / 0.95);
-    --sbm-surface-90: rgb(26 38 61 / 0.92);
-    --sbm-surface-80: rgb(26 38 61 / 0.85);
-    --sbm-surface-70: rgb(26 38 61 / 0.72);
-    --sbm-subtle: #1A263D;
-    --sbm-tint: #21304C;
-    --sbm-tint-deep: #293B5E;
-    --sbm-hover-subtle: #253553;
-    --sbm-hover-tint: #2C3E61;
+    /* Night Mode Cosmic Glassmorphism: langit malam pekat + kartu kaca gelap transparan */
+    --sbm-canvas: transparent;
+    --sbm-surface: rgb(9 20 46 / 0.42);
+    --sbm-surface-95: rgb(9 20 46 / 0.68);
+    --sbm-surface-90: rgb(11 24 54 / 0.56);
+    --sbm-surface-80: rgb(11 24 54 / 0.46);
+    --sbm-surface-70: rgb(13 28 60 / 0.34);
+    --sbm-subtle: rgb(15 32 68 / 0.30);
+    --sbm-tint: rgb(28 56 112 / 0.40);
+    --sbm-tint-deep: rgb(38 72 138 / 0.52);
+    --sbm-hover-subtle: rgb(30 58 116 / 0.48);
+    --sbm-hover-tint: rgb(44 80 148 / 0.56);
 
-    --sbm-gold-soft: #292110;
-    --sbm-gold-soft-60: rgb(41 33 16 / 0.65);
-    --sbm-gold-soft-hover: #3B2F17;
+    --sbm-gold-soft: rgb(68 50 14 / 0.38);
+    --sbm-gold-soft-60: rgb(68 50 14 / 0.28);
+    --sbm-gold-soft-hover: rgb(92 68 18 / 0.50);
 
-    --sbm-navy-ink: #EDF2FA;
-    --sbm-navy-ink-soft: #CBD7EA;
-    --sbm-navy-btn: #23417A;
-    --sbm-navy-btn-hover: #2D5093;
-    --sbm-navy-grad-from: #0E1B36;
-    --sbm-navy-grad-via: #172E59;
-    --sbm-navy-grad-to: #112346;
+    --sbm-navy-ink: #F2F6FF;
+    --sbm-navy-ink-soft: #C7DAFC;
+    --sbm-navy-btn: rgb(29 62 128 / 0.74);
+    --sbm-navy-btn-hover: rgb(42 82 158 / 0.88);
+    --sbm-navy-grad-from: rgb(7 18 44 / 0.62);
+    --sbm-navy-grad-via: rgb(18 44 96 / 0.50);
+    --sbm-navy-grad-to: rgb(9 24 56 / 0.62);
 
-    --sbm-gold-fill: #DFAA28;
-    --sbm-gold-text: #F2CA5C;
-    --sbm-gold-accent: #F2CA5C;
-    --sbm-gold-border: #6B531B;
-    --sbm-gold-btn-from: #A16B09;
-    --sbm-gold-btn-to: #7D5105;
-    --sbm-gold-cta-from: #E8B838;
-    --sbm-gold-cta-to: #C99212;
+    --sbm-gold-fill: rgb(223 170 40 / 0.88);
+    --sbm-gold-text: #F5D36C;
+    --sbm-gold-accent: #F5D36C;
+    --sbm-gold-border: rgb(243 202 98 / 0.42);
+    --sbm-gold-btn-from: rgb(172 118 14 / 0.86);
+    --sbm-gold-btn-to: rgb(132 86 8 / 0.88);
+    --sbm-gold-cta-from: #F3C64E;
+    --sbm-gold-cta-to: #D49B16;
 
-    --sbm-border: #283754;
-    --sbm-border-subtle: #202D46;
-    --sbm-border-strong: #374A6E;
-    --sbm-shadow-card: 0 6px 24px rgba(0, 0, 0, 0.28);
-    --sbm-shadow-nav: 0 -4px 16px rgba(0, 0, 0, 0.35);
-    --sbm-shadow-hero: 0 10px 30px rgba(0, 0, 0, 0.35);
+    --sbm-border: rgb(148 197 255 / 0.24);
+    --sbm-border-subtle: rgb(148 197 255 / 0.14);
+    --sbm-border-strong: rgb(186 230 253 / 0.38);
+    --sbm-shadow-card:
+      0 10px 36px rgba(2, 6, 23, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 22px rgba(56, 189, 248, 0.08);
+    --sbm-shadow-nav:
+      0 -6px 26px rgba(2, 6, 23, 0.56),
+      inset 0 1px 0 rgba(186, 230, 253, 0.22);
+    --sbm-shadow-hero:
+      0 14px 40px rgba(2, 6, 23, 0.54),
+      inset 0 1px 0 rgba(255, 255, 255, 0.20),
+      0 0 28px rgba(56, 189, 248, 0.10);
   }
 }
 
@@ -158,11 +176,195 @@ html {
   @layer utilities {
     /* --- Dasar halaman & permukaan (berlaku untuk terang & gelap via token) --- */
     body {
-      background-color: var(--sbm-canvas);
+      background-color: #E9F1FC;
+      color: #0F172A;
     }
 
     .dark body {
-      color: #DCE5F2;
+      background-color: #020614;
+      color: #E8F0FE;
+    }
+
+    /* Cosmic Glassmorphism: frosted glass + border tipis bercahaya untuk Light Mode & Night Mode */
+    .bg-white,
+    .bg-white\/95,
+    .bg-white\/90,
+    .bg-white\/80,
+    .bg-white\/70,
+    .bg-\[\#F9FBFE\],
+    .bg-\[\#F8FAFD\],
+    .bg-\[\#FAFBFD\],
+    .bg-\[\#EEF4FC\],
+    .bg-\[\#EEF3FA\],
+    .bg-\[\#FFFBEB\],
+    .bg-\[\#FFF8E6\],
+    .from-\[\#0A1E46\],
+    .from-\[\#0B2453\],
+    header,
+    nav,
+    .modal-panel,
+    .toast-enter {
+      backdrop-filter: blur(18px) saturate(155%);
+      -webkit-backdrop-filter: blur(18px) saturate(155%);
+    }
+
+    header {
+      background-image: linear-gradient(
+        180deg,
+        rgba(10, 28, 70, 0.86) 0%,
+        rgba(19, 49, 108, 0.78) 100%
+      );
+      border-bottom-color: rgba(243, 202, 98, 0.75);
+      box-shadow:
+        0 10px 32px rgba(6, 18, 56, 0.32),
+        0 1px 20px rgba(243, 202, 98, 0.16),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+    }
+
+    .dark header {
+      background-image: linear-gradient(
+        180deg,
+        rgba(7, 17, 42, 0.68) 0%,
+        rgba(14, 34, 78, 0.56) 100%
+      );
+      border-bottom-color: rgba(243, 202, 98, 0.58);
+      box-shadow:
+        0 10px 34px rgba(2, 6, 23, 0.54),
+        0 1px 22px rgba(243, 202, 98, 0.14),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    nav[aria-label="Navigasi bawah"] {
+      background-color: rgba(255, 255, 255, 0.92);
+      border-top-color: rgba(255, 255, 255, 0.85);
+      box-shadow: var(--sbm-shadow-nav);
+    }
+
+    .dark nav[aria-label="Navigasi bawah"] {
+      background-color: rgba(8, 19, 46, 0.68);
+      border-top-color: rgba(148, 197, 255, 0.28);
+      box-shadow: var(--sbm-shadow-nav);
+    }
+
+    section.rounded-3xl,
+    section.rounded-2xl,
+    div.rounded-3xl,
+    div.rounded-2xl.bg-white,
+    article.rounded-2xl,
+    .modal-panel {
+      box-shadow: var(--sbm-shadow-card);
+    }
+
+    .from-\[\#0A1E46\].rounded-3xl,
+    .from-\[\#0B2453\].rounded-3xl,
+    .from-\[\#0B2453\].rounded-2xl {
+      border: 1px solid rgba(186, 230, 253, 0.38);
+      box-shadow: var(--sbm-shadow-hero);
+    }
+
+    button.rounded-2xl:not(:disabled):hover,
+    a.rounded-2xl:hover {
+      border-color: rgba(234, 185, 56, 0.55);
+      box-shadow:
+        0 10px 30px rgba(7, 20, 56, 0.22),
+        0 0 18px rgba(243, 202, 98, 0.16),
+        inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    }
+
+    .dark button.rounded-2xl:not(:disabled):hover,
+    .dark a.rounded-2xl:hover {
+      border-color: rgba(243, 202, 98, 0.45);
+      box-shadow:
+        0 10px 30px rgba(2, 6, 23, 0.5),
+        0 0 18px rgba(243, 202, 98, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    }
+
+    .leaflet-container,
+    .leaflet-container * {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+
+    :root:not(.dark) .bg-slate-50,
+    :root:not(.dark) .bg-slate-50\/70,
+    :root:not(.dark) .bg-slate-50\/60,
+    :root:not(.dark) .bg-slate-50\/50 {
+      background-color: rgb(241 246 254 / 0.90);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    .dark .bg-slate-50,
+    .dark .bg-slate-50\/70,
+    .dark .bg-slate-50\/60,
+    .dark .bg-slate-50\/50 {
+      background-color: rgb(14 30 64 / 0.34);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .dark .bg-slate-100,
+    .dark .bg-slate-200 {
+      background-color: rgb(26 52 102 / 0.42);
+    }
+
+    :root:not(.dark) input,
+    :root:not(.dark) select,
+    :root:not(.dark) textarea {
+      background-color: rgb(255 255 255 / 0.96);
+      border-color: #C7D6EB;
+    }
+
+    .dark input,
+    .dark select,
+    .dark textarea {
+      background-color: rgb(6 14 34 / 0.56);
+      border-color: rgb(148 197 255 / 0.28);
+    }
+    .dark input:focus,
+    .dark select:focus,
+    .dark textarea:focus {
+      border-color: rgb(186 230 253 / 0.62);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+    }
+    .dark select option {
+      background-color: #091430;
+      color: #F2F6FF;
+    }
+    .dark .bg-emerald-50,
+    .dark .bg-emerald-50\/70,
+    .dark .bg-emerald-50\/50,
+    .dark .bg-emerald-50\/20 {
+      background-color: rgb(16 56 46 / 0.44);
+    }
+    .dark .bg-amber-50,
+    .dark .bg-amber-50\/80,
+    .dark .bg-amber-50\/70,
+    .dark .bg-amber-50\/50,
+    .dark .bg-amber-50\/40,
+    .dark .bg-amber-50\/20 {
+      background-color: rgb(58 43 16 / 0.44);
+    }
+    .dark .bg-rose-50,
+    .dark .bg-rose-50\/40,
+    .dark .bg-rose-50\/20 {
+      background-color: rgb(64 24 38 / 0.46);
+    }
+    .dark .bg-blue-50,
+    .dark .bg-blue-50\/70,
+    .dark .bg-blue-50\/60,
+    .dark .bg-blue-50\/50 {
+      background-color: rgb(20 42 82 / 0.46);
+    }
+    .dark .bg-indigo-50,
+    .dark .bg-indigo-50\/70,
+    .dark .bg-indigo-50\/50,
+    .dark .bg-indigo-50\/40 {
+      background-color: rgb(28 32 76 / 0.46);
+    }
+    .dark .bg-sky-50,
+    .dark .bg-sky-50\/70 {
+      background-color: rgb(16 44 74 / 0.46);
     }
 
     .bg-\[\#F4F7FB\],
@@ -341,6 +543,29 @@ html {
     }
     .shadow-\[0_10px_30px_rgba\(11\,36\,83\,0\.18\)\] {
       box-shadow: var(--sbm-shadow-hero);
+    }
+
+    /* --- Teks redup Tema Terang ---
+     * Tailwind slate-400 (#94A3B8) hanya 2.5:1 dan slate-500 (#64748B) 4.4:1 di atas
+     * kartu putih, jadi keduanya dinaikkan ke abu-navy yang tetap terbaca di semua
+     * permukaan terang (putih, subtle, tint, tint-deep, gold-soft).
+     * Kedua kelas ini tidak pernah dipakai di panel navy — di sana konvensinya
+     * text-slate-200/300 — sehingga aman dipetakan global. */
+    :root:not(.dark) .text-slate-400,
+    :root:not(.dark) .text-slate-400\/80,
+    :root:not(.dark) .text-slate-400\/70 {
+      color: #556577;
+    }
+    :root:not(.dark) .text-slate-500,
+    :root:not(.dark) .text-slate-500\/80,
+    :root:not(.dark) .text-slate-500\/70 {
+      color: #4C5C70;
+    }
+    :root:not(.dark) .placeholder\:text-slate-400::placeholder {
+      color: #556577;
+    }
+    :root:not(.dark) .placeholder\:text-slate-500::placeholder {
+      color: #4C5C70;
     }
 
     /* --- Penyesuaian khusus Tema Gelap (.dark) --- */
@@ -858,6 +1083,82 @@ html {
   tbody > tr:nth-child(12) { animation-delay: 275ms; }
 }
 
+
+/* ==========================================================================
+ * Latar Bintang-Bintang (Starry Sky + Twinkle)
+ * ========================================================================== */
+.sbm-starry-sky {
+  background:
+    radial-gradient(ellipse at 14% 16%, rgba(56, 189, 248, 0.20) 0%, transparent 46%),
+    radial-gradient(ellipse at 86% 22%, rgba(234, 185, 56, 0.14) 0%, transparent 42%),
+    radial-gradient(ellipse at 48% 84%, rgba(99, 102, 241, 0.18) 0%, transparent 54%),
+    radial-gradient(ellipse at 72% 66%, rgba(14, 165, 233, 0.12) 0%, transparent 44%),
+    linear-gradient(165deg, #020511 0%, #061026 48%, #0B1B3F 100%);
+}
+
+/* Light Mode: langit siang — biru pucat ke lavender, bukan lagi gradasi navy. */
+.sbm-starry-sky-light {
+  background:
+    radial-gradient(ellipse at 12% 10%, rgba(147, 197, 253, 0.55) 0%, transparent 52%),
+    radial-gradient(ellipse at 88% 16%, rgba(253, 230, 138, 0.45) 0%, transparent 46%),
+    radial-gradient(ellipse at 50% 92%, rgba(196, 181, 253, 0.40) 0%, transparent 58%),
+    radial-gradient(ellipse at 74% 62%, rgba(125, 211, 252, 0.35) 0%, transparent 48%),
+    linear-gradient(168deg, #F4F9FF 0%, #E6F0FC 46%, #DCE9FA 100%);
+}
+
+/* Bintang di langit siang: titik biru lembut, bukan putih menyala. */
+.sbm-starry-sky-light .sbm-stars-layer-1 {
+  opacity: 0.30;
+  filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(88%) contrast(92%);
+}
+
+.sbm-starry-sky-light .sbm-stars-layer-2 {
+  opacity: 0.24;
+  filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(88%) contrast(92%);
+}
+
+.sbm-stars-layer-1 {
+  background-image:
+    radial-gradient(1px 1px at 24px 36px, rgba(255, 255, 255, 0.72), transparent),
+    radial-gradient(1px 1px at 68px 118px, rgba(186, 230, 253, 0.62), transparent),
+    radial-gradient(1.5px 1.5px at 112px 54px, rgba(255, 255, 255, 0.78), transparent),
+    radial-gradient(1px 1px at 158px 164px, rgba(253, 230, 138, 0.62), transparent),
+    radial-gradient(1px 1px at 196px 88px, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(1.2px 1.2px at 42px 198px, rgba(255, 255, 255, 0.68), transparent),
+    radial-gradient(1px 1px at 142px 212px, rgba(186, 230, 253, 0.58), transparent);
+  background-size: 220px 220px;
+  opacity: 0.52;
+}
+
+.sbm-stars-layer-2 {
+  background-image:
+    radial-gradient(1.4px 1.4px at 38px 72px, rgba(255, 255, 255, 0.68), transparent),
+    radial-gradient(1px 1px at 94px 190px, rgba(253, 230, 138, 0.56), transparent),
+    radial-gradient(1px 1px at 170px 42px, rgba(186, 230, 253, 0.65), transparent),
+    radial-gradient(1.3px 1.3px at 228px 146px, rgba(255, 255, 255, 0.6), transparent),
+    radial-gradient(1px 1px at 276px 260px, rgba(255, 255, 255, 0.72), transparent),
+    radial-gradient(1px 1px at 132px 286px, rgba(186, 230, 253, 0.52), transparent);
+  background-size: 290px 290px;
+  opacity: 0.46;
+}
+
+@keyframes sbm-layer-pulse {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sbm-stars-layer-1 {
+    animation: sbm-layer-pulse 7s ease-in-out infinite;
+  }
+  .sbm-stars-layer-2 {
+    animation: sbm-layer-pulse 9.5s ease-in-out infinite reverse;
+  }
+}
 @media print {
   .no-print {
     display: none !important;

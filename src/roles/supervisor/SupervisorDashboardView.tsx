@@ -75,7 +75,7 @@ export function SupervisorDashboardView({
 
   const teamPending =
     leaves.filter((l) => isRoutedToMe(l) && l.status === 'Menunggu').length +
-    overtimes.filter((o) => isRoutedToMe(o) && o.status === 'Menunggu').length +
+    overtimes.filter((o) => isRoutedToMe(o) && o.status === 'Menunggu' && o.supervisorStatus !== 'Disetujui').length +
     shiftSwaps.filter((s) => isRoutedToMe(s) && s.status === 'Menunggu').length +
     exitClearances.filter((e) => isRoutedToMe(e) && e.status === 'Menunggu').length;
 
@@ -171,14 +171,14 @@ export function SupervisorDashboardView({
             <button
               type="button"
               onClick={() => onOpenAttendance('in')}
-              className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <Camera className="w-3.5 h-3.5" /> Absen Masuk
             </button>
             <button
               type="button"
               onClick={() => onOpenAttendance('out')}
-              className="h-9 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              className="h-9 px-3 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <Camera className="w-3.5 h-3.5" /> Absen Pulang
             </button>

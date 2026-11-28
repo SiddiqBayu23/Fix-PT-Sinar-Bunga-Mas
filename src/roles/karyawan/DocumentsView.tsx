@@ -1,18 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
   FileBadge2,
+  Pencil,
   PenTool,
   Printer,
-  Save,
-  User,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import type { DocumentSubTab } from '../../types/hris';
 import {
+  buildDefaultContractDocument,
   buildRecentPayslipPeriods,
   calculatePayslip,
+  contractTypeFullLabel,
   formatRupiah,
 } from '../../utils/hrisLogic';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
@@ -20,8 +21,13 @@ import { SbumBadgeIcon } from '../../shared/SbumLogo';
 interface DocumentsViewProps {
   activeSubTab: DocumentSubTab;
   onChangeSubTab: (sub: DocumentSubTab) => void;
+  onOpenAdminContractManager?: () => void;
 }
-export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewProps) {
+export function DocumentsView({
+  activeSubTab,
+  onChangeSubTab,
+  onOpenAdminContractManager,
+}: DocumentsViewProps) {
   const {
     currentUser,
     attendance,
@@ -29,9 +35,9 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    employeeContracts,
     wibNow,
     signContract,
-    updateEmployeeProfile,
     shiftTemplateFor,
   } = useHris();
 
@@ -45,18 +51,7 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
       key: wibNow.periodKey,
       label: wibNow.periodLabel,
     };
-  const [phone, setPhone] = useState(currentUser?.phone ?? '');
-  const [address, setAddress] = useState(currentUser?.address ?? '');
-  const [saving, setSaving] = useState(false);
   const [signing, setSigning] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!currentUser) return;
-    setPhone(currentUser.phone ?? '');
-    setAddress(currentUser.address ?? '');
-  }, [currentUser]);
-
   const payslip = useMemo(() => {
     if (!currentUser) return null;
     return calculatePayslip(
@@ -81,20 +76,8 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
   ]);
   if (!currentUser || !payslip) return null;
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      await updateEmployeeProfile(currentUser.uid, {
-        phone: phone.trim(),
-        address: address.trim() || currentUser.address,
-      });
-      setSavedMsg('Profil kontak berhasil disimpan ke Firebase.');
-      window.setTimeout(() => setSavedMsg(null), 2600);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const contractDoc =
+    employeeContracts[currentUser.uid] ?? buildDefaultContractDocument(currentUser);
 
   const handleSignContract = async () => {
     setSigning(true);
@@ -108,13 +91,12 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
   const subTabs: Array<{ id: DocumentSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'slip', label: 'Slip Gaji', icon: <Banknote className="w-4 h-4" /> },
     { id: 'pkwt', label: 'PKO / PKWT', icon: <FileBadge2 className="w-4 h-4" /> },
-    { id: 'profil', label: 'Profil Karyawan', icon: <User className="w-4 h-4" /> },
   ];
 
   return (
     <div className="space-y-5">
       {/* Segmented Sub-Tab Bar */}
-      <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-3 gap-1.5">
+      <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 gap-1.5">
         {subTabs.map((tab) => {
           const active = activeSubTab === tab.id;
           return (
@@ -273,11 +255,19 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
               <h1 className="text-base sm:text-lg font-extrabold text-[#0B2453]">
                 Dokumen Perjanjian Kerja ({currentUser.contractType})
               </h1>
-              <p className="text-xs text-slate-500">
-                No. SBM/HRD/{currentUser.contractType}/{currentUser.nik}/2026
-              </p>
+              <p className="text-xs text-slate-500">{contractDoc.contractNumber}</p>
             </div>
-            <div className="no-print flex items-center gap-2">
+            <div className="no-print flex flex-wrap items-center gap-2">
+              {currentUser.role === 'hrd' && onOpenAdminContractManager && (
+                <button
+                  type="button"
+                  onClick={onOpenAdminContractManager}
+                  className="h-10 px-4 rounded-xl border border-[#C69214] bg-[#FFFBEB] hover:bg-[#FCEEC5] text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-4 h-4 text-[#C69214]" />
+                  <span>Edit PKO/PKWT Karyawan</span>
+                </button>
+              )}
               {!currentUser.contractSigned && (
                 <button
                   type="button"
@@ -303,18 +293,14 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
           <div className="rounded-2xl border border-slate-200 bg-[#FAFBFD] p-5 space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
             <div className="text-center pb-3 border-b border-slate-200">
               <div className="text-sm sm:text-base font-extrabold text-[#0B2453]">
-                PERJANJIAN KERJA {currentUser.contractType === 'PKO' ? 'OPERASIONAL (PKO)' : 'WAKTU TERTENTU (PKWT)'}
+                {contractTypeFullLabel(currentUser.contractType)}
               </div>
               <div className="text-xs font-semibold text-[#9A6F0B]">
                 PT SINAR BUNGA MAS — ONE STOP BUSINESS SERVICES
               </div>
             </div>
 
-            <p>
-              Pada hari ini dibuat kesepakatan hubungan kerja antara{' '}
-              <strong className="text-[#0B2453]">PT Sinar Bunga Mas</strong> (Pihak Pertama) dengan
-              karyawan di bawah ini (Pihak Kedua):
-            </p>
+            <p>{contractDoc.introText}</p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white rounded-xl border border-slate-200 p-4 text-xs">
               <div>
@@ -350,20 +336,16 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
             </div>
 
             <ol className="list-decimal pl-5 space-y-1.5 text-xs sm:text-sm">
-              <li>
-                Pihak Kedua wajib mematuhi SOP kehadiran digital PT Sinar Bunga Mas menggunakan
-                Kamera Live ber-watermark GPS Timestamp sesuai jadwal shift yang ditetapkan.
-              </li>
-              <li>
-                Kompensasi bulanan terdiri dari Gaji Pokok sebesar{' '}
-                <strong className="font-mono">{formatRupiah(currentUser.baseSalary)}</strong> serta
-                tunjangan jabatan dan operasional sesuai peraturan perusahaan.
-              </li>
-              <li>
-                Hak cuti tahunan diberikan sebesar {currentUser.leaveQuota} hari kerja per tahun
-                setelah memenuhi masa kerja ketentuan peraturan ketenagakerjaan.
-              </li>
+              {contractDoc.clauses.map((clause, index) => (
+                <li key={index}>{clause}</li>
+              ))}
             </ol>
+
+            {contractDoc.notes && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600">
+                <strong className="text-[#0B2453]">Ketentuan Tambahan:</strong> {contractDoc.notes}
+              </div>
+            )}
 
             <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -386,127 +368,6 @@ export function DocumentsView({ activeSubTab, onChangeSubTab }: DocumentsViewPro
         </section>
       )}
 
-      {/* TAB 3: PROFIL KARYAWAN */}
-      {activeSubTab === 'profil' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Digital ID Card */}
-          <section className="lg:col-span-5 rounded-3xl bg-gradient-to-br from-[#0A1E46] via-[#122D65] to-[#0B2250] p-6 text-white shadow-lg border-b-4 border-[#C69214] flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <SbumBadgeIcon className="w-10 h-10" />
-                  <div>
-                    <div className="text-sm font-extrabold">PT Sinar Bunga Mas</div>
-                    <div className="text-[10px] tracking-widest uppercase text-[#F1C75B]">
-                      Kartu Identitas Karyawan
-                    </div>
-                  </div>
-                </div>
-                <span className="text-[11px] font-mono font-bold text-emerald-300">AKTIF</span>
-              </div>
-
-              <div className="mt-6 flex items-center gap-4">
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#F3D16A] to-[#B6810C] text-[#0B2453] flex items-center justify-center text-xl font-extrabold shrink-0">
-                  {currentUser.name
-                    .split(' ')
-                    .slice(0, 2)
-                    .map((w) => w[0])
-                    .join('')
-                    .toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-lg font-extrabold truncate">{currentUser.name}</h2>
-                  <p className="text-xs font-semibold text-[#F3CA62]">{currentUser.position}</p>
-                  <p className="text-xs font-mono text-slate-300 mt-0.5">
-                    NIK: {currentUser.nik} &bull; {currentUser.division}
-                  </p>
-                  <p className="text-[11px] text-slate-300 truncate mt-0.5">{currentUser.email}</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-white/15 grid grid-cols-2 gap-2 text-xs">
-              <div>
-                <div className="text-slate-300 text-[11px]">Kontrak</div>
-                <div className="font-bold">{currentUser.contractType}</div>
-              </div>
-              <div>
-                <div className="text-slate-300 text-[11px]">Bergabung</div>
-                <div className="font-mono font-bold">{currentUser.joinDate}</div>
-              </div>
-            </div>
-          </section>
-
-          {/* Editable Contact Info */}
-          <section className="lg:col-span-7 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70">
-            <div className="flex items-center gap-2.5 mb-4">
-              <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
-              <h2 className="text-base font-extrabold text-[#0B2453]">Data Kontak Karyawan</h2>
-            </div>
-
-            {savedMsg && (
-              <div className="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{savedMsg}</span>
-              </div>
-            )}
-
-            <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-4">
-              <div>
-                <label htmlFor="prof-email" className="block text-xs font-bold text-[#0B2453] mb-1">
-                  Email Akun Login (Firebase)
-                </label>
-                <input
-                  id="prof-email"
-                  type="email"
-                  readOnly
-                  value={currentUser.email}
-                  className="w-full h-11 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm text-slate-600 cursor-not-allowed"
-                />
-                <p className="mt-1 text-[11px] text-slate-500">
-                  Email terhubung langsung dengan akun autentikasi Firebase Anda.
-                </p>
-              </div>
-
-              <div>
-                <label htmlFor="prof-phone" className="block text-xs font-bold text-[#0B2453] mb-1">
-                  Nomor HP / WhatsApp
-                </label>
-                <input
-                  id="prof-phone"
-                  type="tel"
-                  placeholder="Contoh: 0812-8800-1100"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="prof-addr" className="block text-xs font-bold text-[#0B2453] mb-1">
-                  Alamat Domisili
-                </label>
-                <textarea
-                  id="prof-addr"
-                  rows={2}
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-3 text-sm focus:border-[#0B2453] focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={saving}
-                className="h-11 px-5 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                <Save className="w-4 h-4" />
-                <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan Profil'}</span>
-              </button>
-            </form>
-          </section>
-        </div>
-      )}
     </div>
   );
 }

@@ -27,10 +27,21 @@ service cloud.firestore {
       return isVerified() && request.auth.token.email == 'fikriramadhan998@gmail.com';
     }
 
+    function isHrdClaim() {
+      return isBootstrapAdmin() ||
+        (isVerified() && request.auth.token.role == 'hrd');
+    }
+
     // Used only on single-doc operations (get, create, update, delete) — NEVER inside allow list
     function isAdmin() {
-      return isBootstrapAdmin() ||
-        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isHrdClaim() ||
+        (isVerified() && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          (employeeExists(request.auth.uid) &&
+            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'hrd' &&
+            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division == 'HRD' &&
+            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true)
+        ));
     }
 
     function incoming() {
@@ -138,6 +149,11 @@ service cloud.firestore {
       return value is string && (value.size() == 0 || (value.size() == 16 && value.matches('^[0-9]+$')));
     }
 
+    function isOptionalNpwp(value) {
+      return value is string &&
+        (value.size() == 0 || ((value.size() == 15 || value.size() == 16) && value.matches('^[0-9]+$')));
+    }
+
     function isValidEmployeeDocument(data) {
       return data.keys().hasAll(['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
@@ -213,7 +229,7 @@ service cloud.firestore {
           'ktpNumber', 'kkNumber', 'fullNameKtp', 'birthPlace', 'birthDate', 'ktpAddress',
           'gender', 'motherName', 'workRegion', 'maritalStatus', 'childrenCount',
           'bankName', 'bankAccountNumber', 'bankAccountName', 'emergencyContactName',
-          'emergencyContactPhone', 'lastEducation'
+          'emergencyContactPhone', 'lastEducation', 'ptkpStatus', 'npwpNumber'
         ]) &&
         isValidId(data.uid) &&
         data.updatedAt is timestamp &&
@@ -239,7 +255,26 @@ service cloud.firestore {
         data.get('emergencyContactPhone', '') is string &&
         data.get('emergencyContactPhone', '').size() <= 30 &&
         data.get('emergencyContactPhone', '').matches('^[0-9+\\- ]*$') &&
-        isOptionalEnum(data.get('lastEducation', ''), ['', 'SD', 'SMP', 'SMA/SMK', 'D3', 'S1', 'S2', 'S3']);
+        isOptionalEnum(data.get('lastEducation', ''), ['', 'SD', 'SMP', 'SMA/SMK', 'D3', 'S1', 'S2', 'S3']) &&
+        isOptionalEnum(data.get('ptkpStatus', ''),
+          ['', 'TK/0', 'TK/1', 'TK/2', 'TK/3', 'K/0', 'K/1', 'K/2', 'K/3']) &&
+        isOptionalNpwp(data.get('npwpNumber', ''));
+    }
+
+    function isValidEmployeeContract(data) {
+      return data.keys().hasAll([
+          'uid', 'contractNumber', 'introText', 'clauses', 'notes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'contractNumber', 'introText', 'clauses', 'notes', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.contractNumber is string && data.contractNumber.size() >= 3 && data.contractNumber.size() <= 80 &&
+        data.introText is string && data.introText.size() >= 5 && data.introText.size() <= 600 &&
+        data.clauses is list && data.clauses.size() >= 1 && data.clauses.size() <= 15 &&
+        data.clauses[0] is string && data.clauses[0].size() >= 5 && data.clauses[0].size() <= 1000 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.updatedAt is timestamp;
     }
 
     function isValidAttendance(data) {
@@ -295,6 +330,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'nik', 'employeeName', 'division', 'type', 'startDate', 'endDate',
           'days', 'reason', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid',
+          'attachmentUrl', 'backupUid', 'backupName', 'backupActivated',
+          'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+          'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -311,6 +349,20 @@ service cloud.firestore {
         isValidApprovalStatus(data.status) &&
         data.createdLabel is string && data.createdLabel.size() <= 40 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        (!data.keys().hasAny(['attachmentUrl']) ||
+          (data.attachmentUrl is string && data.attachmentUrl.size() <= 200000 &&
+            (data.attachmentUrl == '' ||
+              data.attachmentUrl.matches('^data:image/jpeg;base64,') ||
+              data.attachmentUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/')))) &&
+        (!data.keys().hasAny(['backupUid']) || data.backupUid == '' || isValidId(data.backupUid)) &&
+        isOptionalString(data.get('backupName', ''), 100) &&
+        (!data.keys().hasAny(['backupActivated']) || data.backupActivated is bool) &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('supervisorReviewedBy', ''), 100) &&
+        isOptionalString(data.get('supervisorReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('hrdReviewedBy', ''), 100) &&
+        isOptionalString(data.get('hrdReviewedAt', ''), 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -324,7 +376,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'nik', 'employeeName', 'division', 'date', 'startTime', 'endTime',
           'hours', 'estimatedPay', 'reason', 'status', 'createdLabel', 'reviewedBy',
-          'supervisorUid', 'createdAt', 'updatedAt'
+          'supervisorUid', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+          'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidNik(data.nik) &&
@@ -340,6 +393,12 @@ service cloud.firestore {
         isValidApprovalStatus(data.status) &&
         data.createdLabel is string && data.createdLabel.size() <= 40 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('supervisorReviewedBy', ''), 100) &&
+        isOptionalString(data.get('supervisorReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('hrdReviewedBy', ''), 100) &&
+        isOptionalString(data.get('hrdReviewedAt', ''), 40) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -403,6 +462,18 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAttendanceLocationSetting(data) {
+      return data.keys().hasAll(['name', 'lat', 'lng', 'radiusMeters', 'enforceRadius', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'lat', 'lng', 'radiusMeters', 'enforceRadius', 'updatedBy', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 50000 &&
+        data.enforceRadius is bool &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidSchedule(data) {
       return data.keys().hasAll([
           'uid', 'nik', 'date', 'shiftCode', 'location', 'notes',
@@ -435,7 +506,7 @@ service cloud.firestore {
     // =========================================================================
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isBootstrapAdmin();
+      allow list: if isHrdClaim();
       allow create: if isVerified() &&
         isValidId(adminId) &&
         isValidAdminRecord(incoming()) &&
@@ -454,7 +525,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(employeeId) &&
@@ -496,7 +567,7 @@ service cloud.firestore {
             isValidSupervisorAssignment(incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'position', 'division', 'role', 'shiftCode', 'email', 'phone',
-              'address', 'contractType', 'contractEnd', 'contractSigned', 'contractSignedAt',
+              'address', 'joinDate', 'contractType', 'contractEnd', 'contractSigned', 'contractSignedAt',
               'baseSalary', 'positionAllowance', 'mealTransportAllowance',
               'leaveQuota', 'active', 'supervisorUid', 'photoUrl', 'updatedAt'
             ])
@@ -543,7 +614,7 @@ service cloud.firestore {
     // =========================================================================
     match /employeeProfiles/{employeeId} {
       allow get: if isValidId(employeeId) && (isOwner(employeeId) || isAdmin());
-      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isBootstrapAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(employeeId) &&
@@ -572,7 +643,7 @@ service cloud.firestore {
       allow get: if isValidId(documentId) &&
         (isOwner(existing().uid) || isAdmin());
       allow list: if isVerified() &&
-        (resource.data.uid == request.auth.uid || isBootstrapAdmin());
+        (resource.data.uid == request.auth.uid || isHrdClaim());
 
       allow create, update: if isVerified() &&
         isValidId(documentId) &&
@@ -592,6 +663,26 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // Collection 2c: /employeeContracts/{employeeId}
+    // Isi perjanjian kerja PKO/PKWT/PKWTT per karyawan (nomor surat, pembuka, pasal).
+    // =========================================================================
+    match /employeeContracts/{employeeId} {
+      allow get: if isValidId(employeeId) && (isOwner(employeeId) || isAdmin());
+      allow list: if isVerified() &&
+        (resource.data.uid == request.auth.uid || isHrdClaim());
+
+      allow create, update: if isVerified() &&
+        isAdmin() &&
+        isValidId(employeeId) &&
+        employeeExists(employeeId) &&
+        isValidEmployeeContract(incoming()) &&
+        incoming().uid == employeeId &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(employeeId) && isAdmin();
+    }
+
+    // =========================================================================
     // Collection 3: /attendance/{attendanceId}
     // =========================================================================
     match /attendance/{attendanceId} {
@@ -600,7 +691,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(attendanceId) &&
@@ -661,7 +752,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(leaveId) &&
@@ -687,7 +778,10 @@ service cloud.firestore {
           // Tier 1: HRD Admin review (semua divisi)
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt',
+              'backupUid', 'backupName', 'backupActivated', 'updatedAt'
+            ])
           ) ||
           // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
           // (terminal lock status 'Menunggu' + larangan self-approval)
@@ -696,10 +790,12 @@ service cloud.firestore {
             routedToSupervisor(existing()) &&
             existing().status == 'Menunggu' &&
             existing().uid != request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt',
+              'backupUid', 'backupName', 'backupActivated', 'updatedAt'
+            ])
           )
         );
-
       allow delete: if isValidId(leaveId) && isAdmin();
     }
 
@@ -712,7 +808,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(overtimeId) &&
@@ -735,10 +831,16 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: HRD Admin review (semua divisi)
+          // Tier 1: HRD Admin review (lembur dengan supervisorUid wajib disetujui atasan dulu)
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            (!existing().keys().hasAny(['supervisorUid']) ||
+              existing().supervisorUid == '' ||
+              existing().get('supervisorStatus', '') == 'Disetujui' ||
+              incoming().status == 'Ditolak') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'hrdReviewedBy', 'hrdReviewedAt', 'updatedAt'
+            ])
           ) ||
           // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
           (
@@ -746,10 +848,11 @@ service cloud.firestore {
             routedToSupervisor(existing()) &&
             existing().status == 'Menunggu' &&
             existing().uid != request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'supervisorReviewedBy', 'supervisorReviewedAt', 'updatedAt'
+            ])
           )
         );
-
       allow delete: if isValidId(overtimeId) && isAdmin();
     }
 
@@ -762,7 +865,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(swapId) &&
@@ -812,7 +915,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(exitId) &&
@@ -873,7 +976,7 @@ service cloud.firestore {
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
-          isBootstrapAdmin());
+          isHrdClaim());
 
       allow create: if isVerified() &&
         isValidId(scheduleId) &&
@@ -921,6 +1024,19 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(scheduleId) && (isAdmin() || isScheduleSupervisor(existing().uid));
+    }
+
+    // =========================================================================
+    // Collection 9: /appSettings/{settingId} (pengaturan lokasi & radius presensi)
+    // =========================================================================
+    match /appSettings/{settingId} {
+      allow get: if isVerified();
+      allow list: if isVerified();
+      allow create, update: if isAdmin() &&
+        settingId == 'attendance_location' &&
+        isValidAttendanceLocationSetting(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && settingId == 'attendance_location';
     }
   }
 }

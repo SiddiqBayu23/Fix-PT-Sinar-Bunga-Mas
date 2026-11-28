@@ -5,9 +5,11 @@ import {
   FolderOpen,
   Home,
   LogOut,
+  Moon,
   Settings,
   Settings2,
   Shield,
+  Sun,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import type { MainTab } from '../types/hris';
@@ -32,7 +34,7 @@ const DESKTOP_NAV: Array<{ id: MainTab; label: string; icon: React.ReactNode }> 
 ];
 
 export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarProps) {
-  const { currentUser, logout } = useHris();
+  const { currentUser, logout, theme, toggleTheme } = useHris();
   const { containerRef: navRef, rect: navPill } = useSlidingIndicator([
     activeTab,
     currentUser?.role,
@@ -143,12 +145,12 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
               </span>
             )}
             {currentUser.role === 'supervisor' && (
-              <span className="shrink-0 rounded-md bg-blue-500 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase">
+              <span className="shrink-0 rounded-md bg-blue-600 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase">
                 SUPERVISOR
               </span>
             )}
             {currentUser.role === 'employee' && (
-              <span className="shrink-0 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase">
+              <span className="shrink-0 rounded-md bg-emerald-700 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase">
                 KARYAWAN
               </span>
             )}
@@ -157,6 +159,22 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
             </span>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={`Ganti mode tampilan (aktif: ${theme === 'dark' ? 'Night Mode' : 'Light Mode'})`}
+              aria-label="Ganti Light Mode atau Night Mode"
+              className="font-bold text-white/95 hover:text-[#F3CA62] transition-colors py-1 px-2 rounded-lg hover:bg-white/10 whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {theme === 'dark' ? (
+                <Moon className="w-3.5 h-3.5 text-[#F3CA62]" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-[#F3CA62]" />
+              )}
+              <span className="hidden sm:inline">
+                {theme === 'dark' ? 'Night' : 'Light'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => onSelectTab('pengaturan')}

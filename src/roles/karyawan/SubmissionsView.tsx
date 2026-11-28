@@ -5,16 +5,20 @@ import {
   CheckSquare,
   DoorOpen,
   FileText,
+  ImagePlus,
+  Paperclip,
   Square,
   Timer,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
+import { compressImageForFirestore } from '../../firebase';
 import type { LeaveRequest, ShiftCode, SubmissionSubTab } from '../../types/hris';
 import {
   calculateInclusiveDays,
   calculateOvertimeEstimate,
   effectiveShiftForDate,
-  formatRupiah,
   resolveDivisionShiftRule,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
@@ -48,6 +52,9 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
   const [leaveStart, setLeaveStart] = useState(wibNow.isoDate);
   const [leaveEnd, setLeaveEnd] = useState(wibNow.isoDate);
   const [leaveReason, setLeaveReason] = useState('');
+  const [leaveAttachment, setLeaveAttachment] = useState('');
+  const [busyAttachment, setBusyAttachment] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
 
   const [otDate, setOtDate] = useState(wibNow.isoDate);
   const [otStart, setOtStart] = useState('17:00');
@@ -111,6 +118,40 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
   const previewLeaveDays = calculateInclusiveDays(leaveStart, leaveEnd);
   const previewOt = calculateOvertimeEstimate(otStart, otEnd, currentUser.baseSalary);
 
+  const handleLeaveAttachmentPick = async (file: File | undefined) => {
+    if (!file || busyAttachment) return;
+    if (!file.type.startsWith('image/')) {
+      setFeedback({ type: 'err', text: 'Lampiran harus berupa gambar (JPG, PNG, atau WebP).' });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setFeedback({ type: 'err', text: 'Ukuran gambar maksimal 10 MB.' });
+      return;
+    }
+    setBusyAttachment(true);
+    setFeedback(null);
+    try {
+      const raw = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Gambar tidak dapat dibaca.'));
+        reader.readAsDataURL(file);
+      });
+      const compressed = await compressImageForFirestore(raw, {
+        maxChars: 140000,
+        maxSide: 960,
+      });
+      setLeaveAttachment(compressed);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal memproses gambar lampiran.',
+      });
+    } finally {
+      setBusyAttachment(false);
+    }
+  };
+
   const statusTextClass = (status: string) => {
     if (status === 'Disetujui') return 'text-emerald-700';
     if (status === 'Ditolak') return 'text-red-700';
@@ -125,6 +166,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       startDate: leaveStart,
       endDate: leaveEnd,
       reason: leaveReason,
+      attachmentUrl: leaveAttachment || undefined,
     });
     setSubmitting(false);
     if (!res.ok) {
@@ -132,7 +174,13 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       return;
     }
     setLeaveReason('');
-    setFeedback({ type: 'ok', text: 'Pengajuan Izin/Cuti berhasil disimpan ke Firebase.' });
+    setLeaveAttachment('');
+    setFeedback({
+      type: 'ok',
+      text: res.backupActivated
+        ? `Pengajuan Izin Sakit tersimpan (menunggu persetujuan HRD atau Supervisor). Pengganti langsung: ${res.backupName}.`
+        : 'Pengajuan Izin/Cuti berhasil dikirim dan menunggu persetujuan HRD atau Supervisor.',
+    });
   };
 
   const handleOvertimeSubmit = async (e: React.FormEvent) => {
@@ -289,6 +337,11 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   <option value="Izin Khusus">Izin Khusus</option>
                   <option value="Izin Pribadi">Izin Pribadi</option>
                 </select>
+                {leaveType !== 'Cuti Tahunan' && (
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                    {leaveType} tidak terhitung memotong kuota cuti tahunan ({currentUser.leaveQuota} hari).
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -337,6 +390,60 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                 />
               </div>
 
+              {/* Upload Lampiran Gambar */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-[#0B2453]">
+                      Lampiran Gambar (Opsional)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Mis. surat keterangan dokter untuk Izin Sakit atau bukti pendukung lainnya.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label
+                      className={`h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer hover:bg-slate-100 ${
+                        busyAttachment ? 'opacity-60 cursor-not-allowed' : ''
+                      }`}
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>
+                        {busyAttachment ? 'Memproses...' : leaveAttachment ? 'Ganti' : 'Pilih Gambar'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={busyAttachment}
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void handleLeaveAttachmentPick(file);
+                        }}
+                      />
+                    </label>
+                    {leaveAttachment && (
+                      <button
+                        type="button"
+                        onClick={() => setLeaveAttachment('')}
+                        className="h-8 px-2 rounded-lg border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {leaveAttachment && (
+                  <img
+                    src={leaveAttachment}
+                    alt="Preview lampiran izin"
+                    className="w-full max-h-40 object-contain rounded-xl border border-slate-200 bg-white"
+                  />
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={submitting || availableShiftCodes.length === 0}
@@ -371,9 +478,49 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                       {item.startDate} s/d {item.endDate} ({item.days} hari)
                     </div>
                     <p className="text-xs text-slate-600">{item.reason}</p>
+                    {(item.backupName || item.type === 'Izin Sakit') && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {item.backupName ? (
+                          <span
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                              item.backupActivated
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-blue-50 text-blue-800 border-blue-200'
+                            }`}
+                          >
+                            {item.backupActivated
+                              ? `Pengganti Aktif: ${item.backupName}`
+                              : `Backup: ${item.backupName}`}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200">
+                            Menunggu penetapan pengganti
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {item.attachmentUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewImage({
+                            url: item.attachmentUrl!,
+                            title: `Lampiran ${item.type} (${item.startDate})`,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0B2453] hover:text-[#C69214] cursor-pointer pt-0.5"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>Lihat Gambar Lampiran</span>
+                      </button>
+                    )}
                     <div className="text-[11px] text-slate-400">
                       Diajukan {item.createdLabel}
-                      {item.reviewedBy ? ` • Diproses oleh ${item.reviewedBy}` : ''}
+                      {item.status === 'Menunggu'
+                        ? ' • Menunggu persetujuan HRD atau Supervisor'
+                        : item.reviewedBy
+                          ? ` • Diproses oleh ${item.reviewedBy}`
+                          : ''}
                     </div>
                   </div>
                 ))}
@@ -433,11 +580,16 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[#FFFBEB] border border-[#F5D686] p-3 text-xs text-[#784B08] flex items-center justify-between tabular-nums">
-                <span>Estimasi ({previewOt.hours} jam)</span>
-                <strong className="font-mono text-sm text-[#0B2453]">
-                  {formatRupiah(previewOt.estimatedPay)}
-                </strong>
+              <div className="rounded-xl bg-[#F8FAFD] border border-slate-200 p-3 text-xs text-slate-700 space-y-1">
+                <div className="flex items-center justify-between tabular-nums">
+                  <span>Durasi lembur</span>
+                  <strong className="font-mono text-sm text-[#0B2453]">
+                    {previewOt.hours} jam
+                  </strong>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Pengajuan lembur wajib disetujui oleh Atasan/Supervisor sebelum diproses final oleh HRD.
+                </p>
               </div>
 
               <div>
@@ -487,10 +639,18 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                         {item.status}
                       </span>
                     </div>
-                    <div className="text-xs font-bold text-emerald-700 font-mono tabular-nums">
-                      Estimasi Insentif: {formatRupiah(item.estimatedPay)}
-                    </div>
                     <p className="text-xs text-slate-600">{item.reason}</p>
+                    <div className="text-[11px] text-slate-500">
+                      {item.status === 'Disetujui'
+                        ? `Disetujui (${item.reviewedBy || 'Atasan & HRD'})`
+                        : item.status === 'Ditolak'
+                          ? `Ditolak (${item.reviewedBy || 'Atasan'})`
+                          : item.supervisorUid && item.supervisorStatus === 'Disetujui'
+                            ? `Disetujui Atasan (${item.supervisorReviewedBy || 'Supervisor'}) • Menunggu ACC Final HRD`
+                            : item.supervisorUid
+                              ? 'Menunggu persetujuan Atasan/Supervisor'
+                              : 'Menunggu persetujuan HRD / Atasan'}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -665,7 +825,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                             type="button"
                             disabled={peerBusyId === item.id}
                             onClick={() => void handlePeerReview(item.id, 'Disetujui')}
-                            className="flex-1 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-50 transition-colors"
+                            className="flex-1 h-9 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50 transition-colors"
                           >
                             {peerBusyId === item.id ? 'Memproses...' : 'Setujui Tukar Jadwal'}
                           </button>
@@ -853,6 +1013,34 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               </div>
             )}
           </section>
+        </div>
+      )}
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200">
+            <div className="bg-[#0B2453] p-4 text-white flex items-center justify-between">
+              <h3 className="text-sm font-bold truncate pr-2">{previewImage.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="Tutup lampiran"
+                className="p-1 rounded-lg text-white/70 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 text-center">
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

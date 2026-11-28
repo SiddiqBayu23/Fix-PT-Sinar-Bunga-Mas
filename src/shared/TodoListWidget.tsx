@@ -348,7 +348,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
           onClick={() => setActiveFilter('pending')}
           className={`h-9 px-3.5 rounded-xl transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
             activeFilter === 'pending'
-              ? 'bg-amber-600 text-white shadow-xs'
+              ? 'bg-amber-700 text-white shadow-xs'
               : 'bg-slate-100 text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -372,7 +372,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
           onClick={() => setActiveFilter('done')}
           className={`h-9 px-3.5 rounded-xl transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
             activeFilter === 'done'
-              ? 'bg-emerald-600 text-white shadow-xs'
+              ? 'bg-emerald-700 text-white shadow-xs'
               : 'bg-slate-100 text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -953,7 +953,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                   type="button"
                   disabled={reviewSubmitting}
                   onClick={() => handleReviewAction('Selesai')}
-                  className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                  className="h-10 px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
                 >
                   <Check className="w-4 h-4" />
                   <span>Setujui Selesai (ACC)</span>

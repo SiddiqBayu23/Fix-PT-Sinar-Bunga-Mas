@@ -110,6 +110,7 @@ export type EmployeeGender = 'Laki-laki' | 'Perempuan';
 export type MaritalStatus = 'Belum Menikah' | 'Menikah' | 'Cerai Hidup' | 'Cerai Mati';
 
 export type EducationLevel = 'SD' | 'SMP' | 'SMA/SMK' | 'D3' | 'S1' | 'S2' | 'S3';
+export type PtkpStatus = 'TK/0' | 'TK/1' | 'TK/2' | 'TK/3' | 'K/0' | 'K/1' | 'K/2' | 'K/3';
 
 export const MARITAL_STATUSES: MaritalStatus[] = [
   'Belum Menikah',
@@ -121,6 +122,26 @@ export const MARITAL_STATUSES: MaritalStatus[] = [
 export const EDUCATION_LEVELS: EducationLevel[] = ['SD', 'SMP', 'SMA/SMK', 'D3', 'S1', 'S2', 'S3'];
 
 export const GENDERS: EmployeeGender[] = ['Laki-laki', 'Perempuan'];
+export const PTKP_STATUSES: PtkpStatus[] = [
+  'TK/0',
+  'TK/1',
+  'TK/2',
+  'TK/3',
+  'K/0',
+  'K/1',
+  'K/2',
+  'K/3',
+];
+export const PTKP_LABELS: Record<PtkpStatus, string> = {
+  'TK/0': 'TK/0 — Tidak Kawin, 0 Tanggungan',
+  'TK/1': 'TK/1 — Tidak Kawin, 1 Tanggungan',
+  'TK/2': 'TK/2 — Tidak Kawin, 2 Tanggungan',
+  'TK/3': 'TK/3 — Tidak Kawin, 3 Tanggungan',
+  'K/0': 'K/0 — Kawin, 0 Tanggungan',
+  'K/1': 'K/1 — Kawin, 1 Tanggungan',
+  'K/2': 'K/2 — Kawin, 2 Tanggungan',
+  'K/3': 'K/3 — Kawin, 3 Tanggungan',
+};
 
 /** Label peran pengguna untuk seluruh tampilan (badge, toast, tabel). */
 export const ROLE_LABELS: Record<UserRole, string> = {
@@ -161,6 +182,10 @@ export interface EmployeePersonalData {
   emergencyContactName?: string;
   emergencyContactPhone?: string;
   lastEducation?: EducationLevel | '';
+  /** Status Penghasilan Tidak Kena Pajak (PTKP), mis. TK/0, K/1. */
+  ptkpStatus?: PtkpStatus | '';
+  /** Nomor Pokok Wajib Pajak: 15 atau 16 digit angka; '' bila belum diisi. */
+  npwpNumber?: string;
 }
 
 /**
@@ -176,6 +201,7 @@ export interface EmployeeProfile extends EmployeePersonalData {
 export type HrdEditableEmployeeFields = EmployeePersonalData &
   Pick<
     Employee,
+    | 'name'
     | 'phone'
     | 'address'
     | 'position'
@@ -185,9 +211,15 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'supervisorUid'
     | 'active'
     | 'photoUrl'
+    | 'joinDate'
+    | 'contractType'
+    | 'contractEnd'
+    | 'contractSigned'
+    | 'contractSignedAt'
     | 'baseSalary'
     | 'positionAllowance'
     | 'mealTransportAllowance'
+    | 'leaveQuota'
   >;
 
 /** Jenis dokumen gambar karyawan yang diunggah HRD (satu dokumen Firestore per gambar). */
@@ -221,6 +253,16 @@ export interface Employee extends EmployeePersonalData {
    * Diperbarui oleh pemilik akun lewat menu Pengaturan; '' bila belum diatur.
    */
   photoUrl?: string;
+}
+
+/** Konten surat dan pasal-pasal perjanjian kerja (PKO/PKWT/PKWTT) per karyawan. */
+export interface EmployeeContractDocument {
+  uid: string;
+  contractNumber: string;
+  introText: string;
+  clauses: string[];
+  notes: string;
+  updatedAt?: string;
 }
 
 export interface AttendanceRecord {
@@ -281,6 +323,14 @@ export interface LeaveRequest {
   supervisorReviewedAt?: string;
   hrdStatus?: ApprovalStatus;
   hrdReviewedBy?: string;
+  /** Gambar lampiran (surat dokter / bukti izin), data URL JPEG atau tautan Google Drive. */
+  attachmentUrl?: string;
+  /** UID rekan/backup pengganti saat izin/cuti (otomatis dari jadwal atau pilihan divisi). */
+  backupUid?: string;
+  /** Nama orang pengganti/backup saat izin/cuti. */
+  backupName?: string;
+  /** true bila pengganti sudah langsung diaktifkan (mis. Izin Sakit atau setelah disetujui). */
+  backupActivated?: boolean;
   hrdReviewedAt?: string;
 }
 
@@ -334,6 +384,13 @@ export interface OvertimeRequest {
   reason: string;
   status: ApprovalStatus;
   createdLabel: string;
+  /** Tahap validasi atasan langsung (supervisor) & HRD */
+  supervisorStatus?: ApprovalStatus;
+  supervisorReviewedBy?: string;
+  supervisorReviewedAt?: string;
+  hrdStatus?: ApprovalStatus;
+  hrdReviewedBy?: string;
+  hrdReviewedAt?: string;
   reviewedBy: string;
 }
 
@@ -508,7 +565,18 @@ export interface UserPayrollConfig {
   updatedAt?: string;
 }
 
-/** Mode tampilan aplikasi: terang (light) atau gelap (dark). */
+/** Pengaturan titik pusat dan radius geofence presensi GPS yang dikelola Admin HRD. */
+export interface AttendanceLocationSetting {
+  name: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  enforceRadius: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+/** Mode tampilan aplikasi: siang (light) atau malam (dark), keduanya berlatar bintang Cosmic Glassmorphism. */
 export type ThemeMode = 'light' | 'dark';
 
 export type MainTab =
@@ -520,4 +588,4 @@ export type MainTab =
   | 'hrd'
   | 'pengaturan';
 export type SubmissionSubTab = 'izin' | 'lembur' | 'shift' | 'exit';
-export type DocumentSubTab = 'slip' | 'pkwt' | 'profil';
+export type DocumentSubTab = 'slip' | 'pkwt';

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_DIVISION_SHIFT_RULES,
+  DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
   FALLBACK_DIVISION_SHIFT_CODES,
   SHIFT_TEMPLATES,
@@ -23,6 +24,7 @@ import {
   getDivisionCompensationDefaults,
   getWibComponents,
   isValidEmailAddress,
+  isValidNpwpDigits,
   requiredReportFormats,
   registerHiddenShiftTemplates,
   registerShiftTemplates,
@@ -31,6 +33,7 @@ import {
   shiftsConflictOnDates,
   resolvePayslipComponentAmount,
   sanitizeString,
+  sanitizeNpwpDigits,
   schedulesMirroringProfileShift,
   validateClockIn,
   validateClockOut,
@@ -38,6 +41,13 @@ import {
   getStaffDutyInfo,
   getShiftRostersForDate,
   checkScheduleGaps,
+  contractTypeFullLabel,
+  addMonthsToIsoDate,
+  buildDefaultContractDocument,
+  checkLeaveBackupCoverage,
+  normalizeAttendanceLocation,
+  validateAttendanceRadius,
+  contractRemainingDays,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
 import type {
@@ -748,4 +758,100 @@ test('checkScheduleGaps detects dates with missing schedule or missing backup', 
   });
   assert.equal(gapsNoBackup.length, 1);
   assert.equal(gapsNoBackup[0].type, 'no_backup');
+});
+
+test('contract helpers format labels, add calendar months safely, and compute remaining days', () => {
+  assert.equal(contractTypeFullLabel('PKO'), 'PERJANJIAN KERJA OPERASIONAL (PKO)');
+  assert.equal(contractTypeFullLabel('PKWT'), 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)');
+  assert.equal(contractTypeFullLabel('PKWTT'), 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)');
+
+  assert.equal(addMonthsToIsoDate('2026-01-31', 1), '2026-02-28');
+  assert.equal(addMonthsToIsoDate('2026-03-15', 12), '2027-03-15');
+  assert.equal(addMonthsToIsoDate('2026-06-30', 6), '2026-12-30');
+
+  assert.equal(contractRemainingDays('2026-11-30', '2026-11-27'), 3);
+  assert.equal(contractRemainingDays('2026-11-27', '2026-11-27'), 0);
+  assert.equal(contractRemainingDays('2026-11-20', '2026-11-27'), -7);
+  assert.equal(contractRemainingDays('invalid', '2026-11-27'), null);
+
+  const def = buildDefaultContractDocument(
+    { nik: 'OPR-01', contractType: 'PKWT', baseSalary: 5_000_000, leaveQuota: 12 },
+    2026
+  );
+  assert.equal(def.contractNumber, 'No. SBM/HRD/PKWT/OPR-01/2026');
+  assert.equal(def.clauses.length, 3);
+  assert.match(def.clauses[1], /5\.000\.000/);
+  assert.match(def.clauses[2], /12 hari kerja/);
+});
+test('isValidNpwpDigits and sanitizeNpwpDigits accept 15 or 16 digits and strip separators', () => {
+  assert.equal(isValidNpwpDigits('123456789012345'), true);
+  assert.equal(isValidNpwpDigits('1234567890123456'), true);
+  assert.equal(isValidNpwpDigits('12345678901234'), false);
+  assert.equal(isValidNpwpDigits('12345678901234567'), false);
+  assert.equal(sanitizeNpwpDigits('09.254.294.3-407.000'), '092542943407000');
+  assert.equal(sanitizeNpwpDigits('3275-0123-4567-8901'), '3275012345678901');
+  assert.equal(sanitizeNpwpDigits('12345'), '');
+});
+
+test('checkLeaveBackupCoverage detects scheduled backup staff in the same division across leave dates', () => {
+  const dummyEmployees = [
+    { uid: 'u1', name: 'Budi', nik: 'SEC-01', division: 'Security', active: true, shiftCode: 'PAGI' } as Employee,
+    { uid: 'u2', name: 'Andi Backup', nik: 'SEC-02', division: 'Security', active: true, shiftCode: 'PAGI' } as Employee,
+    { uid: 'u3', name: 'Cici Lain', nik: 'OPR-01', division: 'Operasional', active: true, shiftCode: 'PAGI' } as Employee,
+  ];
+  const dummySchedules = [
+    { id: 's1', uid: 'u1', nik: 'SEC-01', date: '2026-11-28', shiftCode: 'PAGI' as ShiftCode, location: 'Pos 1', notes: '', patrolCompleted: false, isBackup: false },
+    { id: 's2', uid: 'u2', nik: 'SEC-02', date: '2026-11-28', shiftCode: 'PAGI' as ShiftCode, location: 'Pos 1', notes: '', patrolCompleted: false, isBackup: true },
+    { id: 's3', uid: 'u3', nik: 'OPR-01', date: '2026-11-28', shiftCode: 'PAGI' as ShiftCode, location: 'Kantor', notes: '', patrolCompleted: false, isBackup: true },
+  ];
+
+  const found = checkLeaveBackupCoverage({
+    uid: 'u1',
+    division: 'Security',
+    startDate: '2026-11-28',
+    endDate: '2026-11-28',
+    schedules: dummySchedules,
+    employees: dummyEmployees,
+  });
+  assert.equal(found.hasScheduledBackup, true);
+  assert.equal(found.primaryBackupUid, 'u2');
+  assert.equal(found.primaryBackupName, 'Andi Backup');
+  assert.deepEqual(found.scheduledDutyDates, ['2026-11-28']);
+
+  const missing = checkLeaveBackupCoverage({
+    uid: 'u1',
+    division: 'Security',
+    startDate: '2026-11-29',
+    endDate: '2026-11-29',
+    schedules: dummySchedules,
+    employees: dummyEmployees,
+  });
+  assert.equal(missing.hasScheduledBackup, false);
+  assert.equal(missing.primaryBackupUid, '');
+});
+
+test('normalizeAttendanceLocation and validateAttendanceRadius enforce bounds and geofence rules', () => {
+  const normalized = normalizeAttendanceLocation({
+    name: '  Gudang Cikarang  ',
+    lat: -6.3012348,
+    lng: 107.1523456,
+    radiusMeters: 2,
+    enforceRadius: true,
+  });
+  assert.equal(normalized.name, 'Gudang Cikarang');
+  assert.equal(normalized.lat, -6.301235);
+  assert.equal(normalized.lng, 107.152346);
+  assert.equal(normalized.radiusMeters, 10);
+
+  const fallback = normalizeAttendanceLocation({ lat: 999, lng: -999, radiusMeters: 999999 });
+  assert.equal(fallback.lat, DEFAULT_ATTENDANCE_LOCATION.lat);
+  assert.equal(fallback.lng, DEFAULT_ATTENDANCE_LOCATION.lng);
+  assert.equal(fallback.radiusMeters, 50_000);
+
+  assert.equal(validateAttendanceRadius(150, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, true);
+  assert.equal(validateAttendanceRadius(250, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, false);
+  assert.equal(
+    validateAttendanceRadius(2500, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200, enforceRadius: false }).ok,
+    true
+  );
 });

@@ -144,6 +144,8 @@ export function buildEmployeesExcel(employees: Employee[]): string {
         'Tunjangan Makan & Transport',
         'Sisa Cuti',
         'Status Aktif',
+        'PTKP',
+        'NPWP',
       ],
       rows: employees.map((e) => [
         e.nik,
@@ -163,6 +165,8 @@ export function buildEmployeesExcel(employees: Employee[]): string {
         e.mealTransportAllowance,
         e.leaveQuota,
         e.active ? 'Aktif' : 'Nonaktif',
+        e.ptkpStatus ?? '',
+        e.npwpNumber ?? '',
       ]),
     },
   ]);
@@ -496,6 +500,8 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
         'Gaji Pokok',
         'Email',
         'No HP',
+        'PTKP',
+        'NPWP',
       ],
       rows: data.employees.map((e) => [
         e.nik,
@@ -509,6 +515,8 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
         e.baseSalary,
         e.email,
         e.phone,
+        e.ptkpStatus ?? '',
+        e.npwpNumber ?? '',
       ]),
     },
     {

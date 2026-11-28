@@ -21,6 +21,7 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'employees',
     'employeeProfiles',
     'employeeDocuments',
+    'employeeContracts',
     'attendance',
     'leaves',
     'overtimes',
@@ -223,6 +224,8 @@ test('Data pribadi karyawan tinggal di /employeeProfiles dan dapat ditulis pemil
     'emergencyContactName',
     'emergencyContactPhone',
     'lastEducation',
+    'ptkpStatus',
+    'npwpNumber',
   ];
 
   // /employees bebas PII: anggaran 1000 ekspresi rule per request sudah penuh tanpa
@@ -262,6 +265,8 @@ test('Data pribadi karyawan tinggal di /employeeProfiles dan dapat ditulis pemil
   assert.match(profileValidator![1], /'SMA\/SMK', 'D3', 'S1', 'S2', 'S3'\]\)/);
   assert.match(profileValidator![1], /data\.get\('childrenCount', 0\) is int/);
   assert.match(profileValidator![1], /isValidIsoDate\(data\.get\('birthDate', ''\)\)/);
+  assert.match(profileValidator![1], /'TK\/0', 'TK\/1', 'TK\/2', 'TK\/3', 'K\/0', 'K\/1', 'K\/2', 'K\/3'/);
+  assert.match(profileValidator![1], /isOptionalNpwp\(data\.get\('npwpNumber', ''\)\)/);
 
   const block = rulesText.match(/match \/employeeProfiles\/\{employeeId\} \{([\s\S]*?)\n    \}/);
   assert.ok(block, 'match block /employeeProfiles tidak ditemukan');
@@ -270,7 +275,7 @@ test('Data pribadi karyawan tinggal di /employeeProfiles dan dapat ditulis pemil
   assert.match(source, /allow get: if isValidId\(employeeId\) && \(isOwner\(employeeId\) \|\| isAdmin\(\)\);/);
   assert.match(
     source,
-    /allow list: if isVerified\(\) &&\s*\(resource\.data\.uid == request\.auth\.uid \|\| isBootstrapAdmin\(\)\);/
+    /allow list: if isVerified\(\) &&\s*\(resource\.data\.uid == request\.auth\.uid \|\| isHrdClaim\(\)\);/
   );
   assert.match(source, /\(isAdmin\(\) \|\| isOwner\(employeeId\)\)/);
   assert.match(source, /incoming\(\)\.uid == employeeId/);
@@ -290,6 +295,12 @@ test('Data pribadi karyawan tinggal di /employeeProfiles dan dapat ditulis pemil
       `affectedKeys tier HRD masih memuat kolom PII '${key}'`
     );
   }
+  for (const contractKey of ['joinDate', 'contractType', 'contractEnd', 'contractSigned', 'contractSignedAt']) {
+    assert.ok(
+      hrdTier![1].includes(`'${contractKey}'`),
+      `affectedKeys tier HRD harus memuat kolom kontrak '${contractKey}'`
+    );
+  }
 });
 test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind}"', () => {
   const block = rulesText.match(/match \/employeeDocuments\/\{documentId\} \{([\s\S]*?)\n    \}/);
@@ -300,7 +311,7 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   assert.match(source, /allow get: if isValidId\(documentId\) &&\s*\(isOwner\(existing\(\)\.uid\) \|\| isAdmin\(\)\);/);
   assert.match(
     source,
-    /allow list: if isVerified\(\) &&\s*\(resource\.data\.uid == request\.auth\.uid \|\| isBootstrapAdmin\(\)\);/
+    /allow list: if isVerified\(\) &&\s*\(resource\.data\.uid == request\.auth\.uid \|\| isHrdClaim\(\)\);/
   );
   assert.match(source, /documentId == incoming\(\)\.uid \+ '_' \+ incoming\(\)\.kind/);
   assert.match(source, /incoming\(\)\.updatedAt == request\.time/);
@@ -313,4 +324,51 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   assert.match(validator![1], /dataUrl\.matches\('\^data:image\/jpeg;base64,'\)/);
   assert.match(validator![1], /data\.kind in \['ktp', 'kk'\]/);
   assert.match(validator![1], /hasOnly\(\['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt'\]\)/);
+});
+
+test('Kontrak perjanjian PKO/PKWT (/employeeContracts): hanya HRD yang menulis, pemilik atau HRD membaca', () => {
+  const block = rulesText.match(/match \/employeeContracts\/\{employeeId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(block, 'match block /employeeContracts tidak ditemukan');
+  const source = block![1];
+  assert.doesNotMatch(source, /allow (read|write)\b/);
+  assert.match(source, /allow get: if isValidId\(employeeId\) && \(isOwner\(employeeId\) \|\| isAdmin\(\)\);/);
+  assert.match(source, /isAdmin\(\)/);
+  assert.match(source, /isValidEmployeeContract\(incoming\(\)\)/);
+  assert.match(source, /incoming\(\)\.updatedAt == request\.time/);
+});
+
+test('Semua Admin HRD (isHrdClaim / role hrd) dapat membaca & mengelola seluruh karyawan', () => {
+  assert.match(rulesText, /function isHrdClaim\(\)/);
+  assert.match(rulesText, /request\.auth\.token\.role == 'hrd'/);
+  assert.match(rulesText, /data\.role == 'hrd'/);
+  const empBlock = rulesText.match(/match \/employees\/\{employeeId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(empBlock);
+  assert.match(empBlock![1], /isHrdClaim\(\)/);
+});
+
+test('Izin/Cuti mendukung lampiran gambar & info backup; Lembur mewajibkan ACC supervisor lebih dulu', () => {
+  const leaveValidator = rulesText.match(/function isValidLeave\(data\) \{([\s\S]*?)\n    \}/);
+  assert.ok(leaveValidator);
+  assert.match(leaveValidator![1], /'attachmentUrl'/);
+  assert.match(leaveValidator![1], /'backupUid'/);
+  assert.match(leaveValidator![1], /'backupName'/);
+  assert.match(leaveValidator![1], /'backupActivated'/);
+
+  const otBlock = rulesText.match(/match \/overtimes\/\{overtimeId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(otBlock);
+  assert.match(
+    otBlock![1],
+    /existing\(\)\.get\('supervisorStatus', ''\) == 'Disetujui'/,
+    'HRD tidak boleh menyetujui lembur sebelum supervisor menyetujui'
+  );
+});
+
+test('Pengaturan lokasi & radius presensi (/appSettings): semua user terverifikasi baca, hanya HRD yang menulis', () => {
+  const block = rulesText.match(/match \/appSettings\/\{settingId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(block, 'match block /appSettings tidak ditemukan');
+  const source = block![1];
+  assert.doesNotMatch(source, /allow (read|write)\b/);
+  assert.match(source, /allow get: if isVerified\(\);/);
+  assert.match(source, /isAdmin\(\) &&\s*settingId == 'attendance_location'/);
+  assert.match(source, /isValidAttendanceLocationSetting\(incoming\(\)\)/);
 });

@@ -111,3 +111,46 @@ export async function deleteFromGoogleDrive(urlOrId: string | undefined | null):
     // Best-effort cleanup in Drive
   }
 }
+
+export type SheetCellValue = string | number | boolean;
+
+export interface SheetsSyncResult {
+  ok: true;
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  totalRows: number;
+  syncedTabs: Record<string, number>;
+}
+
+export async function syncSheetsToGoogleDrive(
+  tabs: Record<string, SheetCellValue[][]>
+): Promise<SheetsSyncResult> {
+  if (!DRIVE_WEBAPP_URL) {
+    throw new Error('VITE_DRIVE_WEBAPP_URL belum dikonfigurasi.');
+  }
+
+  const response = await fetch(DRIVE_WEBAPP_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify({
+      action: 'syncSheets',
+      apiKey: DRIVE_API_KEY || undefined,
+      tabs,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Gagal menyinkronkan ke Google Sheets (HTTP ${response.status}).`);
+  }
+
+  const data = (await response.json()) as Partial<SheetsSyncResult> & {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!data.ok || !data.spreadsheetUrl) {
+    throw new Error(data.error || 'Respons sinkronisasi Google Sheets tidak valid.');
+  }
+  return data as SheetsSyncResult;
+}

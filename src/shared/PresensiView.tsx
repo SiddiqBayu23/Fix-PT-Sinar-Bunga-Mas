@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import { AttendanceLocationMap } from './AttendanceLocationMap';
 import {
   effectiveShiftForDate,
   formatDuration,
@@ -36,6 +37,7 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
     currentLeaveToday,
     schedules,
     divisionShiftRules,
+    attendanceLocation,
   } = useHris();
 
   // Shift info of current user
@@ -198,14 +200,43 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
             </div>
 
             {/* Status Geofence / Kantor */}
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-left text-xs text-slate-600 space-y-1">
-              <div className="flex items-center gap-1.5 font-bold text-[#0B2453]">
-                <MapPin className="w-4 h-4 text-[#C69214]" />
-                <span>Titik Absensi Pusat:</span>
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-left text-xs text-slate-600 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-[#0B2453]">
+                  <MapPin className="w-4 h-4 text-[#C69214]" />
+                  <span>Titik Absensi Pusat:</span>
+                </div>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                    attendanceLocation.enforceRadius
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {attendanceLocation.enforceRadius
+                    ? `Wajib ≤ ${attendanceLocation.radiusMeters} m`
+                    : `Pantau (${attendanceLocation.radiusMeters} m)`}
+                </span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                Kantor Pusat PT Sinar Bunga Mas (Radius toleransi GPS: 500 meter).
+                <strong className="text-[#0B2453]">{attendanceLocation.name}</strong> (Radius
+                toleransi GPS: <strong>{attendanceLocation.radiusMeters} meter</strong>).
               </p>
+              <AttendanceLocationMap
+                centerLat={attendanceLocation.lat}
+                centerLng={attendanceLocation.lng}
+                radiusMeters={attendanceLocation.radiusMeters}
+                centerLabel={attendanceLocation.name}
+                employeeLat={todayRecord?.clockInLat}
+                employeeLng={todayRecord?.clockInLng}
+                employeeLabel={todayRecord ? `Absen Masuk (${todayRecord.clockInDistanceMeters}m)` : ''}
+                withinRadius={
+                  todayRecord
+                    ? todayRecord.clockInDistanceMeters <= attendanceLocation.radiusMeters
+                    : true
+                }
+                heightClass="h-44"
+              />
             </div>
           </div>
 

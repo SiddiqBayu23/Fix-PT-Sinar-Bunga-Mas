@@ -66,6 +66,8 @@ const sampleEmployees: Employee[] = [
     positionAllowance: 600000,
     mealTransportAllowance: 750000,
     leaveQuota: 12,
+    ptkpStatus: 'K/1',
+    npwpNumber: '1234567890123456',
     active: true,
   },
 ];
@@ -208,6 +210,8 @@ test('per-table Excel builders emit single-sheet SpreadsheetML without QR/PIN fi
   assert.ok(empXls.includes('SEC-0001'));
   assert.ok(empXls.includes('budi@sinarbungamas.co.id'));
   assert.ok(empXls.includes('<Data ss:Type="Number">5400000</Data>'), 'Salary must stay numeric');
+  assert.ok(empXls.includes('K/1'));
+  assert.ok(empXls.includes('1234567890123456'));
   assert.equal(empXls.toLowerCase().includes('qr'), false);
 
   const attXls = buildAttendanceExcel(sampleAttendance);

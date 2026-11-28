@@ -6,16 +6,19 @@ import {
   Clock3,
   DoorOpen,
   History,
+  Paperclip,
   RefreshCcw,
+  ShieldAlert,
   ShieldCheck,
   Timer,
   Users,
+  X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import type { ApprovalStatus } from '../../types/hris';
-import { formatRupiah, isIsoDateWithinRange } from '../../utils/hrisLogic';
+import { checkLeaveBackupCoverage, formatRupiah, isIsoDateWithinRange } from '../../utils/hrisLogic';
 
 interface SupervisorPanelViewProps {
   /** Opsional: pakai toast global App bila disediakan. */
@@ -89,6 +92,7 @@ export function SupervisorPanelView({
     overtimes,
     shiftSwaps,
     exitClearances,
+    schedules,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
@@ -104,13 +108,22 @@ export function SupervisorPanelView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<'persetujuan' | 'jadwal'>(defaultSubTab);
+  const [leaveBackupChoice, setLeaveBackupChoice] = useState<Record<string, string>>({});
+  const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
 
   const queue = useMemo(() => {
     const countOwnPending = (items: SupervisedItem[]) =>
       items.filter((item) => item.uid === meUid && item.status === 'Menunggu').length;
+    const lemburAll = partitionSupervised(overtimes, meUid);
+    const lemburPending = lemburAll.pending.filter((item) => item.supervisorStatus !== 'Disetujui');
+    const lemburWaitingHrd = lemburAll.pending.filter((item) => item.supervisorStatus === 'Disetujui');
     return {
       izin: partitionSupervised(leaves, meUid),
-      lembur: partitionSupervised(overtimes, meUid),
+      lembur: {
+        ...lemburAll,
+        pending: lemburPending,
+        waitingHrd: lemburWaitingHrd,
+      },
       shift: partitionSupervised(shiftSwaps, meUid),
       exit: partitionSupervised(exitClearances, meUid),
       ownPending:
@@ -215,7 +228,7 @@ export function SupervisorPanelView({
               </p>
             </div>
           </div>
-          <span className="shrink-0 rounded-md bg-blue-500 px-2 py-1 text-[10px] font-extrabold tracking-wider text-white uppercase">
+          <span className="shrink-0 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-extrabold tracking-wider text-white uppercase">
             Supervisor
           </span>
         </div>
@@ -270,7 +283,7 @@ export function SupervisorPanelView({
           <ShieldCheck className="w-4 h-4" />
           <span>Persetujuan Tim</span>
           {pendingTotal > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-mono">
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-600 text-white font-mono">
               {pendingTotal}
             </span>
           )}
@@ -342,23 +355,113 @@ export function SupervisorPanelView({
           <div className="space-y-2.5">
             {queue.izin.pending.map((item) => {
               const emp = employees.find((e) => e.uid === item.uid);
+              const coverage = checkLeaveBackupCoverage({
+                uid: item.uid,
+                division: item.division,
+                startDate: item.startDate,
+                endDate: item.endDate,
+                schedules,
+                employees,
+              });
+              const chosenUid = leaveBackupChoice[item.id] ?? '';
+              const resolvedBackupName =
+                (chosenUid ? employees.find((e) => e.uid === chosenUid)?.name : '') ||
+                item.backupName ||
+                coverage.primaryBackupName;
+              const hasBackup = Boolean(resolvedBackupName);
+              const replacementOptions = teamMembers.filter((m) => m.uid !== item.uid);
+
               return (
                 <ApprovalCard
                   key={item.id}
                   title={`${item.employeeName} (${item.nik})`}
-                  meta={`${item.type} • ${item.startDate} s/d ${item.endDate} • ${item.days} hari • Sisa Kuota: ${emp?.leaveQuota ?? 12} hari • diajukan ${item.createdLabel}`}
+                  meta={`${item.type} • ${item.startDate} s/d ${item.endDate} • ${item.days} hari • ${item.type === 'Cuti Tahunan' ? `Sisa Kuota: ${emp?.leaveQuota ?? 12} hari` : 'Tidak potong kuota cuti'} • diajukan ${item.createdLabel}`}
                   status={item.status}
                   statusBadge={
                     <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300">
-                      Menunggu Validasi Anda (Supervisor)
+                      Menunggu Persetujuan Supervisor / HRD
                     </span>
                   }
                   reason={item.reason}
-                  approveLabel={busyKey === `${item.id}:Disetujui` ? 'Menyimpan...' : 'Validasi & ACC'}
+                  extraContent={
+                    <div className="space-y-2 pt-1">
+                      <div
+                        className={`rounded-xl border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                          hasBackup
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                            : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-bold">
+                          {hasBackup ? (
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          ) : (
+                            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          )}
+                          {item.type === 'Izin Sakit' && item.backupActivated && resolvedBackupName
+                            ? `Izin Sakit • Pengganti Langsung Aktif: ${resolvedBackupName}`
+                            : hasBackup
+                              ? `Backup Pengganti: ${resolvedBackupName}`
+                              : 'Belum ada backup pengganti terjadwal pada tanggal ini'}
+                        </span>
+                      </div>
+                      {!item.backupName && !coverage.hasScheduledBackup && replacementOptions.length > 0 && (
+                        <select
+                          aria-label={`Pilih pengganti untuk ${item.employeeName}`}
+                          value={chosenUid}
+                          onChange={(e) =>
+                            setLeaveBackupChoice((prev) => ({ ...prev, [item.id]: e.target.value }))
+                          }
+                          className="w-full h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#0B2453]"
+                        >
+                          <option value="">-- Pilih Pengganti dari Tim (Opsional) --</option>
+                          {replacementOptions.map((m) => (
+                            <option key={m.uid} value={m.uid}>
+                              {m.name} ({m.nik})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {item.attachmentUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPhotoPreview({
+                              url: item.attachmentUrl!,
+                              title: `Lampiran ${item.type} — ${item.employeeName}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0B2453] hover:text-[#C69214] cursor-pointer"
+                        >
+                          <Paperclip className="w-3.5 h-3.5" />
+                          <span>Lihat Lampiran Gambar</span>
+                        </button>
+                      )}
+                    </div>
+                  }
+                  approveLabel={busyKey === `${item.id}:Disetujui` ? 'Menyimpan...' : 'Setujui Izin/Cuti'}
                   onApprove={
                     busyKey
                       ? undefined
-                      : () => void runReview(item.id, `Izin ${item.employeeName}`, reviewLeave, item.id, 'Disetujui')
+                      : () => {
+                          const selectedEmp = chosenUid
+                            ? employees.find((e) => e.uid === chosenUid)
+                            : null;
+                          void runReview(
+                            item.id,
+                            `Izin ${item.employeeName}`,
+                            (idArg, statusArg) =>
+                              reviewLeave(
+                                idArg,
+                                statusArg,
+                                selectedEmp
+                                  ? { uid: selectedEmp.uid, name: selectedEmp.name }
+                                  : undefined
+                              ),
+                            item.id,
+                            'Disetujui'
+                          );
+                        }
                   }
                   onReject={
                     busyKey
@@ -403,6 +506,26 @@ export function SupervisorPanelView({
                     : () => void runReview(item.id, `Lembur ${item.employeeName}`, reviewOvertime, item.id, 'Ditolak')
                 }
               />
+            ))}
+          </div>
+        )}
+        {queue.lembur.waitingHrd.length > 0 && (
+          <div className="pt-2 space-y-2 border-t border-slate-100">
+            <div className="text-[11px] font-bold text-slate-500">
+              Sudah Anda Setujui ({queue.lembur.waitingHrd.length}) &bull; Menunggu ACC Final HRD
+            </div>
+            {queue.lembur.waitingHrd.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2 text-xs flex items-center justify-between gap-2"
+              >
+                <span className="font-bold text-[#0B2453]">
+                  {item.employeeName} &bull; {item.date} ({item.hours} jam)
+                </span>
+                <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                  Menunggu ACC HRD
+                </span>
+              </div>
             ))}
           </div>
         )}
@@ -607,6 +730,34 @@ export function SupervisorPanelView({
         )}
       </section>
         </>
+      )}
+      {photoPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200">
+            <div className="bg-[#0B2453] p-4 text-white flex items-center justify-between">
+              <h3 className="text-sm font-bold truncate pr-2">{photoPreview.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPhotoPreview(null)}
+                aria-label="Tutup lampiran"
+                className="p-1 rounded-lg text-white/70 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 text-center">
+              <img
+                src={photoPreview.url}
+                alt={photoPreview.title}
+                className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
