@@ -34,14 +34,18 @@ service cloud.firestore {
 
     // Used only on single-doc operations (get, create, update, delete) — NEVER inside allow list
     function isAdmin() {
-      return isHrdClaim() ||
-        (isVerified() && (
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-          (employeeExists(request.auth.uid) &&
-            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'hrd' &&
-            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division == 'HRD' &&
-            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true)
-        ));
+      return isBootstrapAdmin() ||
+        (isVerified() &&
+          (!employeeExists(request.auth.uid) ||
+            get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true) &&
+          (
+            isHrdClaim() ||
+            exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+            (employeeExists(request.auth.uid) &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'hrd' &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division == 'HRD' &&
+              get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.active == true)
+          ));
     }
 
     function incoming() {
@@ -290,7 +294,9 @@ service cloud.firestore {
           'clockInTime', 'clockInPhotoVerified', 'clockInPhotoUrl', 'clockInLat', 'clockInLng',
           'clockInAddress', 'clockInDistanceMeters', 'lateMinutes',
           'clockOutTime', 'clockOutPhotoVerified', 'clockOutPhotoUrl', 'clockOutLat', 'clockOutLng',
-          'clockOutAddress', 'workMinutes', 'status', 'supervisorUid', 'createdAt', 'updatedAt'
+          'clockOutAddress', 'workMinutes', 'status', 'supervisorUid',
+          'adminValidationStatus', 'adminValidationNotes', 'validatedBy', 'validatedAt',
+          'createdAt', 'updatedAt'
         ]) &&
         // Foto absensi ber-watermark (data URL JPEG hasil kompresi klien; kosong bila gagal).
         // Batas ±60 KB per foto menjaga dokumen jauh di bawah limit 1 MiB Firestore.
@@ -318,6 +324,10 @@ service cloud.firestore {
         data.workMinutes is number && data.workMinutes >= 0 && data.workMinutes <= 1440 &&
         data.status is string && data.status.size() <= 24 &&
         data.status in ['Tepat Waktu', 'Terlambat', 'Selesai', 'Belum Pulang'] &&
+        isOptionalEnum(data.get('adminValidationStatus', ''), ['', 'Menunggu', 'Valid', 'Ditolak']) &&
+        isOptionalString(data.get('adminValidationNotes', ''), 300) &&
+        isOptionalString(data.get('validatedBy', ''), 100) &&
+        (data.get('validatedAt', '') is timestamp || isOptionalString(data.get('validatedAt', ''), 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -410,7 +420,10 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'nik', 'employeeName', 'division', 'date', 'fromShift', 'toShift',
-          'reason', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid', 'createdAt', 'updatedAt'
+          'reason', 'status', 'createdLabel', 'reviewedBy', 'supervisorUid',
+          'targetUid', 'targetEmployeeName', 'targetShiftCode',
+          'peerStatus', 'peerReviewedAt', 'supervisorStatus', 'hrdStatus',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         isValidNik(data.nik) &&
@@ -425,8 +438,23 @@ service cloud.firestore {
         isValidApprovalStatus(data.status) &&
         data.createdLabel is string && data.createdLabel.size() <= 40 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
+        (!data.keys().hasAny(['targetUid']) || data.targetUid == '' || isValidId(data.targetUid)) &&
+        isOptionalString(data.get('targetEmployeeName', ''), 100) &&
+        (!data.keys().hasAny(['targetShiftCode']) || data.targetShiftCode == '' || isValidShift(data.targetShiftCode)) &&
+        isOptionalEnum(data.get('peerStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalString(data.get('peerReviewedAt', ''), 40) &&
+        isOptionalEnum(data.get('supervisorStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
+        isOptionalEnum(data.get('hrdStatus', ''), ['', 'Menunggu', 'Disetujui', 'Ditolak']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidExitChecklistItem(item) {
+      return item is map &&
+        item.keys().hasOnly(['department', 'task', 'cleared']) &&
+        item.department is string && item.department.size() <= 40 &&
+        item.task is string && item.task.size() <= 200 &&
+        item.cleared is bool;
     }
 
     function isValidExitClearance(data) {
@@ -455,6 +483,9 @@ service cloud.firestore {
         data.checklist[0].department is string && data.checklist[0].department.size() <= 40 &&
         data.checklist[0].task is string && data.checklist[0].task.size() <= 200 &&
         data.checklist[0].cleared is bool &&
+        (data.checklist.size() < 2 || isValidExitChecklistItem(data.checklist[1])) &&
+        (data.checklist.size() < 3 || isValidExitChecklistItem(data.checklist[2])) &&
+        (data.checklist.size() < 4 || isValidExitChecklistItem(data.checklist[3])) &&
         isValidApprovalStatus(data.status) &&
         data.createdLabel is string && data.createdLabel.size() <= 40 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
@@ -472,6 +503,80 @@ service cloud.firestore {
         data.enforceRadius is bool &&
         isOptionalString(data.get('updatedBy', ''), 100) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidShiftSwapPolicySetting(data) {
+      return data.keys().hasAll(['disabledDivisions', 'updatedAt']) &&
+        data.keys().hasOnly(['disabledDivisions', 'updatedBy', 'updatedAt']) &&
+        data.disabledDivisions is list &&
+        data.disabledDivisions.size() <= 50 &&
+        (data.disabledDivisions.size() == 0 || isValidDivision(data.disabledDivisions[0])) &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShiftConfigSetting(data) {
+      return data.keys().hasAll([
+          'divisions', 'divisionShiftRules', 'customShiftTemplates', 'hiddenShiftCodes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'divisions', 'divisionShiftRules', 'customShiftTemplates', 'hiddenShiftCodes', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.divisions is list && data.divisions.size() <= 50 &&
+        data.divisionShiftRules is list && data.divisionShiftRules.size() <= 50 &&
+        data.customShiftTemplates is list && data.customShiftTemplates.size() <= 50 &&
+        data.hiddenShiftCodes is list && data.hiddenShiftCodes.size() <= 20 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollConfigSetting(data) {
+      return data.keys().hasAll(['payrollSettings', 'payslipComponents', 'userPayrollConfigs', 'updatedAt']) &&
+        data.keys().hasOnly(['payrollSettings', 'payslipComponents', 'userPayrollConfigs', 'updatedBy', 'updatedAt']) &&
+        data.payrollSettings is map &&
+        data.payslipComponents is list && data.payslipComponents.size() <= 200 &&
+        data.userPayrollConfigs is map &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTodosDataSetting(data) {
+      return data.keys().hasAll(['todos', 'updatedAt']) &&
+        data.keys().hasOnly(['todos', 'updatedBy', 'updatedAt']) &&
+        data.todos is list && data.todos.size() <= 500 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function attendanceDocId(uid, isoDate) {
+      return 'att_' + uid + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function legacyAttendanceDocId(uid, isoDate) {
+      return 'att_' + uid[0:12] + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function isValidAttendanceDocId(attendanceId, uid, isoDate) {
+      return isValidIsoDate(isoDate) && (
+        attendanceId == attendanceDocId(uid, isoDate) ||
+        (uid.size() >= 12 && attendanceId == legacyAttendanceDocId(uid, isoDate))
+      );
+    }
+
+    function scheduleDocId(uid, isoDate) {
+      return 'sch_' + uid + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function legacyScheduleDocId(uid, isoDate) {
+      return 'sch_' + uid[0:12] + '_' + isoDate[0:4] + isoDate[5:7] + isoDate[8:10];
+    }
+
+    function hasScheduleForDate(uid, isoDate) {
+      return isValidIsoDate(isoDate) && (
+        exists(/databases/$(database)/documents/schedules/$(scheduleDocId(uid, isoDate))) ||
+        (uid.size() >= 12 &&
+          exists(/databases/$(database)/documents/schedules/$(legacyScheduleDocId(uid, isoDate))))
+      );
     }
 
     function isValidSchedule(data) {
@@ -527,31 +632,16 @@ service cloud.firestore {
           resource.data.supervisorUid == request.auth.uid ||
           isHrdClaim());
 
+      // Hanya Admin HRD (atau Bootstrap Admin untuk profil awal HRD-nya sendiri)
+      // yang boleh membuat dokumen karyawan — self-onboarding user umum tidak diizinkan.
       allow create: if isVerified() &&
+        isAdmin() &&
         isValidId(employeeId) &&
         isValidEmployee(incoming()) &&
         isValidSupervisorAssignment(incoming()) &&
         incoming().uid == employeeId &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          // Admin can create any employee (including own HRD bootstrap profile)
-          isAdmin() ||
-          // Standard employee self-onboarding: strictly bounded defaults, no self-assigned role/salary/supervisor inflation
-          (
-            employeeId == request.auth.uid &&
-            incoming().role == 'employee' &&
-            incoming().get('supervisorUid', '') == '' &&
-            incoming().email == request.auth.token.email &&
-            incoming().leaveQuota == 12 &&
-            incoming().active == true &&
-            incoming().contractSigned == false &&
-            incoming().contractSignedAt == '' &&
-            incoming().baseSalary <= 10000000 &&
-            incoming().positionAllowance <= 2000000 &&
-            incoming().mealTransportAllowance <= 1500000
-          )
-        );
+        incoming().updatedAt == request.time;
 
       allow update: if isVerified() &&
         isValidId(employeeId) &&
@@ -618,18 +708,21 @@ service cloud.firestore {
 
       allow create: if isVerified() &&
         isValidId(employeeId) &&
+        employeeExists(employeeId) &&
         isValidEmployeeProfile(incoming()) &&
         incoming().uid == employeeId &&
         incoming().updatedAt == request.time &&
+        (isAdmin() || isActiveEmployee()) &&
         (isAdmin() || isOwner(employeeId));
 
       allow update: if isVerified() &&
         isValidId(employeeId) &&
+        employeeExists(employeeId) &&
         isValidEmployeeProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().updatedAt == request.time &&
+        (isAdmin() || isActiveEmployee()) &&
         (isAdmin() || isOwner(employeeId));
-
       // Profil PII tidak dihapus terpisah: ikut hilang bersama dokumen karyawan (admin SDK).
       allow delete: if false;
     }
@@ -656,9 +749,11 @@ service cloud.firestore {
           incoming().createdAt == request.time ||
           incoming().createdAt == existing().createdAt
         ) &&
+        (isAdmin() || isActiveEmployee()) &&
         (isAdmin() || isOwner(incoming().uid));
 
       allow delete: if isValidId(documentId) &&
+        (isAdmin() || isActiveEmployee()) &&
         (isAdmin() || isOwner(existing().uid));
     }
 
@@ -696,6 +791,8 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(attendanceId) &&
         isValidAttendance(incoming()) &&
+        isValidAttendanceDocId(attendanceId, incoming().uid, incoming().date) &&
+        hasScheduleForDate(incoming().uid, incoming().date) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         incoming().clockOutTime == '' &&
@@ -724,7 +821,9 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'clockOutTime', 'clockOutPhotoVerified', 'clockOutLat', 'clockOutLng',
               'clockOutAddress', 'clockInPhotoUrl', 'clockOutPhotoUrl',
-              'workMinutes', 'lateMinutes', 'status', 'updatedAt'
+              'workMinutes', 'lateMinutes', 'status',
+              'adminValidationStatus', 'adminValidationNotes', 'validatedBy', 'validatedAt',
+              'updatedAt'
             ])
           ) ||
           // Tier 2: Employee Clock-Out (Terminal lock: only allowed if clockOutTime == '')
@@ -861,12 +960,12 @@ service cloud.firestore {
     // =========================================================================
     match /shiftSwaps/{swapId} {
       allow get: if isValidId(swapId) &&
-        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
+        (isOwner(existing().uid) || isOwner(existing().get('targetUid', '')) || isAdmin() || routedToSupervisor(existing()));
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
+          resource.data.targetUid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
           isHrdClaim());
-
       allow create: if isVerified() &&
         isValidId(swapId) &&
         isValidShiftSwap(incoming()) &&
@@ -891,7 +990,9 @@ service cloud.firestore {
           // Tier 1: HRD Admin review (semua divisi)
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'hrdStatus', 'peerStatus', 'peerReviewedAt', 'updatedAt'
+            ])
           ) ||
           // Tier 2: Supervisor review pengajuan bawahan yang dirutekan ke dirinya
           (
@@ -899,7 +1000,25 @@ service cloud.firestore {
             routedToSupervisor(existing()) &&
             existing().status == 'Menunggu' &&
             existing().uid != request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'supervisorStatus', 'updatedAt'
+            ])
+          ) ||
+          // Tier 3: Rekan kerja (targetUid) menyetujui/menolak tahap 1 tukar shift
+          (
+            isActiveEmployee() &&
+            existing().get('targetUid', '') == request.auth.uid &&
+            existing().uid != request.auth.uid &&
+            existing().status == 'Menunggu' &&
+            existing().get('peerStatus', '') == 'Menunggu' &&
+            incoming().get('peerStatus', '') in ['Disetujui', 'Ditolak'] &&
+            (
+              (incoming().get('peerStatus', '') == 'Disetujui' && incoming().status == 'Menunggu') ||
+              (incoming().get('peerStatus', '') == 'Ditolak' && incoming().status == 'Ditolak')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'peerStatus', 'peerReviewedAt', 'status', 'reviewedBy', 'updatedAt'
+            ])
           )
         );
 
@@ -986,7 +1105,6 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (incoming().uid == request.auth.uid && isActiveEmployee()) ||
           isAdmin() ||
           isScheduleSupervisor(incoming().uid)
         );
@@ -1027,16 +1145,49 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Collection 9: /appSettings/{settingId} (pengaturan lokasi & radius presensi)
+    // Collection 9: /appSettings/{settingId} (pengaturan lokasi presensi & kebijakan tukar shift)
     // =========================================================================
     match /appSettings/{settingId} {
       allow get: if isVerified();
       allow list: if isVerified();
-      allow create, update: if isAdmin() &&
-        settingId == 'attendance_location' &&
-        isValidAttendanceLocationSetting(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && settingId == 'attendance_location';
+      allow create, update: if (
+          isAdmin() &&
+          settingId == 'attendance_location' &&
+          isValidAttendanceLocationSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          isAdmin() &&
+          settingId == 'shift_swap_policy' &&
+          isValidShiftSwapPolicySetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          (isAdmin() ||
+            (isActiveEmployee() &&
+              isSupervisor() &&
+              resource != null &&
+              incoming().divisions == existing().divisions &&
+              incoming().customShiftTemplates == existing().customShiftTemplates &&
+              incoming().hiddenShiftCodes == existing().hiddenShiftCodes)) &&
+          settingId == 'shift_config' &&
+          isValidShiftConfigSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          isAdmin() &&
+          settingId == 'payroll_config' &&
+          isValidPayrollConfigSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        ) || (
+          (isAdmin() || isActiveEmployee()) &&
+          settingId == 'todos_data' &&
+          isValidTodosDataSetting(incoming()) &&
+          incoming().updatedAt == request.time
+        );
+      allow delete: if isAdmin() &&
+        (settingId == 'attendance_location' ||
+          settingId == 'shift_swap_policy' ||
+          settingId == 'shift_config' ||
+          settingId == 'payroll_config' ||
+          settingId == 'todos_data');
     }
   }
 }

@@ -54,6 +54,8 @@ interface ShiftSwapCalendarProps {
   allowedShiftCodes: ShiftCode[];
   /** Shift efektif user saat ini pada `selectedDate`. */
   myEffectiveShift: ShiftCode;
+  /** false bila divisi user saat ini dinonaktifkan tukar shift oleh HRD. */
+  canSubmitShiftSwap?: boolean;
 }
 
 interface EffectiveEmployeeShift {
@@ -79,6 +81,7 @@ export function ShiftSwapCalendar({
   onSelectPartner,
   allowedShiftCodes,
   myEffectiveShift,
+  canSubmitShiftSwap = true,
 }: ShiftSwapCalendarProps) {
   const {
     currentUser,
@@ -639,6 +642,7 @@ export function ShiftSwapCalendar({
                         const sameDivision = emp.division === currentUser?.division;
                         const isChosenPartner = selectedPartnerUid === emp.uid;
                         const canSwapWith =
+                          canSubmitShiftSwap &&
                           Boolean(onSelectPartner) &&
                           !isSelf &&
                           sameDivision &&

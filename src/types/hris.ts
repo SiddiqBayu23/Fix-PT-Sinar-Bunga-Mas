@@ -101,6 +101,8 @@ export interface DivisionShiftRule {
    * pulang awal 15 menit, telat pulang 15 menit).
    */
   shiftTolerances?: Partial<Record<ShiftCode, ShiftTolerance>>;
+  /** true/undefined = divisi diperbolehkan mengajukan tukar shift; false = dinonaktifkan oleh HRD. */
+  allowShiftSwap?: boolean;
   updatedAt?: string;
 }
 
@@ -572,6 +574,14 @@ export interface AttendanceLocationSetting {
   lng: number;
   radiusMeters: number;
   enforceRadius: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+/** Pengaturan kebijakan divisi mana saja yang diizinkan / dilarang mengajukan tukar shift. */
+export interface ShiftSwapPolicySetting {
+  /** Daftar nama divisi yang TIDAK diperbolehkan mengajukan tukar shift. */
+  disabledDivisions: Division[];
   updatedAt?: string;
   updatedBy?: string;
 }

@@ -80,12 +80,34 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const rosterFormRef = useRef<HTMLElement | null>(null);
+  // Daftar divisi yang tersedia: divisi terdaftar HRD + divisi dari karyawan aktif (termasuk HRD sendiri).
+  const availableDivisions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const d of divisions) {
+      const clean = d.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        list.push(clean);
+      }
+    }
+    for (const emp of employees) {
+      if (!emp.active) continue;
+      const clean = emp.division.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [divisions, employees]);
+
   // Divisi efektif saat menambah jadwal: jika dipilih spesifik atau default divisi pertama
   const effectiveDivisionForForm = useMemo(() => {
     if (supervisorDivision) return supervisorDivision;
     if (selectedDivision !== 'all') return selectedDivision;
-    return divisions[0] ?? 'HRD';
-  }, [supervisorDivision, selectedDivision, divisions]);
+    return availableDivisions[0] ?? 'HRD';
+  }, [supervisorDivision, selectedDivision, availableDivisions]);
 
   // Daftar shift yang diizinkan untuk divisi form
   const allowedShifts = useMemo(() => {
@@ -323,8 +345,8 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                 }}
                 className="h-9 rounded-xl border border-slate-200 bg-white px-3 font-semibold text-[#0B2453] text-xs focus:border-[#0B2453] focus:outline-none"
               >
-                <option value="all">Semua Divisi ({divisions.length})</option>
-                {divisions.map((d) => (
+                <option value="all">Semua Divisi ({availableDivisions.length})</option>
+                {availableDivisions.map((d) => (
                   <option key={d} value={d}>
                     {d}
                   </option>

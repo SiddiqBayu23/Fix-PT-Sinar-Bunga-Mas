@@ -5,8 +5,10 @@ import {
   DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
   FALLBACK_DIVISION_SHIFT_CODES,
+  NO_SCHEDULE_ATTENDANCE_NOTICE,
   SHIFT_TEMPLATES,
   allShiftTemplates,
+  addMonthsToIsoDate,
   buildShiftTemplate,
   calculateDistanceMeters,
   calculateInclusiveDays,
@@ -16,6 +18,7 @@ import {
   calculatePayslip,
   calculateWorkMinutes,
   effectiveShiftForDate,
+  evaluateAttendanceAvailability,
   findScheduleConflict,
   formatReportTypesLabel,
   formatRupiah,
@@ -42,12 +45,16 @@ import {
   getShiftRostersForDate,
   checkScheduleGaps,
   contractTypeFullLabel,
-  addMonthsToIsoDate,
   buildDefaultContractDocument,
   checkLeaveBackupCoverage,
   normalizeAttendanceLocation,
+  normalizeShiftConfigSetting,
+  normalizeShiftSwapPolicy,
+  isDivisionShiftSwapAllowed,
   validateAttendanceRadius,
   contractRemainingDays,
+  evaluateEmployeeLoginAccess,
+  UNREGISTERED_ACCOUNT_NOTICE,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
 import type {
@@ -139,14 +146,34 @@ test('resolveShiftTolerance uses defaults and per-division overrides', () => {
   });
 });
 
-test('validateClockIn blocks only before the early window', () => {
-  // Jam masuk 08:00, toleransi masuk awal 60 menit → dibuka 07:00.
+test('validateClockIn enforces both early and late clock-in windows', () => {
+  // Default REGULER: jam masuk 08:00, masuk awal 60 menit (07:00), telat 10 menit (08:10).
   assert.equal(validateClockIn('07:00:00', 'REGULER').ok, true);
   assert.equal(validateClockIn('06:59:00', 'REGULER').ok, false);
-  // Terlambat tidak diblokir, hanya tercatat.
-  assert.equal(validateClockIn('09:30:00', 'REGULER').ok, true);
-  // Shift malam 23:00 dengan clock-in lewat tengah malam tetap diterima.
-  assert.equal(validateClockIn('00:30:00', 'MALAM').ok, true);
+  assert.equal(validateClockIn('08:10:00', 'REGULER').ok, true);
+  assert.equal(validateClockIn('08:11:00', 'REGULER').ok, false);
+  assert.equal(validateClockIn('09:30:00', 'REGULER').ok, false);
+
+  // Override divisi: masuk awal 10 menit (07:50), telat 10 menit (08:10).
+  const strictRule = {
+    division: 'Operasional',
+    allowedShiftCodes: ['REGULER', 'MALAM'] as ShiftCode[],
+    defaultShiftCode: 'REGULER' as ShiftCode,
+    shiftTolerances: {
+      REGULER: { earlyInMinutes: 10, lateInMinutes: 10, earlyOutMinutes: 15, lateOutMinutes: 15 },
+      MALAM: { earlyInMinutes: 10, lateInMinutes: 90, earlyOutMinutes: 15, lateOutMinutes: 15 },
+    },
+  };
+  assert.equal(validateClockIn('07:49:00', 'REGULER', strictRule).ok, false);
+  assert.equal(validateClockIn('07:50:00', 'REGULER', strictRule).ok, true);
+  assert.equal(validateClockIn('08:00:00', 'REGULER', strictRule).ok, true);
+  assert.equal(validateClockIn('08:10:00', 'REGULER', strictRule).ok, true);
+  assert.equal(validateClockIn('08:11:00', 'REGULER', strictRule).ok, false);
+
+  // Shift malam 23:00: lewat tengah malam ditolak bila melebihi batas telat, diterima bila masih dalam batas.
+  assert.equal(validateClockIn('00:30:00', 'MALAM').ok, false);
+  assert.equal(validateClockIn('23:05:00', 'MALAM').ok, true);
+  assert.equal(validateClockIn('00:30:00', 'MALAM', strictRule).ok, true);
 });
 
 test('validateClockOut enforces early and late clock-out tolerance windows', () => {
@@ -174,9 +201,11 @@ test('validateClockOut enforces early and late clock-out tolerance windows', () 
   assert.equal(validateClockOut('17:46:00', 'REGULER', extendedOut).ok, false);
 });
 
-test('calculateWorkMinutes supports standard and overnight shifts', () => {
+test('calculateWorkMinutes supports standard, overnight, and 24-hour shifts', () => {
   assert.equal(calculateWorkMinutes('08:00:00', '17:00:00'), 540);
   assert.equal(calculateWorkMinutes('23:00:00', '07:00:00'), 480);
+  assert.equal(calculateWorkMinutes('07:00:00', '07:00:00', 'SECURITY24'), 1440);
+  assert.equal(calculateWorkMinutes('06:55:00', '07:00:00', 'SECURITY24'), 1440);
 });
 
 test('calculateInclusiveDays and calculateOvertimeEstimate compute accurately', () => {
@@ -461,6 +490,51 @@ test('validateShiftSwap rejects overlaps, disallowed shifts, leave, and duplicat
     ],
   });
   assert.equal(duplicated.ok, false);
+});
+
+test('validateShiftSwap and isDivisionShiftSwapAllowed block divisions disabled by HRD', () => {
+  const base: ShiftSwapValidationInput = {
+    uid: 'uid_sec_01',
+    division: 'Keuangan' as Division,
+    date: '2026-11-25',
+    fromShift: 'REGULER' as ShiftCode,
+    toShift: 'PAGI' as ShiftCode,
+    schedules: [],
+    rules: DEFAULT_DIVISION_SHIFT_RULES,
+    shiftSwaps: [] as ShiftSwapRequest[],
+  };
+  // Divisi yang dinonaktifkan tukar shift oleh HRD wajib ditolak meski shift tujuannya tersedia di divisi.
+  const blockedDivision = validateShiftSwap({
+    ...base,
+    division: 'Keuangan',
+    fromShift: 'REGULER',
+    toShift: 'PAGI',
+    rules: [
+      {
+        division: 'Keuangan',
+        allowedShiftCodes: ['REGULER', 'PAGI'],
+        defaultShiftCode: 'REGULER',
+        allowShiftSwap: false,
+      },
+    ],
+  });
+  assert.equal(blockedDivision.ok, false);
+  if (!blockedDivision.ok) {
+    assert.match(blockedDivision.error, /Keuangan/);
+  }
+
+  const normalizedPolicy = normalizeShiftSwapPolicy({
+    disabledDivisions: ['  HRD ', 'hrd', 'Keuangan', 'X', 'Cleaning Service'],
+  });
+  assert.deepEqual(normalizedPolicy.disabledDivisions, ['HRD', 'Keuangan', 'Cleaning Service']);
+  assert.equal(
+    isDivisionShiftSwapAllowed('Keuangan', DEFAULT_DIVISION_SHIFT_RULES, normalizedPolicy.disabledDivisions),
+    false
+  );
+  assert.equal(
+    isDivisionShiftSwapAllowed('Security', DEFAULT_DIVISION_SHIFT_RULES, normalizedPolicy.disabledDivisions),
+    true
+  );
 });
 
 test('requiredReportFormats supports multi-format tasks and legacy single format', () => {
@@ -854,4 +928,220 @@ test('normalizeAttendanceLocation and validateAttendanceRadius enforce bounds an
     validateAttendanceRadius(2500, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200, enforceRadius: false }).ok,
     true
   );
+});
+
+test('evaluateEmployeeLoginAccess rejects unregistered users (including verified Google users) and deactivated accounts', () => {
+  const unregisteredGoogle = evaluateEmployeeLoginAccess({
+    emailVerified: true,
+    isBootstrapAdmin: false,
+    employeeRecord: null,
+  });
+  assert.equal(unregisteredGoogle.allowed, false);
+  if (!unregisteredGoogle.allowed) {
+    assert.equal(unregisteredGoogle.reason, 'unregistered');
+    assert.equal(unregisteredGoogle.message, UNREGISTERED_ACCOUNT_NOTICE);
+  }
+
+  const unverifiedUser = evaluateEmployeeLoginAccess({
+    emailVerified: false,
+    isBootstrapAdmin: false,
+    employeeRecord: { name: 'Budi', active: true },
+  });
+  assert.equal(unverifiedUser.allowed, false);
+  if (!unverifiedUser.allowed) {
+    assert.equal(unverifiedUser.reason, 'unverified');
+  }
+
+  const deactivatedUser = evaluateEmployeeLoginAccess({
+    emailVerified: true,
+    isBootstrapAdmin: false,
+    employeeRecord: { name: 'Rina', active: false },
+  });
+  assert.equal(deactivatedUser.allowed, false);
+  if (!deactivatedUser.allowed) {
+    assert.equal(deactivatedUser.reason, 'deactivated');
+    assert.match(deactivatedUser.message, /dinonaktifkan/);
+  }
+
+  const registeredEmployee = evaluateEmployeeLoginAccess({
+    emailVerified: true,
+    isBootstrapAdmin: false,
+    employeeRecord: { name: 'Budi', active: true },
+  });
+  assert.deepEqual(registeredEmployee, {
+    allowed: true,
+    autoCreateBootstrapProfile: false,
+  });
+
+  const bootstrapFirstLogin = evaluateEmployeeLoginAccess({
+    emailVerified: true,
+    isBootstrapAdmin: true,
+    employeeRecord: null,
+  });
+  assert.deepEqual(bootstrapFirstLogin, {
+    allowed: true,
+    autoCreateBootstrapProfile: true,
+  });
+});
+
+test('evaluateAttendanceAvailability blocks employee, supervisor, and admin without schedule or outside window', () => {
+  const strictRules = [
+    {
+      division: 'Operasional',
+      allowedShiftCodes: ['REGULER'] as ShiftCode[],
+      defaultShiftCode: 'REGULER' as ShiftCode,
+      shiftTolerances: {
+        REGULER: { earlyInMinutes: 10, lateInMinutes: 10, earlyOutMinutes: 15, lateOutMinutes: 15 },
+      },
+    },
+    {
+      division: 'HRD',
+      allowedShiftCodes: ['REGULER'] as ShiftCode[],
+      defaultShiftCode: 'REGULER' as ShiftCode,
+      shiftTolerances: {
+        REGULER: { earlyInMinutes: 10, lateInMinutes: 10, earlyOutMinutes: 15, lateOutMinutes: 15 },
+      },
+    },
+  ];
+
+  // Tanpa jadwal kerja hari ini -> employee, supervisor, maupun admin diblokir.
+  for (const [uid, div] of [
+    ['u_emp', 'Operasional'],
+    ['u_sup', 'Operasional'],
+    ['u_hrd', 'HRD'],
+  ] as const) {
+    const noSch = evaluateAttendanceAvailability({
+      uid,
+      division: div,
+      isoDate: '2026-11-28',
+      timeFull: '08:00:00',
+      schedules: [],
+      divisionShiftRules: strictRules,
+    });
+    assert.equal(noSch.hasSchedule, false);
+    assert.equal(noSch.canClockIn, false);
+    assert.equal(noSch.canClockOut, false);
+    assert.equal(noSch.clockInBlockReason, NO_SCHEDULE_ATTENDANCE_NOTICE);
+  }
+
+  const schedules = [
+    {
+      id: 'sch_u_emp_20261128',
+      uid: 'u_emp',
+      nik: 'OPS-01',
+      date: '2026-11-28',
+      shiftCode: 'REGULER' as ShiftCode,
+      location: 'Kantor',
+      notes: '',
+      patrolCompleted: false,
+    },
+  ];
+
+  // Terjadwal tapi di luar batas waktu masuk (10 menit awal 07:50, 10 menit telat 08:10).
+  const tooEarly = evaluateAttendanceAvailability({
+    uid: 'u_emp',
+    division: 'Operasional',
+    isoDate: '2026-11-28',
+    timeFull: '07:49:00',
+    schedules,
+    divisionShiftRules: strictRules,
+  });
+  assert.equal(tooEarly.hasSchedule, true);
+  assert.equal(tooEarly.canClockIn, false);
+  assert.match(tooEarly.clockInBlockReason ?? '', /07:50/);
+
+  const tooLate = evaluateAttendanceAvailability({
+    uid: 'u_emp',
+    division: 'Operasional',
+    isoDate: '2026-11-28',
+    timeFull: '08:11:00',
+    schedules,
+    divisionShiftRules: strictRules,
+  });
+  assert.equal(tooLate.canClockIn, false);
+  assert.match(tooLate.clockInBlockReason ?? '', /08:10/);
+
+  // Tepat di dalam rentang masuk (07:50 - 08:10) -> dibuka.
+  const validIn = evaluateAttendanceAvailability({
+    uid: 'u_emp',
+    division: 'Operasional',
+    isoDate: '2026-11-28',
+    timeFull: '08:05:00',
+    schedules,
+    divisionShiftRules: strictRules,
+  });
+  assert.equal(validIn.canClockIn, true);
+  assert.equal(validIn.canClockOut, false);
+  assert.equal(validIn.window?.inOpensAt, '07:50');
+  assert.equal(validIn.window?.inClosesAt, '08:10');
+
+  // Sudah Absen Masuk: cek jendela pulang (16:45 - 17:15).
+  const clockedInAtt: AttendanceRecord = {
+    id: 'att_u_emp_20261128',
+    uid: 'u_emp',
+    nik: 'OPS-01',
+    employeeName: 'Budi',
+    division: 'Operasional',
+    date: '2026-11-28',
+    shiftCode: 'REGULER',
+    clockInTime: '08:00:00',
+    clockInPhotoVerified: true,
+    clockInLat: -6.2,
+    clockInLng: 106.8,
+    clockInAddress: 'Kantor',
+    clockInDistanceMeters: 5,
+    lateMinutes: 0,
+    clockOutTime: '',
+    clockOutPhotoVerified: false,
+    clockOutLat: 0,
+    clockOutLng: 0,
+    clockOutAddress: '',
+    workMinutes: 0,
+    status: 'Tepat Waktu',
+  };
+  const midDayOutBlocked = evaluateAttendanceAvailability({
+    uid: 'u_emp',
+    division: 'Operasional',
+    isoDate: '2026-11-28',
+    timeFull: '14:00:00',
+    schedules,
+    divisionShiftRules: strictRules,
+    todayAttendance: clockedInAtt,
+  });
+  assert.equal(midDayOutBlocked.canClockIn, false);
+  assert.equal(midDayOutBlocked.canClockOut, false);
+
+  const validOut = evaluateAttendanceAvailability({
+    uid: 'u_emp',
+    division: 'Operasional',
+    isoDate: '2026-11-28',
+    timeFull: '17:00:00',
+    schedules,
+    divisionShiftRules: strictRules,
+    todayAttendance: clockedInAtt,
+  });
+  assert.equal(validOut.canClockOut, true);
+});
+
+test('normalizeShiftConfigSetting strips undefined and preserves tolerances cleanly', () => {
+  const normalized = normalizeShiftConfigSetting({
+    divisions: [' Operasional ', 'operasional', 'HRD'],
+    divisionShiftRules: [
+      {
+        division: 'Operasional',
+        allowedShiftCodes: ['REGULER'],
+        defaultShiftCode: 'REGULER',
+        shiftTolerances: {
+          REGULER: { earlyInMinutes: 10, lateInMinutes: 10, earlyOutMinutes: 15, lateOutMinutes: 15 },
+        },
+        updatedAt: undefined,
+      },
+    ],
+    customShiftTemplates: [],
+    hiddenShiftCodes: ['PAGI'],
+  });
+  assert.deepEqual(normalized.divisions, ['Operasional', 'HRD']);
+  assert.equal(normalized.divisionShiftRules[0].shiftTolerances?.REGULER?.earlyInMinutes, 10);
+  assert.equal('updatedAt' in normalized.divisionShiftRules[0], false);
+  assert.deepEqual(normalized.hiddenShiftCodes, ['PAGI']);
 });

@@ -28,7 +28,7 @@ import {
   downloadTextFile,
   type FullExportDataset,
 } from '../../utils/exportUtils';
-import { calculatePayslip, formatRupiah } from '../../utils/hrisLogic';
+import { buildRecentPayslipPeriods, calculatePayslip, formatRupiah } from '../../utils/hrisLogic';
 import { isDriveStorageConfigured } from '../../utils/driveStorage';
 
 interface ExportAllPanelProps {
@@ -36,11 +36,6 @@ interface ExportAllPanelProps {
   onExportDone?: (message: string) => void;
 }
 
-const EXPORT_PERIODS = [
-  { key: '2026-11', label: 'November 2026' },
-  { key: '2026-10', label: 'Oktober 2026' },
-  { key: '2026-09', label: 'September 2026' },
-];
 
 export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
   const {
@@ -59,8 +54,11 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     migrateExistingMediaToDrive,
     syncAllDataToGoogleSheets,
   } = useHris();
-
-  const [period, setPeriod] = useState(EXPORT_PERIODS[0]);
+  const exportPeriods = useMemo(
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 6),
+    [wibNow.year, wibNow.month]
+  );
+  const [period, setPeriod] = useState(() => exportPeriods[0]);
   const [lastExport, setLastExport] = useState<string | null>(null);
   const [migratingDrive, setMigratingDrive] = useState(false);
   const [syncingSheets, setSyncingSheets] = useState(false);
@@ -205,7 +203,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             dataset.attendance,
             dataset.overtimes,
             payslipComponents,
-            payrollSettings
+            payrollSettings,
+            userPayrollConfigs
           ),
           EXCEL_MIME
         );
@@ -310,12 +309,12 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
               id="export-period-select"
               value={period.key}
               onChange={(e) => {
-                const found = EXPORT_PERIODS.find((p) => p.key === e.target.value);
+                const found = exportPeriods.find((p) => p.key === e.target.value);
                 if (found) setPeriod(found);
               }}
               className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
             >
-              {EXPORT_PERIODS.map((p) => (
+              {exportPeriods.map((p) => (
                 <option key={p.key} value={p.key}>
                   {p.label}
                 </option>

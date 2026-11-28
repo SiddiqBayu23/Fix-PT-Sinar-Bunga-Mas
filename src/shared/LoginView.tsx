@@ -202,7 +202,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
           {/* Auth card */}
           <section className="lg:col-span-5 rounded-3xl bg-white p-6 sm:p-8 shadow-xl border border-slate-100 flex flex-col">
-            {accountDisabledNotice && (
+            {accountDisabledNotice && accountDisabledNotice !== error && (
               <div className="mb-5">
                 <Banner tone="error" text={accountDisabledNotice} />
               </div>
@@ -373,7 +373,8 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                 )}
 
                 <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-400">
-                  Belum punya akun? Minta Admin HRD membuatkannya lewat menu{' '}
+                  Akses masuk (termasuk <strong className="text-slate-600">Masuk dengan Google</strong>)
+                  hanya untuk akun yang sudah didaftarkan Admin HRD lewat menu{' '}
                   <strong className="text-slate-600">Data Karyawan</strong>.
                 </div>
               </div>

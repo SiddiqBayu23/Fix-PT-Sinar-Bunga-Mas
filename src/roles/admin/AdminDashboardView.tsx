@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   Building2,
   CalendarClock,
@@ -58,15 +59,17 @@ export function AdminDashboardView({
     exitClearances,
     wibNow,
     loginWithGoogle,
+    canReview,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
     divisions,
+    shiftSwapDisabledDivisions,
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
-    addDivision,
+    todayAttendanceAvailability,
   } = useHris();
 
   const [syncingFirebase, setSyncingFirebase] = useState(false);
@@ -79,18 +82,21 @@ export function AdminDashboardView({
     [attendance, wibNow.isoDate]
   );
 
-  const pendingLeaves = useMemo(() => leaves.filter((l) => l.status === 'Menunggu'), [leaves]);
+  const pendingLeaves = useMemo(
+    () => leaves.filter((l) => l.status === 'Menunggu' && canReview(l.uid, l.supervisorUid)),
+    [leaves, canReview]
+  );
   const pendingOvertimes = useMemo(
-    () => overtimes.filter((o) => o.status === 'Menunggu'),
-    [overtimes]
+    () => overtimes.filter((o) => o.status === 'Menunggu' && canReview(o.uid, o.supervisorUid)),
+    [overtimes, canReview]
   );
   const pendingSwaps = useMemo(
-    () => shiftSwaps.filter((s) => s.status === 'Menunggu'),
-    [shiftSwaps]
+    () => shiftSwaps.filter((s) => s.status === 'Menunggu' && canReview(s.uid, s.supervisorUid)),
+    [shiftSwaps, canReview]
   );
   const pendingExits = useMemo(
-    () => exitClearances.filter((e) => e.status === 'Menunggu'),
-    [exitClearances]
+    () => exitClearances.filter((e) => e.status === 'Menunggu' && canReview(e.uid, e.supervisorUid)),
+    [exitClearances, canReview]
   );
 
   const totalPending =
@@ -152,6 +158,19 @@ export function AdminDashboardView({
 
   if (!currentUser) return null;
 
+  const adminHasSchedule = todayAttendanceAvailability?.hasSchedule ?? false;
+  const adminCanClockIn = todayAttendanceAvailability?.canClockIn ?? false;
+  const adminCanClockOut = todayAttendanceAvailability?.canClockOut ?? false;
+  const adminHasClockedIn = todayAttendanceAvailability?.hasClockedIn ?? false;
+  const adminHasClockedOut = todayAttendanceAvailability?.hasClockedOut ?? false;
+  const adminBlockNotice = !adminHasSchedule
+    ? todayAttendanceAvailability?.clockInBlockReason
+    : !adminHasClockedIn && !adminCanClockIn
+      ? todayAttendanceAvailability?.clockInBlockReason
+      : adminHasClockedIn && !adminHasClockedOut && !adminCanClockOut
+        ? todayAttendanceAvailability?.clockOutBlockReason
+        : null;
+
   const handleSyncCloud = async () => {
     setSyncError(null);
     setSyncingFirebase(true);
@@ -208,8 +227,24 @@ export function AdminDashboardView({
       accent: 'bg-indigo-50/70 border-indigo-200/80',
       onClick: () => onOpenHrdSubTab('kontrak'),
     },
+    {
+      label: 'Aturan Tukar Shift',
+      sub:
+        shiftSwapDisabledDivisions.length > 0
+          ? `${shiftSwapDisabledDivisions.length} divisi dibatasi`
+          : 'Atur divisi bisa tukar shift',
+      icon: <ArrowLeftRight className="w-5 h-5 text-rose-700" />,
+      accent: 'bg-rose-50/70 border-rose-200/80',
+      onClick: () => onOpenHrdSubTab('tukar-shift'),
+    },
+    {
+      label: 'Kelola Divisi',
+      sub: `${divisions.length} divisi & jam kerja`,
+      icon: <Building2 className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-slate-50 border-slate-200/80',
+      onClick: () => onOpenHrdSubTab('divisi'),
+    },
   ];
-
   const onTimeCount = todayAttendance.filter((a) => a.lateMinutes === 0).length;
   const lateCount = todayAttendance.filter((a) => a.lateMinutes > 0).length;
 
@@ -270,11 +305,37 @@ export function AdminDashboardView({
             </button>
             <button
               type="button"
+              disabled={!adminCanClockIn}
+              title={todayAttendanceAvailability?.clockInBlockReason ?? 'Buka kamera Absen Masuk pribadi'}
               onClick={() => onOpenAttendance('in')}
-              className="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+              className={`h-10 px-4 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-all ${
+                adminCanClockIn
+                  ? 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-100 cursor-pointer'
+                  : 'bg-white/5 border-white/10 text-slate-400 opacity-55 cursor-not-allowed'
+              }`}
             >
-              <Camera className="w-4 h-4 text-emerald-300" />
-              <span>Absen Pribadi</span>
+              <Camera className={`w-4 h-4 ${adminCanClockIn ? 'text-emerald-300' : 'text-slate-400'}`} />
+              <span>
+                {adminHasClockedIn
+                  ? 'Sudah Masuk'
+                  : !adminHasSchedule
+                    ? 'Absen Masuk (Belum Terjadwal)'
+                    : 'Absen Masuk'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!adminCanClockOut}
+              title={todayAttendanceAvailability?.clockOutBlockReason ?? 'Buka kamera Absen Pulang pribadi'}
+              onClick={() => onOpenAttendance('out')}
+              className={`h-10 px-4 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-all ${
+                adminCanClockOut
+                  ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-300/40 text-amber-100 cursor-pointer'
+                  : 'bg-white/5 border-white/10 text-slate-400 opacity-55 cursor-not-allowed'
+              }`}
+            >
+              <Camera className={`w-4 h-4 ${adminCanClockOut ? 'text-amber-300' : 'text-slate-400'}`} />
+              <span>{adminHasClockedOut ? 'Sudah Pulang' : 'Absen Pulang'}</span>
             </button>
             <button
               type="button"
@@ -305,6 +366,21 @@ export function AdminDashboardView({
             )}
           </div>
         </div>
+
+        {adminBlockNotice ? (
+          <div
+            role="status"
+            className="mt-3 rounded-xl bg-amber-400/15 border border-amber-300/35 px-3.5 py-2 text-xs font-semibold text-amber-100"
+          >
+            <strong>Presensi pribadi diblokir:</strong> {adminBlockNotice}
+          </div>
+        ) : todayAttendanceAvailability?.shiftTemplate && todayAttendanceAvailability.window ? (
+          <div className="mt-3 rounded-xl bg-emerald-400/15 border border-emerald-300/35 px-3.5 py-2 text-xs font-semibold text-emerald-100">
+            Jadwal pribadi hari ini: <strong>{todayAttendanceAvailability.shiftTemplate.label}</strong> &bull;
+            Masuk {todayAttendanceAvailability.window.inOpensAt}&ndash;{todayAttendanceAvailability.window.inClosesAt} &bull;
+            Pulang {todayAttendanceAvailability.window.outOpensAt}&ndash;{todayAttendanceAvailability.window.outClosesAt} WIB.
+          </div>
+        ) : null}
 
         {syncError && (
           <div className="mt-3 rounded-xl bg-red-500/20 border border-red-300/40 px-3.5 py-2 text-xs font-semibold text-red-100">
@@ -363,7 +439,7 @@ export function AdminDashboardView({
           <h2 className="text-base sm:text-lg font-extrabold text-[#0B2453]">Menu Kendali Admin</h2>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {quickActions.map((act) => (
             <button
               key={act.label}
@@ -666,54 +742,64 @@ export function AdminDashboardView({
                 );
               })}
 
-              {pendingSwaps.slice(0, 2).map((sw) => (
-                <div
-                  key={sw.id}
-                  className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="text-xs font-extrabold text-sky-700 uppercase">Tukar Shift</div>
-                    <div className="text-sm font-bold text-[#0B2453]">
-                      {sw.employeeName} ({sw.nik})
+              {pendingSwaps.slice(0, 2).map((sw) => {
+                const peerNeedsApproval = Boolean(sw.targetUid && sw.peerStatus === 'Menunggu');
+                return (
+                  <div
+                    key={sw.id}
+                    className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-extrabold text-sky-700 uppercase">Tukar Shift</div>
+                      <div className="text-sm font-bold text-[#0B2453]">
+                        {sw.employeeName} ({sw.nik})
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        {sw.date} &bull; {sw.fromShift} &rarr; {sw.toShift}
+                      </div>
+                      {peerNeedsApproval && (
+                        <div className="mt-1 text-[10px] font-bold text-amber-800">
+                          Menunggu persetujuan rekan ({sw.targetEmployeeName ?? 'rekan kerja'}) terlebih dahulu
+                        </div>
+                      )}
                     </div>
-                    <div className="text-xs text-slate-600">
-                      {sw.date} &bull; {sw.fromShift} &rarr; {sw.toShift}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!peerNeedsApproval && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void reviewShiftSwap(sw.id, 'Disetujui').then((res) =>
+                              onShowToast(
+                                res.ok
+                                  ? `Tukar shift ${sw.employeeName} disetujui untuk ${sw.date}.`
+                                  : (res.error ?? 'Tukar shift gagal disetujui.')
+                              )
+                            )
+                          }
+                          className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Setujui
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void reviewShiftSwap(sw.id, 'Ditolak').then((res) =>
+                            onShowToast(
+                              res.ok
+                                ? `Tukar shift ${sw.employeeName} ditolak.`
+                                : (res.error ?? 'Tukar shift gagal ditolak.')
+                            )
+                          )
+                        }
+                        className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" /> Tolak
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void reviewShiftSwap(sw.id, 'Disetujui').then((res) =>
-                          onShowToast(
-                            res.ok
-                              ? `Tukar shift ${sw.employeeName} disetujui untuk ${sw.date}.`
-                              : (res.error ?? 'Tukar shift gagal disetujui.')
-                          )
-                        )
-                      }
-                      className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" /> Setujui
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void reviewShiftSwap(sw.id, 'Ditolak').then((res) =>
-                          onShowToast(
-                            res.ok
-                              ? `Tukar shift ${sw.employeeName} ditolak.`
-                              : (res.error ?? 'Tukar shift gagal ditolak.')
-                          )
-                        )
-                      }
-                      className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" /> Tolak
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
 
               {pendingExits.slice(0, 1).map((ex) => (
                 <div

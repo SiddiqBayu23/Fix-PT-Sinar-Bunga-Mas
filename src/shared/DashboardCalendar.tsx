@@ -150,11 +150,13 @@ export function DashboardCalendar({ role, onSelectTodoTask }: DashboardCalendarP
     >();
 
     relevantLeaves.forEach((lv) => {
-      // Check every day between startDate and endDate
-      const start = new Date(lv.startDate);
-      const end = new Date(lv.endDate);
-      for (let dt = new Date(start); dt <= end; dt.setDate(dt.getDate() + 1)) {
-        const iso = dt.toISOString().slice(0, 10);
+      // Iterasi hari secara deterministik (UTC) agar bebas pergeseran timezone lokal
+      const startMs = Date.parse(`${lv.startDate}T00:00:00Z`);
+      const endMs = Date.parse(`${lv.endDate}T00:00:00Z`);
+      if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return;
+      const days = Math.min(60, Math.floor((endMs - startMs) / 86_400_000) + 1);
+      for (let i = 0; i < days; i += 1) {
+        const iso = new Date(startMs + i * 86_400_000).toISOString().slice(0, 10);
         const existing = map.get(iso) || { leaves: [], todos: [] };
         existing.leaves.push(lv);
         map.set(iso, existing);

@@ -621,7 +621,8 @@ export function buildFullJsonExport(data: FullExportDataset): string {
       data.attendance,
       data.overtimes,
       data.payslipComponents ?? [],
-      data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS
+      data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
+      data.userPayrollConfigs?.[emp.uid]
     ),
   }));
 

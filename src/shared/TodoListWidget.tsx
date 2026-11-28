@@ -78,46 +78,43 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
     });
   }, [employees, role, currentUser]);
 
-  // Filter tasks based on role and active tab
-  const filteredTasks = useMemo(() => {
+  // Scope tasks by role first so both filter list and tab counters stay consistent
+  const scopedTodos = useMemo(() => {
+    const teamUids =
+      role === 'supervisor'
+        ? new Set(employees.filter((e) => e.supervisorUid === currentUser?.uid).map((e) => e.uid))
+        : null;
     return todos.filter((t) => {
-      // Role scope
-      let matchesScope = true;
-      if (role === 'employee') {
-        matchesScope = t.assignedToUid === currentUser?.uid;
-      } else if (role === 'supervisor') {
-        const teamUids = new Set(
-          employees.filter((e) => e.supervisorUid === currentUser?.uid).map((e) => e.uid)
-        );
-        matchesScope =
-          teamUids.has(t.assignedToUid) ||
+      if (role === 'employee') return t.assignedToUid === currentUser?.uid;
+      if (role === 'supervisor') {
+        return (
+          Boolean(teamUids?.has(t.assignedToUid)) ||
           t.assignedByUid === currentUser?.uid ||
-          t.assignedToUid === currentUser?.uid;
+          t.assignedToUid === currentUser?.uid
+        );
       }
+      return true;
+    });
+  }, [todos, role, currentUser, employees]);
 
-      if (!matchesScope) return false;
-
-      // Status filter
-      if (activeFilter === 'pending') return t.status === 'Belum Dikerjakan' || t.status === 'Sedang Dikerjakan';
+  // Filter tasks based on active tab
+  const filteredTasks = useMemo(() => {
+    return scopedTodos.filter((t) => {
+      if (activeFilter === 'pending') {
+        return t.status === 'Belum Dikerjakan' || t.status === 'Sedang Dikerjakan';
+      }
       if (activeFilter === 'review') return t.status === 'Menunggu Review';
       if (activeFilter === 'done') return t.status === 'Selesai';
       return true;
     });
-  }, [todos, role, currentUser, employees, activeFilter]);
+  }, [scopedTodos, activeFilter]);
 
   // Statistics
-  const pendingCount = todos.filter((t) =>
-    role === 'employee' ? t.assignedToUid === currentUser?.uid : true
-  ).filter((t) => t.status === 'Belum Dikerjakan' || t.status === 'Sedang Dikerjakan').length;
-
-  const reviewCount = todos.filter((t) =>
-    role === 'employee' ? t.assignedToUid === currentUser?.uid : true
-  ).filter((t) => t.status === 'Menunggu Review').length;
-
-  const doneCount = todos.filter((t) =>
-    role === 'employee' ? t.assignedToUid === currentUser?.uid : true
-  ).filter((t) => t.status === 'Selesai').length;
-
+  const pendingCount = scopedTodos.filter(
+    (t) => t.status === 'Belum Dikerjakan' || t.status === 'Sedang Dikerjakan'
+  ).length;
+  const reviewCount = scopedTodos.filter((t) => t.status === 'Menunggu Review').length;
+  const doneCount = scopedTodos.filter((t) => t.status === 'Selesai').length;
   // Handle task creation
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -341,7 +338,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
               : 'bg-slate-100 text-slate-600 hover:text-slate-900'
           }`}
         >
-          Semua ({todos.length})
+          Semua ({scopedTodos.length})
         </button>
         <button
           type="button"

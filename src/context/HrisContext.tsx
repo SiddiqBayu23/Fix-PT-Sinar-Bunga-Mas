@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getAdditionalUserInfo,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
@@ -68,6 +69,7 @@ import type {
   PayslipComponent,
   ScheduleEntry,
   ShiftCode,
+  ShiftSwapPolicySetting,
   ShiftSwapRequest,
   ShiftTemplate,
   ShiftTemplateInput,
@@ -80,13 +82,18 @@ import type {
   ReportType,
   WibComponents,
 } from '../types/hris';
+import type { AttendanceAvailability, ShiftConfigSnapshot } from '../utils/hrisLogic';
 import {
   DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
+  DEFAULT_SHIFT_SWAP_POLICY,
   DEFAULT_SHIFT_TOLERANCE,
   DEFAULT_WORK_DAYS_TARGET,
+  NO_SCHEDULE_ATTENDANCE_NOTICE,
   SHIFT_TEMPLATES,
+  UNREGISTERED_ACCOUNT_NOTICE,
   allShiftTemplates,
+  buildDeactivatedAccountNotice,
   buildShiftTemplate,
   calculateDistanceMeters,
   calculateInclusiveDays,
@@ -97,19 +104,25 @@ import {
   calculateWorkMinutes,
   defaultShiftForDivision,
   effectiveShiftForDate,
+  evaluateAttendanceAvailability,
+  evaluateEmployeeLoginAccess,
+  findActiveAttendanceForDate,
   findApprovedLeaveOnDate,
   findScheduleConflict,
   findShiftTemplate,
   generateEmployeeNik,
   getDivisionCompensationDefaults,
   getWibComponents,
+  isDivisionShiftSwapAllowed,
   isShiftAllowedForDivision,
   isSixteenDigits,
   isValidEmailAddress,
   normalizeAttendanceLocation,
-  isValidIsoDateString,
   normalizeCustomShiftTemplates,
+  normalizeShiftConfigSetting,
   normalizeShiftTime,
+  normalizeShiftSwapPolicy,
+  isValidIsoDateString,
   registerHiddenShiftTemplates,
   registerShiftTemplates,
   resolveDivisionShiftRule,
@@ -139,7 +152,7 @@ const LOCAL_PAYROLL_SETTINGS_KEY = 'sbum_hris_payroll_settings_v1';
 const LOCAL_USER_PAYROLL_CONFIGS_KEY = 'sbum_hris_user_payroll_configs_v1';
 const LOCAL_EMPLOYEE_CONTRACTS_KEY = 'sbum_hris_employee_contracts_v1';
 const LOCAL_ATTENDANCE_LOCATION_KEY = 'sbum_hris_attendance_location_v1';
-
+const LOCAL_SHIFT_SWAP_POLICY_KEY = 'sbum_hris_shift_swap_policy_v1';
 /** Preferensi tema tampilan (terang/gelap) yang dipilih user; bertahan lintas sesi. */
 const LOCAL_THEME_KEY = 'sbum_theme_v1';
 
@@ -409,6 +422,13 @@ interface HrisContextValue {
   clearAllDivisions: () => Promise<{ ok: boolean; error?: string }>;
   /** Aturan jam kerja (shift) per divisi: Security 24 jam, divisi lain sesuai kebijakan. */
   divisionShiftRules: DivisionShiftRule[];
+  /** Daftar divisi yang dinonaktifkan untuk pengajuan tukar shift oleh Admin HRD. */
+  shiftSwapDisabledDivisions: string[];
+  isDivisionShiftSwapAllowed: (division?: Division | null) => boolean;
+  setDivisionShiftSwapAllowed: (
+    division: Division,
+    allowed: boolean
+  ) => Promise<{ ok: boolean; localOnly?: boolean; error?: string }>;
   updateDivisionShiftRule: (
     division: Division,
     patch: {
@@ -418,6 +438,8 @@ interface HrisContextValue {
       shiftTimes?: Partial<Record<ShiftCode, { startTime: string; endTime: string }>>;
       /** Toleransi absensi (menit) per shift; kode di luar allowed diabaikan. */
       shiftTolerances?: Partial<Record<ShiftCode, ShiftTolerance>>;
+      /** Boleh tidaknya divisi ini mengajukan tukar shift (opsional; pertahankan nilai lama bila omitted). */
+      allowShiftSwap?: boolean;
     }
   ) => Promise<{ ok: boolean; error?: string }>;
   /** Template shift (jam masuk/pulang) untuk divisi tertentu; tanpa divisi memakai jam bawaan. */
@@ -467,6 +489,7 @@ interface HrisContextValue {
   ) => Promise<{ ok: boolean; error?: string }>;
   approvedLeaveFor: (uid: string, isoDate: string) => LeaveRequest | null;
   currentLeaveToday: LeaveRequest | null;
+  todayAttendanceAvailability: AttendanceAvailability | null;
   attendanceLocation: AttendanceLocationSetting;
   saveAttendanceLocation: (
     input: Omit<AttendanceLocationSetting, 'updatedAt' | 'updatedBy'>
@@ -596,8 +619,38 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   // Jam kerja (shift) per divisi: Security 24 jam, Cleaning Service hanya sampai sore, dll.
   const [divisionShiftRules, setDivisionShiftRules] = useState<DivisionShiftRule[]>(loadDivisionShiftRules);
+  const [shiftSwapDisabledDivisions, setShiftSwapDisabledDivisions] = useState<string[]>(() =>
+    normalizeShiftSwapPolicy(
+      loadStoredJson<Partial<ShiftSwapPolicySetting> | null>(
+        LOCAL_SHIFT_SWAP_POLICY_KEY,
+        DEFAULT_SHIFT_SWAP_POLICY
+      )
+    ).disabledDivisions
+  );
+  const effectiveDivisionShiftRules = useMemo(() => {
+    const disabledSet = new Set(shiftSwapDisabledDivisions.map((d) => d.trim().toLowerCase()));
+    const mapped = divisionShiftRules.map((rule) => ({
+      ...rule,
+      allowShiftSwap: !disabledSet.has(rule.division.trim().toLowerCase()),
+    }));
+    const present = new Set(mapped.map((r) => r.division.trim().toLowerCase()));
+    for (const div of shiftSwapDisabledDivisions) {
+      const key = div.trim().toLowerCase();
+      if (present.has(key)) continue;
+      present.add(key);
+      mapped.push({
+        ...resolveDivisionShiftRule(div, divisionShiftRules),
+        allowShiftSwap: false,
+      });
+    }
+    return mapped;
+  }, [divisionShiftRules, shiftSwapDisabledDivisions]);
 
-  // Katalog shift buatan HRD (di luar 5 shift bawaan). Dimuat lebih dulu ke modul hrisLogic
+  const isDivisionShiftSwapAllowedFn: HrisContextValue['isDivisionShiftSwapAllowed'] = useCallback(
+    (division) =>
+      isDivisionShiftSwapAllowed(division, effectiveDivisionShiftRules, shiftSwapDisabledDivisions),
+    [effectiveDivisionShiftRules, shiftSwapDisabledDivisions]
+  );
   // supaya perhitungan jam kerja/telat pada render pertama sudah memakai shift kustom.
   const [customShiftTemplates, setCustomShiftTemplates] = useState<ShiftTemplate[]>(() => {
     const stored = normalizeCustomShiftTemplates(loadStoredJson<unknown>(LOCAL_SHIFT_TEMPLATES_KEY, []));
@@ -605,16 +658,30 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     return stored;
   });
 
-  // Shift bawaan selain REGULER disembunyikan secara bawaan; HRD bisa memulihkan kapan saja.
+  // Shift bawaan yang disembunyikan oleh HRD; bawaan kosong agar semua shift standar aktif.
   const [hiddenShiftCodes, setHiddenShiftCodes] = useState<ShiftCode[]>(() => {
     const raw = loadStoredJson<unknown>(LOCAL_HIDDEN_SHIFT_TEMPLATES_KEY, null);
-    const defaultHidden: ShiftCode[] = ['PAGI', 'SIANG', 'MALAM', 'SECURITY24'];
+    const defaultHidden: ShiftCode[] = [];
     const stored = (Array.isArray(raw) ? raw : defaultHidden).filter(
       (code): code is ShiftCode => typeof code === 'string' && Boolean(findShiftTemplate(code))
     );
     registerHiddenShiftTemplates(stored);
     return stored;
   });
+
+  const shiftConfigRef = useRef<ShiftConfigSnapshot>({
+    divisions,
+    divisionShiftRules,
+    customShiftTemplates,
+    hiddenShiftCodes,
+  });
+  shiftConfigRef.current = {
+    divisions,
+    divisionShiftRules,
+    customShiftTemplates,
+    hiddenShiftCodes,
+  };
+  const shiftConfigSeededRef = useRef(false);
 
   // Komponen gaji yang dapat diset global / per divisi / per karyawan
   const [payslipComponents, setPayslipComponents] = useState<PayslipComponent[]>(() =>
@@ -681,9 +748,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(timer);
   }, []);
 
+  // Menahan pembaruan state onAuthStateChanged selama proses sign-in interaktif
+  // memverifikasi keanggotaan akun di koleksi `employees`, agar LoginView tidak berkedip.
+  const verifyingInteractiveLoginRef = useRef(false);
+
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
+      if (verifyingInteractiveLoginRef.current) return;
       setFirebaseUser(user);
       setAuthReady(true);
       if (!user || !user.emailVerified) {
@@ -696,6 +768,69 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const isFirebaseSynced = Boolean(firebaseUser && firebaseUser.emailVerified);
   const isBootstrapAdmin = Boolean(
     isFirebaseSynced && firebaseUser?.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  );
+
+  const syncShiftConfigToFirestore = useCallback(
+    async (
+      partial: Partial<ShiftConfigSnapshot>,
+      updatedByName?: string
+    ) => {
+      const merged = normalizeShiftConfigSetting({
+        ...shiftConfigRef.current,
+        ...partial,
+      });
+      shiftConfigRef.current = merged;
+      if (!isFirebaseSynced) return;
+      try {
+        await setDoc(doc(db, 'appSettings', 'shift_config'), {
+          ...merged,
+          updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Simpan /appSettings/shift_config ke Firestore gagal, tersimpan lokal:', err);
+      }
+    },
+    [firebaseUser?.displayName, isFirebaseSynced]
+  );
+
+  const syncPayrollConfigToFirestore = useCallback(
+    async (
+      nextSettings: PayrollSettings,
+      nextComponents: PayslipComponent[],
+      nextUserConfigs: Record<string, UserPayrollConfig>,
+      updatedByName?: string
+    ) => {
+      if (!isFirebaseSynced) return;
+      try {
+        await setDoc(doc(db, 'appSettings', 'payroll_config'), {
+          payrollSettings: nextSettings,
+          payslipComponents: nextComponents,
+          userPayrollConfigs: nextUserConfigs,
+          updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Simpan /appSettings/payroll_config ke Firestore gagal, tersimpan lokal:', err);
+      }
+    },
+    [firebaseUser?.displayName, isFirebaseSynced]
+  );
+
+  const syncTodosToFirestore = useCallback(
+    async (nextTodos: TodoTask[], updatedByName?: string) => {
+      if (!isFirebaseSynced) return;
+      try {
+        await setDoc(doc(db, 'appSettings', 'todos_data'), {
+          todos: nextTodos,
+          updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'User', 100),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Simpan /appSettings/todos_data ke Firestore gagal, tersimpan lokal:', err);
+      }
+    },
+    [firebaseUser?.displayName, isFirebaseSynced]
   );
 
   // Kosongkan data HRIS saat tidak ada sesi Firebase terverifikasi (mis. setelah logout).
@@ -711,20 +846,35 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isFirebaseSynced]);
 
+  const closeSessionWithNotice = useCallback(async (message: string) => {
+    setAccountDisabledNotice(message);
+    setProfileReady(false);
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => undefined);
+    }
+  }, []);
+
   /**
    * "Nonaktifkan" di menu Data Karyawan menulis `active: false` pada dokumen kepegawaian,
    * sedangkan akun Firebase Auth-nya tetap hidup. Gerbang ini menutup sesi karyawan nonaktif
    * dan menyimpan alasannya untuk ditampilkan LoginView.
    */
-  const closeDeactivatedSession = useCallback(async (employeeName?: string) => {
-    setAccountDisabledNotice(
-      `Akun${employeeName ? ` ${employeeName}` : ' ini'} dinonaktifkan oleh Admin HRD, jadi tidak bisa dipakai masuk. Hubungi Admin HRD untuk mengaktifkan kembali.`
-    );
-    setProfileReady(false);
-    if (auth.currentUser) await signOut(auth);
-  }, []);
+  const closeDeactivatedSession = useCallback(
+    async (employeeName?: string) => {
+      await closeSessionWithNotice(buildDeactivatedAccountNotice(employeeName));
+    },
+    [closeSessionWithNotice]
+  );
 
-  // Ensure Firestore employee profile exists on first verified Firebase login
+  /**
+   * Gerbang akun tak terdaftar: menolak user yang lolos autentikasi Firebase (mis. Google
+   * Sign-In) namun belum didaftarkan Admin HRD di koleksi `employees/{uid}`.
+   */
+  const closeUnregisteredSession = useCallback(async () => {
+    await closeSessionWithNotice(UNREGISTERED_ACCOUNT_NOTICE);
+  }, [closeSessionWithNotice]);
+
+  // Ensure Firestore employee profile exists (strictly Bootstrap Admin only) and reject unregistered users
   useEffect(() => {
     if (!authReady || !firebaseUser || !firebaseUser.emailVerified) return;
 
@@ -734,24 +884,33 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       const empRef = doc(db, 'employees', firebaseUser.uid);
       try {
         const snap = await getDoc(empRef);
-        if (snap.exists() && (snap.data() as Employee).active === false) {
-          await closeDeactivatedSession((snap.data() as Employee).name);
+        const existingEmployee = snap.exists() ? (snap.data() as Employee) : null;
+        const decision = evaluateEmployeeLoginAccess({
+          emailVerified: Boolean(firebaseUser.emailVerified),
+          isBootstrapAdmin,
+          employeeRecord: existingEmployee
+            ? { active: existingEmployee.active, name: existingEmployee.name }
+            : null,
+        });
+
+        if (!decision.allowed) {
+          if (!cancelled) {
+            await closeSessionWithNotice(decision.message);
+          }
           return;
         }
-        if (!snap.exists()) {
+
+        if (decision.autoCreateBootstrapProfile) {
           const nowWib = getWibComponents(new Date());
-          const division: Division = isBootstrapAdmin ? 'HRD' : 'Operasional';
+          const division: Division = 'HRD';
           const shiftCode: ShiftCode = 'REGULER';
           const email = sanitizeString(firebaseUser.email || 'user@sinarbungamas.co.id', 120);
-          const fallbackName = email.split('@')[0]?.replace(/[._-]+/g, ' ') || 'Karyawan SBM';
+          const fallbackName = email.split('@')[0]?.replace(/[._-]+/g, ' ') || 'Admin HRD SBM';
           const rawName = firebaseUser.displayName || fallbackName;
-          const name = sanitizeString(rawName.length >= 2 ? rawName : 'Karyawan SBM', 100);
-          const position = sanitizeString(
-            isBootstrapAdmin ? 'HR Manager' : `Staff ${division}`,
-            80
-          );
+          const name = sanitizeString(rawName.length >= 2 ? rawName : 'Admin HRD SBM', 100);
+          const position = sanitizeString('HR Manager', 80);
           const comp = getDivisionCompensationDefaults(division);
-          const nik = isBootstrapAdmin ? 'ADMIN01' : generateEmployeeNik(division, firebaseUser.uid);
+          const nik = 'ADMIN01';
           const contractEnd = `${nowWib.year + 1}-${String(nowWib.month + 1).padStart(2, '0')}-${String(nowWib.day).padStart(2, '0')}`;
 
           await setDoc(empRef, {
@@ -760,7 +919,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             name,
             position,
             division,
-            role: isBootstrapAdmin ? 'hrd' : 'employee',
+            role: 'hrd',
             supervisorUid: '',
             shiftCode,
             email,
@@ -779,25 +938,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-
-          if (!isBootstrapAdmin) {
-            const schId = `sch_${firebaseUser.uid.slice(0, 12)}_${nowWib.isoDate.replace(/-/g, '')}`;
-            await setDoc(doc(db, 'schedules', schId), {
-              uid: firebaseUser.uid,
-              nik,
-              date: nowWib.isoDate,
-              shiftCode,
-              location: 'Kantor Pusat PT Sinar Bunga Mas',
-              notes: 'Jadwal kerja aktif karyawan',
-              patrolCompleted: false,
-              supervisorUid: '',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
         }
         if (!cancelled) setProfileReady(true);
       } catch (err) {
+        if (cancelled) return;
+        if (!isBootstrapAdmin) {
+          await closeSessionWithNotice(
+            firebaseErrorCode(err) === 'permission-denied'
+              ? UNREGISTERED_ACCOUNT_NOTICE
+              : 'Gagal memverifikasi data akun di server HRD. Silakan coba masuk kembali.'
+          );
+          return;
+        }
         handleFirestoreError(err, OperationType.WRITE, empPath);
       }
     };
@@ -806,7 +958,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser, isBootstrapAdmin, closeDeactivatedSession]);
+  }, [authReady, firebaseUser, isBootstrapAdmin, closeSessionWithNotice]);
 
   // Attach Firestore real-time listeners strictly after Firebase Auth + profile are ready
   useEffect(() => {
@@ -844,11 +996,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
               list.sort((a, b) => a.nik.localeCompare(b.nik));
               if (!isBootstrapAdmin) {
                 const self = list.find((e) => e.uid === uid);
-                if (self && self.active === false) {
+                if (!self) {
+                  void closeUnregisteredSession();
+                  return;
+                }
+                if (self.active === false) {
                   void closeDeactivatedSession(self.name);
                   return;
                 }
-                if (self && self.role !== 'hrd') {
+                if (self.role !== 'hrd') {
                   setSelfRole(self.role);
                 }
               }
@@ -864,7 +1020,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
                     doc(db, 'employees', uid),
                     (snap) => {
                       const data = snap.exists() ? (snap.data() as Employee) : null;
-                      if (data) setEmployees([data]);
+                      if (!data) {
+                        void closeUnregisteredSession();
+                        return;
+                      }
+                      if (data.active === false) {
+                        void closeDeactivatedSession(data.name);
+                        return;
+                      }
+                      setEmployees([data]);
                     },
                     (innerErr) => handleFirestoreError(innerErr, OperationType.GET, `employees/${uid}`)
                   )
@@ -888,13 +1052,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             doc(db, 'employees', uid),
             (snap) => {
               const data = snap.exists() ? (snap.data() as Employee) : null;
-              if (data && data.active === false) {
+              if (!data) {
+                void closeUnregisteredSession();
+                return;
+              }
+              if (data.active === false) {
                 // HRD menonaktifkan akun ini selagi aplikasinya terbuka: sesi langsung ditutup.
                 void closeDeactivatedSession(data.name);
                 return;
               }
               self = data;
-              setSelfRole(self?.role ?? 'employee');
+              setSelfRole(self.role ?? 'employee');
               publishEmployees();
             },
             (err) => handleFirestoreError(err, OperationType.GET, `employees/${uid}`)
@@ -942,18 +1110,37 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       const onError = (err: unknown) => handleFirestoreError(err, OperationType.LIST, colName);
 
       if (scope === 'all') {
-        unsubs.push(onSnapshot(collection(db, colName), (snap) => emit([readAll(snap)]), onError));
+        unsubs.push(
+          onSnapshot(
+            collection(db, colName),
+            (snap) => emit([readAll(snap)]),
+            (err) => {
+              if (isBootstrapAdmin) {
+                onError(err);
+                return;
+              }
+              console.warn(`Fallback query ${colName} ke dokumen milik sendiri (klaim HRD belum aktif):`, err);
+              unsubs.push(
+                onSnapshot(
+                  query(collection(db, colName), where('uid', '==', uid)),
+                  (snap) => emit([readAll(snap)]),
+                  onError
+                )
+              );
+            }
+          )
+        );
         return;
       }
 
-      if (scope === 'own' || !supervised) {
+      if ((scope === 'own' || !supervised) && colName !== 'shiftSwaps') {
         unsubs.push(
           onSnapshot(query(collection(db, colName), where('uid', '==', uid)), (snap) => emit([readAll(snap)]), onError)
         );
         return;
       }
 
-      // Supervisor: gabungkan pengajuan sendiri + pengajuan yang dirutekan kepada dirinya.
+      // Gabungkan dokumen sendiri + dokumen bawahan (supervisor) + tukar shift yang ditujukan ke user ini (targetUid).
       const parts = new Map<string, T[]>();
       const track = (key: string) => (snap: { docs: Array<{ id: string; data: () => unknown }> }) => {
         parts.set(key, readAll(snap));
@@ -962,13 +1149,24 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       unsubs.push(
         onSnapshot(query(collection(db, colName), where('uid', '==', uid)), track('own'), onError)
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, colName), where('supervisorUid', '==', uid)),
-          track('supervised'),
-          onError
-        )
-      );
+      if (scope === 'supervised' && supervised) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, colName), where('supervisorUid', '==', uid)),
+            track('supervised'),
+            onError
+          )
+        );
+      }
+      if (colName === 'shiftSwaps') {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, colName), where('targetUid', '==', uid)),
+            track('targetPeer'),
+            (err) => console.warn('Query shiftSwaps targetUid dilewati:', err)
+          )
+        );
+      }
     };
 
     bindCollection<AttendanceRecord>(
@@ -1027,7 +1225,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ? collection(db, 'employeeDocuments')
           : query(collection(db, 'employeeDocuments'), where('uid', '==', uid)),
         readDocuments,
-        (err) => handleFirestoreError(err, OperationType.LIST, 'employeeDocuments')
+        (err) => {
+          if (scope === 'all' && !isBootstrapAdmin) {
+            unsubs.push(
+              onSnapshot(
+                query(collection(db, 'employeeDocuments'), where('uid', '==', uid)),
+                readDocuments,
+                (innerErr) => handleFirestoreError(innerErr, OperationType.LIST, 'employeeDocuments')
+              )
+            );
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, 'employeeDocuments');
+        }
       )
     );
 
@@ -1046,7 +1256,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ? collection(db, 'employeeProfiles')
           : query(collection(db, 'employeeProfiles'), where('uid', '==', uid)),
         readProfiles,
-        (err) => handleFirestoreError(err, OperationType.LIST, 'employeeProfiles')
+        (err) => {
+          if (scope === 'all' && !isBootstrapAdmin) {
+            unsubs.push(
+              onSnapshot(
+                query(collection(db, 'employeeProfiles'), where('uid', '==', uid)),
+                readProfiles,
+                (innerErr) => handleFirestoreError(innerErr, OperationType.LIST, 'employeeProfiles')
+              )
+            );
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, 'employeeProfiles');
+        }
       )
     );
 
@@ -1098,15 +1320,119 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         }
       )
     );
-    };
 
+    // Kebijakan divisi yang diizinkan / tidak diizinkan tukar shift (/appSettings/shift_swap_policy)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'appSettings', 'shift_swap_policy'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const normalized = normalizeShiftSwapPolicy(snap.data() as Partial<ShiftSwapPolicySetting>);
+          setShiftSwapDisabledDivisions(normalized.disabledDivisions);
+          saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, normalized);
+        },
+        (err) => {
+          console.warn('Sinkronisasi /appSettings/shift_swap_policy memakai cache lokal:', err);
+        }
+      )
+    );
+
+    // Konfigurasi divisi, jam kerja, batas toleransi absensi, & katalog shift (/appSettings/shift_config)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'appSettings', 'shift_config'),
+        (snap) => {
+          if (!snap.exists()) {
+            const localSnap = shiftConfigRef.current;
+            const hasLocalConfig =
+              localSnap.divisions.length > 0 ||
+              localSnap.divisionShiftRules.length > 0 ||
+              localSnap.customShiftTemplates.length > 0;
+            if (isHrdSession && hasLocalConfig && !shiftConfigSeededRef.current) {
+              shiftConfigSeededRef.current = true;
+              const clean = normalizeShiftConfigSetting(localSnap);
+              void setDoc(doc(db, 'appSettings', 'shift_config'), {
+                ...clean,
+                updatedBy: sanitizeString(firebaseUser.displayName ?? firebaseUser.email ?? 'HRD', 100),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+            return;
+          }
+          const normalized = normalizeShiftConfigSetting(snap.data() as Partial<ShiftConfigSnapshot>);
+          registerShiftTemplates(normalized.customShiftTemplates);
+          registerHiddenShiftTemplates(normalized.hiddenShiftCodes);
+          saveStoredJson(LOCAL_DIVISIONS_KEY, normalized.divisions);
+          saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, normalized.divisionShiftRules);
+          saveStoredJson(LOCAL_SHIFT_TEMPLATES_KEY, normalized.customShiftTemplates);
+          saveStoredJson(LOCAL_HIDDEN_SHIFT_TEMPLATES_KEY, normalized.hiddenShiftCodes);
+          setDivisions(normalized.divisions);
+          setDivisionShiftRules(normalized.divisionShiftRules);
+          setCustomShiftTemplates(normalized.customShiftTemplates);
+          setHiddenShiftCodes(normalized.hiddenShiftCodes);
+        },
+        (err) => {
+          console.warn('Sinkronisasi /appSettings/shift_config memakai cache lokal:', err);
+        }
+      )
+    );
+
+    // Konfigurasi payroll global, komponen slip gaji, & override per karyawan (/appSettings/payroll_config)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'appSettings', 'payroll_config'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data() as {
+            payrollSettings?: Partial<PayrollSettings>;
+            payslipComponents?: PayslipComponent[];
+            userPayrollConfigs?: Record<string, UserPayrollConfig>;
+          };
+          if (data.payrollSettings && typeof data.payrollSettings === 'object') {
+            const mergedSettings = { ...DEFAULT_PAYROLL_SETTINGS, ...data.payrollSettings };
+            setPayrollSettings(mergedSettings);
+            saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, mergedSettings);
+          }
+          if (Array.isArray(data.payslipComponents)) {
+            setPayslipComponents(data.payslipComponents);
+            saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, data.payslipComponents);
+          }
+          if (data.userPayrollConfigs && typeof data.userPayrollConfigs === 'object') {
+            setUserPayrollConfigs(data.userPayrollConfigs);
+            saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, data.userPayrollConfigs);
+          }
+        },
+        (err) => {
+          console.warn('Sinkronisasi /appSettings/payroll_config memakai cache lokal:', err);
+        }
+      )
+    );
+
+    // Daftar tugas & laporan Todo List (/appSettings/todos_data)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'appSettings', 'todos_data'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data() as { todos?: TodoTask[] };
+          if (Array.isArray(data.todos)) {
+            setTodos(data.todos);
+            saveStoredJson(LOCAL_TODOS_KEY, data.todos);
+          }
+        },
+        (err) => {
+          console.warn('Sinkronisasi /appSettings/todos_data memakai cache lokal:', err);
+        }
+      )
+    );
+    };
     void attachListeners();
 
     return () => {
       cancelled = true;
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, firebaseUser, profileReady, isBootstrapAdmin, selfRole, closeDeactivatedSession]);
+  }, [authReady, firebaseUser, profileReady, isBootstrapAdmin, selfRole, closeDeactivatedSession, closeUnregisteredSession]);
 
   const currentUser = useMemo(() => {
     if (!isFirebaseSynced || !firebaseUser) return null;
@@ -1128,6 +1454,56 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   // Auth actions
+  const verifyInteractiveSignIn = async (
+    user: User,
+    isNewAuthUser = false
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    // Jika email belum diverifikasi (jalur email/password pertama kali), LoginView menampilkan
+    // layar verifikasi; pengecekan keanggotaan Firestore dijalankan setelah email diverifikasi.
+    if (!user.emailVerified) {
+      return { ok: true };
+    }
+    const isBootstrap = Boolean(
+      user.email && user.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+    );
+    if (isBootstrap) {
+      return { ok: true };
+    }
+
+    try {
+      const empSnap = await getDoc(doc(db, 'employees', user.uid));
+      const empData = empSnap.exists() ? (empSnap.data() as Employee) : null;
+      const decision = evaluateEmployeeLoginAccess({
+        emailVerified: user.emailVerified,
+        isBootstrapAdmin: false,
+        employeeRecord: empData ? { active: empData.active, name: empData.name } : null,
+      });
+
+      if (!decision.allowed) {
+        if (isNewAuthUser && decision.reason === 'unregistered') {
+          await user.delete().catch(() => undefined);
+        }
+        await signOut(auth).catch(() => undefined);
+        setProfileReady(false);
+        return { ok: false, error: decision.message };
+      }
+      return { ok: true };
+    } catch (err) {
+      if (isNewAuthUser) {
+        await user.delete().catch(() => undefined);
+      }
+      await signOut(auth).catch(() => undefined);
+      setProfileReady(false);
+      return {
+        ok: false,
+        error:
+          firebaseErrorCode(err) === 'permission-denied'
+            ? UNREGISTERED_ACCOUNT_NOTICE
+            : 'Gagal memverifikasi keanggotaan akun di server HRD. Periksa koneksi internet Anda lalu coba lagi.',
+      };
+    }
+  };
+
   const loginWithEmail: HrisContextValue['loginWithEmail'] = async (email, password) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) {
@@ -1136,26 +1512,43 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!password) {
       return { ok: false, error: 'Kata sandi wajib diisi.' };
     }
+    verifyingInteractiveLoginRef.current = true;
     try {
       setAccountDisabledNotice(null);
-      await signInWithEmailAndPassword(auth, cleanEmail, password);
-      return { ok: true };
+      const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      return await verifyInteractiveSignIn(credential.user, false);
     } catch (err) {
       return { ok: false, error: mapFirebaseAuthError(err) };
+    } finally {
+      verifyingInteractiveLoginRef.current = false;
+      const current = auth.currentUser;
+      setFirebaseUser(current);
+      setAuthReady(true);
+      if (!current || !current.emailVerified) {
+        setProfileReady(false);
+      }
     }
   };
 
   // Sesi login dipulihkan otomatis oleh Firebase Auth (onAuthStateChanged).
 
-  
-
   const loginWithGoogle: HrisContextValue['loginWithGoogle'] = async () => {
+    verifyingInteractiveLoginRef.current = true;
     try {
       setAccountDisabledNotice(null);
-      await signInWithPopup(auth, googleProvider);
-      return { ok: true };
+      const credential = await signInWithPopup(auth, googleProvider);
+      const isNewAuthUser = getAdditionalUserInfo(credential)?.isNewUser === true;
+      return await verifyInteractiveSignIn(credential.user, isNewAuthUser);
     } catch (err) {
       return { ok: false, error: mapFirebaseAuthError(err) };
+    } finally {
+      verifyingInteractiveLoginRef.current = false;
+      const current = auth.currentUser;
+      setFirebaseUser(current);
+      setAuthReady(true);
+      if (!current || !current.emailVerified) {
+        setProfileReady(false);
+      }
     }
   };
 
@@ -1667,9 +2060,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       schedules,
     });
 
+    const supervisorInvalidated = Boolean(
+      target?.role === 'supervisor' &&
+        ((cleanUpdates.role !== undefined && cleanUpdates.role !== 'supervisor') ||
+          (cleanUpdates.division !== undefined && cleanUpdates.division !== target.division))
+    );
+    const affectedSubordinates = supervisorInvalidated
+      ? employees.filter((e) => e.supervisorUid === uid)
+      : [];
+
     if (!isFirebaseSynced) {
-      if (Object.keys(cleanUpdates).length > 0) {
-        setEmployees((prev) => prev.map((e) => (e.uid === uid ? { ...e, ...cleanUpdates } : e)));
+      if (Object.keys(cleanUpdates).length > 0 || affectedSubordinates.length > 0) {
+        const subUids = new Set(affectedSubordinates.map((s) => s.uid));
+        setEmployees((prev) =>
+          prev.map((e) => {
+            if (e.uid === uid) return { ...e, ...cleanUpdates };
+            if (subUids.has(e.uid)) return { ...e, supervisorUid: '' };
+            return e;
+          })
+        );
       }
       if (Object.keys(cleanPersonal).length > 0) {
         setEmployeePersonal((prev) => ({
@@ -1733,7 +2142,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    const nextSupervisorUid = updates.supervisorUid !== undefined ? cleanUpdates.supervisorUid ?? '' : null;
+    const nextSupervisorUid =
+      cleanUpdates.supervisorUid !== undefined ? cleanUpdates.supervisorUid : null;
     if (mirroredShift || nextSupervisorUid !== null) {
       const mirroredIds = new Set(mirroredSchedules.map((sch) => sch.id));
       const rowsToSync =
@@ -1749,6 +2159,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           await updateDoc(doc(db, 'schedules', sch.id), patch);
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `schedules/${sch.id}`);
+        }
+      }
+    }
+
+    if (affectedSubordinates.length > 0) {
+      for (const sub of affectedSubordinates) {
+        try {
+          await updateDoc(doc(db, 'employees', sub.uid), {
+            supervisorUid: '',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Best-effort subordinate supervisorUid cleanup
         }
       }
     }
@@ -1778,6 +2201,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     kind,
     dataUrl
   ) => {
+    if (
+      isFirebaseSynced &&
+      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd'))
+    ) {
+      throw new Error('Anda tidak berhak mengubah dokumen karyawan ini.');
+    }
     const isJpegDataUrl = dataUrl.startsWith('data:image/jpeg;base64,');
     if (!isJpegDataUrl && !isDriveUrl(dataUrl)) {
       throw new Error('Dokumen harus berupa JPEG terkompresi atau tautan Google Drive.');
@@ -1835,6 +2264,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     uid,
     kind
   ) => {
+    if (
+      isFirebaseSynced &&
+      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd'))
+    ) {
+      throw new Error('Anda tidak berhak menghapus dokumen karyawan ini.');
+    }
     const oldDriveId = extractDriveFileId(employeeDocuments[uid]?.[kind]);
     if (oldDriveId && isDriveStorageConfigured()) {
       void deleteFromGoogleDrive(oldDriveId);
@@ -1932,6 +2367,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   const recordClockIn: HrisContextValue['recordClockIn'] = async (payload) => {
     if (!currentUser) return { ok: false, error: 'Anda belum login.' };
+    if (currentUser.active === false) {
+      return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' };
+    }
     const nowWib = getWibComponents(new Date());
     // Izin/cuti disetujui otomatis memblokir absensi pada tanggal tersebut.
     const activeLeave = findApprovedLeaveOnDate(leaves, currentUser.uid, nowWib.isoDate);
@@ -1948,14 +2386,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Anda sudah melakukan Absen Masuk hari ini.' };
     }
 
-    // Shift absensi mengikuti jadwal hari ini (hasil penugasan/tukar shift), bukan hanya profil.
-    const todayShift = effectiveShiftForDate(
-      currentUser.uid,
-      nowWib.isoDate,
-      schedules,
-      currentUser.shiftCode
+    // Wajib memiliki jadwal masuk kerja hari ini yang diinput Admin HRD / Supervisor (untuk semua peran).
+    const todaySchedule = schedules.find(
+      (sch) => sch.uid === currentUser.uid && sch.date === nowWib.isoDate
     );
-    const todayRule = resolveDivisionShiftRule(currentUser.division, divisionShiftRules);
+    if (!todaySchedule) {
+      return { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE };
+    }
+    const todayShift = todaySchedule.shiftCode;
+    const todayRule = resolveDivisionShiftRule(currentUser.division, effectiveDivisionShiftRules);
     const gate = validateClockIn(nowWib.timeFull, todayShift, todayRule);
     if (!gate.ok) {
       return { ok: false, error: gate.error };
@@ -2057,17 +2496,36 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   const recordClockOut: HrisContextValue['recordClockOut'] = async (payload) => {
     if (!currentUser) return { ok: false, error: 'Anda belum login.' };
+    if (currentUser.active === false) {
+      return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' };
+    }
     const nowWib = getWibComponents(new Date());
-    const existingToday = attendance.find(
-      (a) => a.uid === currentUser.uid && a.date === nowWib.isoDate
-    );
+    const activeLeave = findApprovedLeaveOnDate(leaves, currentUser.uid, nowWib.isoDate);
+    if (activeLeave) {
+      return {
+        ok: false,
+        error: `Anda tercatat ${activeLeave.type} disetujui (${activeLeave.startDate} s/d ${activeLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+      };
+    }
+    const existingToday = findActiveAttendanceForDate({
+      uid: currentUser.uid,
+      isoDate: nowWib.isoDate,
+      attendance,
+      divisionShiftRules: effectiveDivisionShiftRules,
+    });
     if (!existingToday || !existingToday.clockInTime) {
       return { ok: false, error: 'Anda belum melakukan Absen Masuk hari ini.' };
     }
     if (existingToday.clockOutTime) {
       return { ok: false, error: 'Anda sudah melakukan Absen Pulang hari ini.' };
     }
-    const outRule = resolveDivisionShiftRule(existingToday.division, divisionShiftRules);
+    const todaySchedule = schedules.find(
+      (sch) => sch.uid === currentUser.uid && sch.date === existingToday.date
+    );
+    if (!todaySchedule) {
+      return { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE };
+    }
+    const outRule = resolveDivisionShiftRule(existingToday.division, effectiveDivisionShiftRules);
     const outGate = validateClockOut(nowWib.timeFull, existingToday.shiftCode, outRule);
     if (!outGate.ok) {
       return { ok: false, error: outGate.error };
@@ -2163,13 +2621,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Alasan izin / cuti minimal 3 karakter.' };
     }
 
-    // Validasi kuota izin/cuti (default 12 hari per tahun)
+    // Validasi sisa kuota cuti tahunan: cuti yang sudah 'Disetujui' sudah dipotong langsung dari
+    // currentUser.leaveQuota saat reviewLeave, sehingga hanya pengajuan 'Menunggu' yang mengurangi sisa.
     const quota = currentUser.leaveQuota ?? 12;
-    const usedDays = leaves
-      .filter((l) => l.uid === currentUser.uid && l.type === input.type && l.status !== 'Ditolak')
+    const pendingDays = leaves
+      .filter((l) => l.uid === currentUser.uid && l.type === input.type && l.status === 'Menunggu')
       .reduce((sum, l) => sum + l.days, 0);
-    if (input.type === 'Cuti Tahunan' && usedDays + days > quota) {
-      const sisa = Math.max(0, quota - usedDays);
+    if (input.type === 'Cuti Tahunan' && pendingDays + days > quota) {
+      const sisa = Math.max(0, quota - pendingDays);
       return {
         ok: false,
         error: `Kuota izin/cuti tahunan tidak mencukupi (Tersisa: ${sisa} hari dari kuota ${quota} hari).`,
@@ -2222,8 +2681,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       (resolvedBackupUid
         ? employees.find((e) => e.uid === resolvedBackupUid)?.name ?? coverage.primaryBackupName
         : '');
+    const canWriteBackupScheduleNow =
+      !isFirebaseSynced || currentUser.role === 'hrd' || currentUser.role === 'supervisor';
     const isSickImmediate =
-      input.type === 'Izin Sakit' && Boolean(resolvedBackupUid || resolvedBackupName);
+      input.type === 'Izin Sakit' &&
+      canWriteBackupScheduleNow &&
+      Boolean(resolvedBackupUid || resolvedBackupName);
 
     const item: LeaveRequest = {
       id,
@@ -2492,10 +2955,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       schedules,
       currentUser.shiftCode
     );
-    if (input.toShift === fromShift) {
-      return { ok: false, error: 'Pilih shift tujuan yang berbeda dari shift Anda saat ini.' };
-    }
-    // Tukar shift tidak boleh bertabrakan dengan shift terjadwal / shift hasil tukar yang belum ditolak.
+    // Tukar shift harus diizinkan untuk divisi pemohon, tidak bertabrakan dengan jadwal, dst.
     const swapCheck = validateShiftSwap({
       uid: currentUser.uid,
       division: currentUser.division,
@@ -2504,7 +2964,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       toShift: input.toShift,
       schedules,
       shiftSwaps,
-      rules: divisionShiftRules,
+      rules: effectiveDivisionShiftRules,
+      allowShiftSwap: isDivisionShiftSwapAllowedFn(currentUser.division),
       onApprovedLeave: Boolean(
         findApprovedLeaveOnDate(leaves, currentUser.uid, input.date)
       ),
@@ -2544,9 +3005,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       status: 'Menunggu',
       createdLabel: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
       reviewedBy: '',
-      targetUid: input.targetUid,
-      targetEmployeeName,
-      targetShiftCode,
+      ...(input.targetUid ? { targetUid: input.targetUid } : {}),
+      ...(targetEmployeeName ? { targetEmployeeName } : {}),
+      ...(targetShiftCode ? { targetShiftCode } : {}),
       peerStatus,
     };
 
@@ -2555,7 +3016,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     }
 
-    const path = `shiftSwaps/${id}`;
     try {
       const { id: _id, ...body } = item;
       await setDoc(doc(db, 'shiftSwaps', id), {
@@ -2565,7 +3025,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
+      console.error('Firestore Error (submitShiftSwap):', err);
       return { ok: false, error: 'Gagal mengajukan tukar shift.' };
     }
   };
@@ -2601,7 +3061,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         });
         return { ok: true };
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `shiftSwaps/${id}`);
+        console.error('Firestore Error (reviewShiftSwapPeer reject):', err);
         return { ok: false, error: 'Gagal menolak pengajuan tukar shift.' };
       }
     } else {
@@ -2621,7 +3081,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         });
         return { ok: true };
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `shiftSwaps/${id}`);
+        console.error('Firestore Error (reviewShiftSwapPeer approve):', err);
         return { ok: false, error: 'Gagal menyetujui pengajuan tukar shift.' };
       }
     }
@@ -3040,7 +3500,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Firestore Error (reviewOvertime):', err);
       return { ok: false, error: 'Gagal menyimpan keputusan pengajuan lembur.' };
     }
   };
@@ -3084,6 +3544,22 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           error: `Tukar shift bentrok dengan jadwal ${conflict.shiftCode} pada ${conflict.date}.`,
         };
       }
+      if (target.targetUid) {
+        const partnerScheduleId = `sch_${target.targetUid}_${target.date.replace(/-/g, '')}`;
+        const partnerConflict = findScheduleConflict({
+          uid: target.targetUid,
+          date: target.date,
+          shiftCode: target.fromShift,
+          schedules,
+          ignoreId: partnerScheduleId,
+        });
+        if (partnerConflict) {
+          return {
+            ok: false,
+            error: `Tukar shift bentrok dengan jadwal rekan (${target.targetEmployeeName ?? 'rekan'}) pada ${partnerConflict.date}.`,
+          };
+        }
+      }
     }
 
     const applyApprovedSwap = async () => {
@@ -3126,6 +3602,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const writeSwappedEntry = async (item: ScheduleEntry) => {
+        const empOwner = employees.find((e) => e.uid === item.uid);
         const fields = {
           uid: item.uid,
           nik: item.nik,
@@ -3134,6 +3611,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           location: item.location,
           notes: item.notes,
           patrolCompleted: item.patrolCompleted,
+          supervisorUid: empOwner?.supervisorUid ?? '',
         };
         if (schedules.some((sch) => sch.id === item.id)) {
           await updateDoc(doc(db, 'schedules', item.id), {
@@ -3170,7 +3648,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       await applyApprovedSwap();
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Firestore Error (reviewShiftSwap):', err);
       return { ok: false, error: 'Gagal menyimpan keputusan tukar shift.' };
     }
   };
@@ -3227,12 +3705,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       try {
         await updateDoc(doc(db, 'attendance', recordId), {
           adminValidationStatus: status,
-          adminValidationNotes: notes ?? '',
-          validatedBy: currentUser.name,
-          validatedAt: serverTimestamp(),
+          adminValidationNotes: sanitizeString(notes ?? '', 300),
+          validatedBy: sanitizeString(currentUser.name, 100),
+          validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+          updatedAt: serverTimestamp(),
         });
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('Gagal menyimpan validasi absensi ke Firestore:', err);
       }
     }
   };
@@ -3289,6 +3768,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   // Tambah Divisi Baru oleh HRD
   const addDivision: HrisContextValue['addDivision'] = async (name) => {
+    if (currentUser && currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menambah divisi.' };
+    }
     const clean = name.trim();
     if (clean.length < 2) {
       return { ok: false, error: 'Nama divisi minimal 2 karakter.' };
@@ -3300,13 +3782,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setDivisions(next);
     saveStoredJson(LOCAL_DIVISIONS_KEY, next);
     // Divisi baru langsung punya aturan jam kerja (shift) sehingga bisa dipakai saat menambah karyawan.
-    setDivisionShiftRules((prev) => {
-      const nextRules = prev.some((rule) => rule.division === clean)
-        ? prev
-        : [...prev, resolveDivisionShiftRule(clean, prev)];
-      saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-      return nextRules;
-    });
+    const nextRules = divisionShiftRules.some((rule) => rule.division === clean)
+      ? divisionShiftRules
+      : [...divisionShiftRules, resolveDivisionShiftRule(clean, divisionShiftRules)];
+    setDivisionShiftRules(nextRules);
+    saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+    void syncShiftConfigToFirestore(
+      { divisions: next, divisionShiftRules: nextRules },
+      currentUser?.name
+    );
     return { ok: true };
   };
 
@@ -3371,24 +3855,84 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
       shiftTolerances = clean;
     }
+    const existingRule = divisionShiftRules.find((rule) => rule.division === division);
+    const allowShiftSwap =
+      patch.allowShiftSwap !== undefined
+        ? patch.allowShiftSwap
+        : existingRule?.allowShiftSwap;
     const updated: DivisionShiftRule = {
       division,
       allowedShiftCodes: allowed,
       defaultShiftCode: patch.defaultShiftCode,
       shiftTimes: shiftTimes ?? {},
       shiftTolerances: shiftTolerances ?? {},
+      ...(allowShiftSwap === false ? { allowShiftSwap: false } : {}),
       updatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
     };
-    setDivisionShiftRules((prev) => {
-      const nextRules = prev.some((rule) => rule.division === division)
-        ? prev.map((rule) => (rule.division === division ? updated : rule))
-        : [...prev, updated];
-      saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-      return nextRules;
-    });
+    const nextRules = divisionShiftRules.some((rule) => rule.division === division)
+      ? divisionShiftRules.map((rule) => (rule.division === division ? updated : rule))
+      : [...divisionShiftRules, updated];
+    setDivisionShiftRules(nextRules);
+    saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+    await syncShiftConfigToFirestore({ divisionShiftRules: nextRules }, currentUser.name);
+    if (patch.allowShiftSwap !== undefined) {
+      await setDivisionShiftSwapAllowed(division, patch.allowShiftSwap);
+    }
     return { ok: true };
   };
 
+
+  const setDivisionShiftSwapAllowed: HrisContextValue['setDivisionShiftSwapAllowed'] = async (
+    division,
+    allowed
+  ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat mengatur izin tukar shift divisi.' };
+    }
+    const clean = division.trim().slice(0, 32);
+    if (clean.length < 2) {
+      return { ok: false, error: 'Nama divisi tidak valid.' };
+    }
+    const key = clean.toLowerCase();
+    const nextDisabled = allowed
+      ? shiftSwapDisabledDivisions.filter((item) => item.trim().toLowerCase() !== key)
+      : normalizeShiftSwapPolicy({
+          disabledDivisions: [...shiftSwapDisabledDivisions, clean],
+        }).disabledDivisions;
+    const nowWib = getWibComponents(new Date());
+    const nextPolicy = normalizeShiftSwapPolicy({
+      disabledDivisions: nextDisabled,
+      updatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+      updatedBy: sanitizeString(currentUser.name, 100),
+    });
+
+    setShiftSwapDisabledDivisions(nextPolicy.disabledDivisions);
+    saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, nextPolicy);
+    setDivisionShiftRules((prev) => {
+      const nextRules = prev.map((rule) =>
+        rule.division.trim().toLowerCase() === key
+          ? { ...rule, allowShiftSwap: allowed }
+          : rule
+      );
+      saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+      return nextRules;
+    });
+
+    if (!isFirebaseSynced) {
+      return { ok: true };
+    }
+    try {
+      await setDoc(doc(db, 'appSettings', 'shift_swap_policy'), {
+        disabledDivisions: nextPolicy.disabledDivisions,
+        updatedBy: nextPolicy.updatedBy ?? '',
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (err) {
+      console.warn('Simpan /appSettings/shift_swap_policy ke Firestore gagal, tersimpan lokal:', err);
+      return { ok: true, localOnly: true };
+    }
+  };
   const saveAttendanceLocation: HrisContextValue['saveAttendanceLocation'] = async (input) => {
     if (!currentUser || currentUser.role !== 'hrd') {
       return { ok: false, error: 'Hanya Admin HRD yang dapat mengubah titik lokasi dan radius presensi.' };
@@ -3446,17 +3990,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     return saveAttendanceLocation(DEFAULT_ATTENDANCE_LOCATION);
   };
 
+  const shiftTemplates = useMemo(() => allShiftTemplates(), [customShiftTemplates, hiddenShiftCodes]);
+
   /** Template shift efektif sebuah divisi: jam khusus divisi bila HRD sudah mengubahnya. */
   const shiftTemplateFor: HrisContextValue['shiftTemplateFor'] = (code, division) =>
     division
       ? shiftTemplateForDivision(code, division, divisionShiftRules)
       : resolveShiftTemplate(code);
 
-  /** Simpan katalog shift kustom: state → localStorage → modul hrisLogic. */
+  /** Simpan katalog shift kustom: state → localStorage → modul hrisLogic → Firestore. */
   const persistShiftTemplates = (next: ShiftTemplate[]) => {
     registerShiftTemplates(next);
     saveStoredJson(LOCAL_SHIFT_TEMPLATES_KEY, next);
     setCustomShiftTemplates(next);
+    void syncShiftConfigToFirestore({ customShiftTemplates: next }, currentUser?.name);
   };
 
   const requireHrd = (): { ok: false; error: string } | null =>
@@ -3500,30 +4047,31 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   /** Buang satu kode shift dari aturan jam kerja seluruh divisi (shift dianggap tidak ada lagi). */
-  const detachShiftFromDivisionRules = (code: ShiftCode) => {
+  const detachShiftFromDivisionRules = (code: ShiftCode): DivisionShiftRule[] => {
     // Kandidat pengganti: shift yang masih ada di katalog setelah shift ini dibuang.
     const catalogCodes = allShiftTemplates().map((template) => template.code);
     const remainingCodes = catalogCodes.length > 0 ? catalogCodes : ['REGULER'];
-    setDivisionShiftRules((prevRules) => {
-      let changed = false;
-      const nextRules = prevRules.map((rule) => {
-        if (!rule.allowedShiftCodes.includes(code)) return rule;
-        changed = true;
-        let allowedShiftCodes = rule.allowedShiftCodes.filter((item) => item !== code);
-        if (allowedShiftCodes.length === 0) allowedShiftCodes = [...remainingCodes];
-        return {
-          ...rule,
-          allowedShiftCodes,
-          defaultShiftCode: allowedShiftCodes.includes(rule.defaultShiftCode)
-            ? rule.defaultShiftCode
-            : (allowedShiftCodes[0] ?? rule.defaultShiftCode),
-          shiftTimes: omitShiftKey(rule.shiftTimes, code),
-          shiftTolerances: omitShiftKey(rule.shiftTolerances, code),
-        };
-      });
-      if (changed) saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-      return changed ? nextRules : prevRules;
+    let changed = false;
+    const nextRules = divisionShiftRules.map((rule) => {
+      if (!rule.allowedShiftCodes.includes(code)) return rule;
+      changed = true;
+      let allowedShiftCodes = rule.allowedShiftCodes.filter((item) => item !== code);
+      if (allowedShiftCodes.length === 0) allowedShiftCodes = [...remainingCodes];
+      return {
+        ...rule,
+        allowedShiftCodes,
+        defaultShiftCode: allowedShiftCodes.includes(rule.defaultShiftCode)
+          ? rule.defaultShiftCode
+          : (allowedShiftCodes[0] ?? rule.defaultShiftCode),
+        shiftTimes: omitShiftKey(rule.shiftTimes, code),
+        shiftTolerances: omitShiftKey(rule.shiftTolerances, code),
+      };
     });
+    if (changed) {
+      saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+      setDivisionShiftRules(nextRules);
+    }
+    return changed ? nextRules : divisionShiftRules;
   };
 
   /**
@@ -3558,15 +4106,26 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         }). Pindahkan mereka ke shift lain lebih dulu.`,
       };
     }
+    let nextCustom = customShiftTemplates;
+    let nextHidden = hiddenShiftCodes;
     if (custom) {
-      persistShiftTemplates(customShiftTemplates.filter((template) => template.code !== code));
+      nextCustom = customShiftTemplates.filter((template) => template.code !== code);
+      persistShiftTemplates(nextCustom);
     } else {
-      const nextHidden = [...hiddenShiftCodes, code];
+      nextHidden = [...hiddenShiftCodes, code];
       registerHiddenShiftTemplates(nextHidden);
       saveStoredJson(LOCAL_HIDDEN_SHIFT_TEMPLATES_KEY, nextHidden);
       setHiddenShiftCodes(nextHidden);
     }
-    detachShiftFromDivisionRules(code);
+    const nextRules = detachShiftFromDivisionRules(code);
+    void syncShiftConfigToFirestore(
+      {
+        customShiftTemplates: nextCustom,
+        hiddenShiftCodes: nextHidden,
+        divisionShiftRules: nextRules,
+      },
+      currentUser?.name
+    );
     return { ok: true, code };
   };
 
@@ -3581,11 +4140,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     registerHiddenShiftTemplates(nextHidden);
     saveStoredJson(LOCAL_HIDDEN_SHIFT_TEMPLATES_KEY, nextHidden);
     setHiddenShiftCodes(nextHidden);
+    void syncShiftConfigToFirestore({ hiddenShiftCodes: nextHidden }, currentUser?.name);
     return { ok: true, code };
   };
 
   /** Hapus satu divisi beserta aturan jam kerjanya. Label divisi pada karyawan lama tidak ikut diubah. */
   const deleteDivision: HrisContextValue['deleteDivision'] = async (division) => {
+    if (currentUser && currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menghapus divisi.' };
+    }
     const same = (value: Division) => value.trim().toLowerCase() === division.trim().toLowerCase();
     if (!divisions.some(same)) {
       return { ok: false, error: `Divisi "${division}" tidak ditemukan.` };
@@ -3593,20 +4156,51 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const next = divisions.filter((item) => !same(item));
     setDivisions(next);
     saveStoredJson(LOCAL_DIVISIONS_KEY, next);
-    setDivisionShiftRules((prevRules) => {
-      const nextRules = prevRules.filter((rule) => !same(rule.division));
-      saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-      return nextRules;
-    });
+    const nextRules = divisionShiftRules.filter((rule) => !same(rule.division));
+    setDivisionShiftRules(nextRules);
+    saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+    void syncShiftConfigToFirestore(
+      { divisions: next, divisionShiftRules: nextRules },
+      currentUser?.name
+    );
+    if (shiftSwapDisabledDivisions.some(same)) {
+      const nextDisabled = shiftSwapDisabledDivisions.filter((item) => !same(item));
+      const nextPolicy = normalizeShiftSwapPolicy({ disabledDivisions: nextDisabled });
+      setShiftSwapDisabledDivisions(nextPolicy.disabledDivisions);
+      saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, nextPolicy);
+      if (isFirebaseSynced && currentUser?.role === 'hrd') {
+        void setDoc(doc(db, 'appSettings', 'shift_swap_policy'), {
+          disabledDivisions: nextPolicy.disabledDivisions,
+          updatedBy: sanitizeString(currentUser.name, 100),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+    }
     return { ok: true };
   };
 
   /** Hapus semua divisi beserta seluruh aturan jam kerjanya. */
   const clearAllDivisions: HrisContextValue['clearAllDivisions'] = async () => {
+    if (currentUser && currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang dapat menghapus semua divisi.' };
+    }
     setDivisions([]);
     saveStoredJson(LOCAL_DIVISIONS_KEY, []);
     setDivisionShiftRules([]);
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, []);
+    setShiftSwapDisabledDivisions([]);
+    saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, DEFAULT_SHIFT_SWAP_POLICY);
+    void syncShiftConfigToFirestore(
+      { divisions: [], divisionShiftRules: [] },
+      currentUser?.name
+    );
+    if (isFirebaseSynced && currentUser?.role === 'hrd') {
+      void setDoc(doc(db, 'appSettings', 'shift_swap_policy'), {
+        disabledDivisions: [],
+        updatedBy: sanitizeString(currentUser.name, 100),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    }
     return { ok: true };
   };
 
@@ -3792,6 +4386,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setPayslipComponents((prev) => {
       const next = [component, ...prev];
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
       return next;
     });
     return { ok: true };
@@ -3811,6 +4406,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           : item
       );
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
       return next;
     });
     return { ok: true };
@@ -3820,6 +4416,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setPayslipComponents((prev) => {
       const next = prev.filter((item) => item.id !== id);
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
       return next;
     });
   };
@@ -3827,8 +4424,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const updatePayrollSettings: HrisContextValue['updatePayrollSettings'] = async (patch) => {
     const next: PayrollSettings = { ...payrollSettings, ...patch };
     const bounded: Array<[keyof PayrollSettings, number, number, string]> = [
-      ['bpjsKesehatanRate', 0, 100, 'Persentase BPJS Kesehatan 0-100%.'],
-      ['bpjsKetenagakerjaanRate', 0, 100, 'Persentase BPJS Ketenagakerjaan 0-100%.'],
+      ['bpjsKesehatanRate', 0, 1, 'Fraksi BPJS Kesehatan harus antara 0 dan 1 (0-100%).'],
+      ['bpjsKetenagakerjaanRate', 0, 1, 'Fraksi BPJS Ketenagakerjaan harus antara 0 dan 1 (0-100%).'],
       ['lateDeductionPerMinute', 0, 1_000_000, 'Potongan keterlambatan per menit 0-1.000.000.'],
       ['overtimeHourlyMultiplier', 0, 10, 'Pengali upah lembur per jam 0-10.'],
       ['overtimeSessionRate', 0, 10_000_000, 'Tarif lembur per sesi 0-10.000.000.'],
@@ -3844,6 +4441,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     setPayrollSettings(next);
     saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, next);
+    void syncPayrollConfigToFirestore(next, payslipComponents, userPayrollConfigs, currentUser?.name);
     return { ok: true };
   };
 
@@ -3879,6 +4477,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setUserPayrollConfigs((curr) => {
       const updated = { ...curr, [uid]: next };
       saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, updated);
+      void syncPayrollConfigToFirestore(payrollSettings, payslipComponents, updated, currentUser?.name);
       return updated;
     });
     return { ok: true };
@@ -3889,7 +4488,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, deletedDocs: 0, error: 'Hanya Admin HRD yang dapat mereset semua data.' };
     }
 
-    const defaultHidden: ShiftCode[] = ['PAGI', 'SIANG', 'MALAM', 'SECURITY24'];
+    const defaultHidden: ShiftCode[] = [];
     let deletedDocs = 0;
     const failedCollections: string[] = [];
 
@@ -3952,6 +4551,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     saveStoredJson(LOCAL_DIVISIONS_KEY, []);
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, []);
+    saveStoredJson(LOCAL_SHIFT_SWAP_POLICY_KEY, DEFAULT_SHIFT_SWAP_POLICY);
     saveStoredJson(LOCAL_SHIFT_TEMPLATES_KEY, []);
     saveStoredJson(LOCAL_HIDDEN_SHIFT_TEMPLATES_KEY, defaultHidden);
     saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, []);
@@ -3967,9 +4567,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     setDivisions([]);
     setDivisionShiftRules([]);
+    setShiftSwapDisabledDivisions([]);
     persistShiftTemplates([]);
-    registerHiddenShiftTemplates(defaultHidden);
     setHiddenShiftCodes(defaultHidden);
+    void syncShiftConfigToFirestore(
+      {
+        divisions: [],
+        divisionShiftRules: [],
+        customShiftTemplates: [],
+        hiddenShiftCodes: defaultHidden,
+      },
+      currentUser.name
+    );
     setPayslipComponents([]);
     setPayrollSettings(DEFAULT_PAYROLL_SETTINGS);
     setUserPayrollConfigs({});
@@ -3983,6 +4592,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setExitClearances([]);
     setSchedules([]);
     setEmployeeDocuments({});
+    setEmployeePersonal({});
     setEmployees((prev) =>
       prev
         .filter((e) => e.uid === currentUser.uid)
@@ -4016,6 +4626,35 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     [currentUser, leaves, wibNow.isoDate]
   );
 
+  const todayAttendanceAvailability = useMemo(() => {
+    if (!currentUser) return null;
+    const todayAttendance = findActiveAttendanceForDate({
+      uid: currentUser.uid,
+      isoDate: wibNow.isoDate,
+      attendance,
+      divisionShiftRules: effectiveDivisionShiftRules,
+    });
+    return evaluateAttendanceAvailability({
+      uid: currentUser.uid,
+      division: currentUser.division,
+      isoDate: wibNow.isoDate,
+      timeFull: wibNow.timeFull,
+      schedules,
+      divisionShiftRules: effectiveDivisionShiftRules,
+      todayAttendance,
+      approvedLeave: currentLeaveToday,
+      active: currentUser.active !== false,
+    });
+  }, [
+    currentUser,
+    attendance,
+    wibNow.isoDate,
+    wibNow.timeFull,
+    schedules,
+    effectiveDivisionShiftRules,
+    currentLeaveToday,
+  ]);
+
   // Input Todo List oleh Supervisor / Admin
   const addTodoTask: HrisContextValue['addTodoTask'] = async (taskInput) => {
     const nowWib = getWibComponents(new Date());
@@ -4028,9 +4667,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     };
     setTodos((prev) => {
       const next = [newTask, ...prev];
-      try {
-        localStorage.setItem('sbum_hris_todos_v1', JSON.stringify(next));
-      } catch {}
+      saveStoredJson(LOCAL_TODOS_KEY, next);
+      void syncTodosToFirestore(next, currentUser?.name);
       return next;
     });
   };
@@ -4091,9 +4729,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             }
           : t
       );
-      try {
-        localStorage.setItem('sbum_hris_todos_v1', JSON.stringify(next));
-      } catch {}
+      saveStoredJson(LOCAL_TODOS_KEY, next);
+      void syncTodosToFirestore(next, currentUser?.name);
       return next;
     });
   };
@@ -4114,9 +4751,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             }
           : t
       );
-      try {
-        localStorage.setItem('sbum_hris_todos_v1', JSON.stringify(next));
-      } catch {}
+      saveStoredJson(LOCAL_TODOS_KEY, next);
+      void syncTodosToFirestore(next, currentUser.name);
       return next;
     });
   };
@@ -4150,6 +4786,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setTodos((prev) => {
       const next = prev.filter((t) => !removeIds.has(t.id));
       saveStoredJson(LOCAL_TODOS_KEY, next);
+      void syncTodosToFirestore(next, currentUser.name);
       return next;
     });
     return { ok: true, deleted: targets.length };
@@ -4801,10 +5438,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     addDivision,
     deleteDivision,
     clearAllDivisions,
-    divisionShiftRules,
+    divisionShiftRules: effectiveDivisionShiftRules,
+    shiftSwapDisabledDivisions,
+    isDivisionShiftSwapAllowed: isDivisionShiftSwapAllowedFn,
+    setDivisionShiftSwapAllowed,
     updateDivisionShiftRule,
-    shiftTemplateFor,
     shiftTemplates: allShiftTemplates(),
+    shiftTemplateFor,
     hiddenShiftCodes,
     addShiftTemplate,
     updateShiftTemplate,
@@ -4824,6 +5464,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     resetAllDataKeepAdminOnly,
     approvedLeaveFor,
     currentLeaveToday,
+    todayAttendanceAvailability,
     attendanceLocation,
     saveAttendanceLocation,
     resetAttendanceLocation,

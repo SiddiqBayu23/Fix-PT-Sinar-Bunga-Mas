@@ -27,6 +27,7 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
     recordClockIn,
     recordClockOut,
     currentLeaveToday,
+    todayAttendanceAvailability,
     attendanceLocation,
   } = useHris();
 
@@ -144,6 +145,17 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
 
   if (!currentUser) return null;
 
+  const activeGateError =
+    mode === 'in'
+      ? !todayAttendanceAvailability?.canClockIn
+        ? todayAttendanceAvailability?.clockInBlockReason ??
+          'Anda belum memiliki jadwal kerja hari ini atau berada di luar waktu absen masuk.'
+        : null
+      : !todayAttendanceAvailability?.canClockOut
+        ? todayAttendanceAvailability?.clockOutBlockReason ??
+          'Anda belum memiliki jadwal kerja hari ini atau berada di luar waktu absen pulang.'
+        : null;
+
   const isOutsideRadius = Boolean(
     coords &&
       attendanceLocation.enforceRadius &&
@@ -152,6 +164,10 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
 
   const handleCapturePhoto = () => {
     setError(null);
+    if (activeGateError) {
+      setError(activeGateError);
+      return;
+    }
     const activeCoords = coords ?? {
       lat: attendanceLocation.lat,
       lng: attendanceLocation.lng,
@@ -174,6 +190,10 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
 
   const handleConfirm = async () => {
     setError(null);
+    if (activeGateError) {
+      setError(activeGateError);
+      return;
+    }
     if (currentLeaveToday) {
       setError(
         `Absensi diblokir: Anda sedang ${currentLeaveToday.type} yang disetujui (${currentLeaveToday.startDate} s/d ${currentLeaveToday.endDate}).`
@@ -182,6 +202,17 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
     }
     if (!coords) {
       setError('Lokasi GPS belum terkunci. Klik Perbarui GPS.');
+      return;
+    }
+    if (
+      attendanceLocation.enforceRadius &&
+      coords.source === 'simulated' &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.geolocation)
+    ) {
+      setError(
+        'Izin lokasi GPS perangkat wajib diaktifkan untuk memverifikasi radius kantor. Aktifkan GPS lalu klik Perbarui GPS.'
+      );
       return;
     }
     if (!capturedPhoto) {
@@ -250,12 +281,12 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
         </div>
 
         <div className="p-5 space-y-4">
-          {error && (
+          {(activeGateError || error) && (
             <div
               role="alert"
               className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-700"
             >
-              {error}
+              {activeGateError ?? error}
             </div>
           )}
 
@@ -384,11 +415,16 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
               {!capturedPhoto ? (
                 <button
                   type="button"
+                  disabled={Boolean(activeGateError)}
                   onClick={handleCapturePhoto}
-                  className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Camera className="w-4 h-4" />
-                  <span>Ambil Foto &amp; Stamp Watermark GPS</span>
+                  <span>
+                    {activeGateError
+                      ? 'Presensi Diblokir'
+                      : 'Ambil Foto & Stamp Watermark GPS'}
+                  </span>
                 </button>
               ) : (
                 <div className="w-full flex items-center gap-2">
@@ -402,9 +438,14 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                   </button>
                   <button
                     type="button"
-                    disabled={submitting || Boolean(currentLeaveToday) || isOutsideRadius}
+                    disabled={
+                      submitting ||
+                      Boolean(activeGateError) ||
+                      Boolean(currentLeaveToday) ||
+                      isOutsideRadius
+                    }
                     onClick={handleConfirm}
-                    className={`flex-1 h-11 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer ${
+                    className={`flex-1 h-11 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-md flex items-center justify-center gap-2 transition-all disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                       mode === 'in'
                         ? 'bg-gradient-to-r from-[#0B2453] to-[#173B7D] hover:brightness-110'
                         : 'bg-gradient-to-r from-[#C69214] to-[#A6760B] hover:brightness-105'
@@ -412,15 +453,17 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
-                      {currentLeaveToday
-                        ? 'Sedang Izin/Cuti — Diblokir'
-                        : isOutsideRadius
-                          ? 'Di Luar Radius Presensi'
-                          : submitting
-                            ? 'Menyimpan...'
-                            : mode === 'in'
-                              ? 'Kirim Absen Masuk'
-                              : 'Kirim Absen Pulang'}
+                      {activeGateError
+                        ? 'Absensi Diblokir'
+                        : currentLeaveToday
+                          ? 'Sedang Izin/Cuti — Diblokir'
+                          : isOutsideRadius
+                            ? 'Di Luar Radius Presensi'
+                            : submitting
+                              ? 'Menyimpan...'
+                              : mode === 'in'
+                                ? 'Kirim Absen Masuk'
+                                : 'Kirim Absen Pulang'}
                     </span>
                   </button>
                 </div>

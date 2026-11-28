@@ -14,14 +14,8 @@ import {
 import { useHris } from '../context/HrisContext';
 import { AttendanceLocationMap } from './AttendanceLocationMap';
 import {
-  effectiveShiftForDate,
+  NO_SCHEDULE_ATTENDANCE_NOTICE,
   formatDuration,
-  minutesToTimeLabel,
-  resolveDivisionShiftRule,
-  resolveShiftTemplate,
-  resolveShiftTolerance,
-  shiftTemplateForDivision,
-  shiftWindowMinutes,
 } from '../utils/hrisLogic';
 
 interface PresensiViewProps {
@@ -35,52 +29,31 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
     localPhotos,
     wibNow,
     currentLeaveToday,
-    schedules,
-    divisionShiftRules,
+    todayAttendanceAvailability,
     attendanceLocation,
   } = useHris();
 
-  // Shift info of current user
-  // Shift hari ini = jadwal efektif (penugasan/tukar shift disetujui), fallback ke profil.
-  const shiftInfo = useMemo(() => {
-    if (!currentUser) return resolveShiftTemplate('REGULER');
-    const code = effectiveShiftForDate(
-      currentUser.uid,
-      wibNow.isoDate,
-      schedules,
-      currentUser.shiftCode ?? 'REGULER'
-    );
-    // Jam masuk/pulang mengikuti pengaturan jam divisi karyawan bila HRD mengubahnya.
-    return shiftTemplateForDivision(code, currentUser.division, divisionShiftRules);
-  }, [currentUser, schedules, wibNow.isoDate, divisionShiftRules]);
-
-  // Rentang waktu absen (toleransi) hari ini: kapan absen masuk/pulang dibuka.
-  const absenWindow = useMemo(() => {
-    if (!currentUser) return null;
-    const code = effectiveShiftForDate(
-      currentUser.uid,
-      wibNow.isoDate,
-      schedules,
-      currentUser.shiftCode ?? 'REGULER'
-    );
-    const rule = resolveDivisionShiftRule(currentUser.division, divisionShiftRules);
-    const tolerance = resolveShiftTolerance(code, rule);
-    const { start, end } = shiftWindowMinutes(code, rule);
-    return {
-      inOpensAt: minutesToTimeLabel(start - tolerance.earlyInMinutes),
-      lateInMinutes: tolerance.lateInMinutes,
-      outOpensAt: minutesToTimeLabel(end - tolerance.earlyOutMinutes),
-      outClosesAt: minutesToTimeLabel(end + tolerance.lateOutMinutes),
-      earlyOutMinutes: tolerance.earlyOutMinutes,
-      lateOutMinutes: tolerance.lateOutMinutes,
-    };
-  }, [currentUser, schedules, wibNow.isoDate, divisionShiftRules]);
+  const shiftInfo = todayAttendanceAvailability?.shiftTemplate ?? null;
+  const absenWindow = todayAttendanceAvailability?.window ?? null;
+  const hasScheduleToday = todayAttendanceAvailability?.hasSchedule ?? false;
+  const canClockIn = todayAttendanceAvailability?.canClockIn ?? false;
+  const canClockOut = todayAttendanceAvailability?.canClockOut ?? false;
 
   // Today's attendance record
   const todayRecord = useMemo(() => {
     if (!currentUser) return null;
-    return attendance.find((a) => a.uid === currentUser.uid && a.date === wibNow.isoDate);
-  }, [attendance, currentUser, wibNow.isoDate]);
+    return (
+      attendance.find((a) => a.uid === currentUser.uid && a.date === wibNow.isoDate) ??
+      attendance.find(
+        (a) =>
+          a.uid === currentUser.uid &&
+          !a.clockOutTime &&
+          Boolean(todayAttendanceAvailability?.todaySchedule?.date) &&
+          a.date === todayAttendanceAvailability?.todaySchedule?.date
+      ) ??
+      null
+    );
+  }, [attendance, currentUser, wibNow.isoDate, todayAttendanceAvailability?.todaySchedule?.date]);
 
   // Personal attendance history (sorted newest first)
   const myHistory = useMemo(() => {
@@ -135,14 +108,21 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
         {/* Left Card: Clock In / Out Action */}
         <div className="lg:col-span-5 space-y-4">
           <div className="rounded-3xl bg-white border border-slate-200/80 shadow-[0_6px_24px_rgba(11,36,83,0.06)] p-5 sm:p-6 text-center space-y-4">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF3FA] text-[#0B2453] text-xs font-extrabold">
-              <Clock className="w-3.5 h-3.5 text-[#C69214]" />
-              <span>Shift: {shiftInfo.label} ({shiftInfo.startTime} - {shiftInfo.endTime})</span>
-            </div>
+            {hasScheduleToday && shiftInfo ? (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF3FA] text-[#0B2453] text-xs font-extrabold">
+                <Clock className="w-3.5 h-3.5 text-[#C69214]" />
+                <span>Shift: {shiftInfo.label} ({shiftInfo.startTime} - {shiftInfo.endTime})</span>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-xs font-extrabold">
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Belum Ada Jadwal Kerja Hari Ini</span>
+              </div>
+            )}
 
             {absenWindow && (
               <div className="text-[11px] text-slate-500 leading-relaxed">
-                Toleransi absensi: <strong>masuk</strong> dibuka mulai {absenWindow.inOpensAt} (telat &le; {absenWindow.lateInMinutes} menit masih tepat waktu) &bull;{' '}
+                Batas waktu absensi: <strong>masuk</strong> dibuka {absenWindow.inOpensAt}&ndash;{absenWindow.inClosesAt} (awal &le; {absenWindow.earlyInMinutes} menit, telat &le; {absenWindow.lateInMinutes} menit) &bull;{' '}
                 <strong>pulang</strong> dibuka {absenWindow.outOpensAt}&ndash;{absenWindow.outClosesAt} (pulang awal &le; {absenWindow.earlyOutMinutes} menit, telat &le; {absenWindow.lateOutMinutes} menit).
               </div>
             )}
@@ -151,7 +131,7 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
               Presensi wajib menyertakan <strong>foto selfie live</strong> dan <strong>titik koordinat GPS</strong> yang terverifikasi dalam radius lokasi kerja.
             </div>
 
-            {currentLeaveToday && (
+            {currentLeaveToday ? (
               <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3.5 text-left text-xs text-amber-900 space-y-1">
                 <div className="font-extrabold inline-flex items-center gap-1.5">
                   <AlertCircle className="w-4 h-4" />
@@ -162,39 +142,106 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
                   masuk dinonaktifkan otomatis selama izin/cuti berlangsung.
                 </p>
               </div>
-            )}
+            ) : !hasScheduleToday ? (
+              <div
+                role="alert"
+                className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-left text-xs text-rose-800 space-y-1"
+              >
+                <div className="font-extrabold inline-flex items-center gap-1.5 text-rose-800">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Presensi Diblokir — Tidak Ada Jadwal Masuk Kerja</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {todayAttendanceAvailability?.clockInBlockReason ?? NO_SCHEDULE_ATTENDANCE_NOTICE}
+                </p>
+              </div>
+            ) : !hasClockedIn && !canClockIn && todayAttendanceAvailability?.clockInBlockReason ? (
+              <div
+                role="alert"
+                className="rounded-2xl bg-amber-50 border border-amber-300 p-3.5 text-left text-xs text-amber-900 space-y-1"
+              >
+                <div className="font-extrabold inline-flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Absen Masuk Tidak Dapat Dilakukan</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {todayAttendanceAvailability.clockInBlockReason}
+                </p>
+              </div>
+            ) : hasClockedIn && !hasClockedOut && !canClockOut && todayAttendanceAvailability?.clockOutBlockReason ? (
+              <div
+                role="status"
+                className="rounded-2xl bg-amber-50 border border-amber-300 p-3.5 text-left text-xs text-amber-900 space-y-1"
+              >
+                <div className="font-extrabold inline-flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>Absen Pulang Belum Dibuka / Sudah Tutup</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {todayAttendanceAvailability.clockOutBlockReason}
+                </p>
+              </div>
+            ) : null}
 
             {/* Tombol Absen Masuk & Pulang */}
             <div className="grid grid-cols-2 gap-3 pt-2">
               <button
                 type="button"
-                disabled={hasClockedIn || Boolean(currentLeaveToday)}
+                disabled={!canClockIn}
+                title={todayAttendanceAvailability?.clockInBlockReason ?? 'Buka kamera Absen Masuk'}
                 onClick={() => onOpenAttendance('in')}
-                className={`h-14 rounded-2xl text-xs sm:text-sm font-extrabold shadow-md transition-all inline-flex items-center justify-center gap-2 px-3 cursor-pointer ${
-                  hasClockedIn || currentLeaveToday
-                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-                    : 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:brightness-110 active:scale-[0.98] text-white shadow-emerald-700/20'
+                className={`h-14 rounded-2xl text-xs sm:text-sm font-extrabold shadow-md transition-all inline-flex items-center justify-center gap-2 px-3 ${
+                  !canClockIn
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 shadow-none'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:brightness-110 active:scale-[0.98] text-white shadow-emerald-700/20 cursor-pointer'
                 }`}
               >
-                <div className="w-3 h-3 rounded-full bg-emerald-300 shrink-0" />
+                <div
+                  className={`w-3 h-3 rounded-full shrink-0 ${
+                    canClockIn ? 'bg-emerald-300' : 'bg-slate-300'
+                  }`}
+                />
                 <span>
-                  {currentLeaveToday ? 'Sedang Izin/Cuti' : hasClockedIn ? 'Sudah Masuk' : 'Absen Masuk'}
+                  {currentLeaveToday
+                    ? 'Sedang Izin/Cuti'
+                    : hasClockedIn
+                      ? 'Sudah Masuk'
+                      : !hasScheduleToday
+                        ? 'Belum Ada Jadwal'
+                        : !canClockIn
+                          ? 'Di Luar Jam Masuk'
+                          : 'Absen Masuk'}
                 </span>
               </button>
 
               <button
                 type="button"
-                disabled={!hasClockedIn || hasClockedOut || Boolean(currentLeaveToday)}
+                disabled={!canClockOut}
+                title={todayAttendanceAvailability?.clockOutBlockReason ?? 'Buka kamera Absen Pulang'}
                 onClick={() => onOpenAttendance('out')}
-                className={`h-14 rounded-2xl text-xs sm:text-sm font-extrabold shadow-md transition-all inline-flex items-center justify-center gap-2 px-3 cursor-pointer ${
-                  !hasClockedIn || hasClockedOut || currentLeaveToday
-                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-                    : 'bg-gradient-to-r from-amber-600 to-amber-700 hover:brightness-110 active:scale-[0.98] text-white shadow-amber-700/20'
+                className={`h-14 rounded-2xl text-xs sm:text-sm font-extrabold shadow-md transition-all inline-flex items-center justify-center gap-2 px-3 ${
+                  !canClockOut
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200 shadow-none'
+                    : 'bg-gradient-to-r from-amber-600 to-amber-700 hover:brightness-110 active:scale-[0.98] text-white shadow-amber-700/20 cursor-pointer'
                 }`}
               >
-                <div className="w-3 h-3 rounded-full bg-amber-300 shrink-0" />
+                <div
+                  className={`w-3 h-3 rounded-full shrink-0 ${
+                    canClockOut ? 'bg-amber-300' : 'bg-slate-300'
+                  }`}
+                />
                 <span>
-                  {currentLeaveToday ? 'Tidak Perlu Absen' : hasClockedOut ? 'Sudah Pulang' : 'Absen Pulang'}
+                  {currentLeaveToday
+                    ? 'Tidak Perlu Absen'
+                    : hasClockedOut
+                      ? 'Sudah Pulang'
+                      : !hasScheduleToday
+                        ? 'Belum Ada Jadwal'
+                        : !hasClockedIn
+                          ? 'Absen Pulang'
+                          : !canClockOut
+                            ? 'Di Luar Jam Pulang'
+                            : 'Absen Pulang'}
                 </span>
               </button>
             </div>

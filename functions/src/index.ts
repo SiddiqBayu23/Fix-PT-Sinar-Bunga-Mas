@@ -18,8 +18,8 @@ import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 
-/** Database default project timesheet-absen-karyawan — sama dengan firestoreDatabaseId di firebase-applet-config.json. */
-const DATABASE_ID = '(default)';
+/** Database bernama project — wajib sama dengan firestoreDatabaseId di firebase-applet-config.json & firebase.json. */
+const DATABASE_ID = 'ai-studio-ptsinarbungamasa-df6f62f5-f72a-4811-b3c7-0e5c822f6913';
 
 const app = initializeApp();
 const db = getFirestore(app, DATABASE_ID);
@@ -65,8 +65,17 @@ async function assertAdmin(request: CallableRequest): Promise<string> {
   if (caller.token.email_verified !== true) {
     throw new HttpsError('permission-denied', 'Verifikasi email akun Anda terlebih dahulu.');
   }
-  const grant = await db.doc(`admins/${caller.uid}`).get();
-  if (grant.exists || caller.token.email === BOOTSTRAP_ADMIN_EMAIL) {
+  if (caller.token.email === BOOTSTRAP_ADMIN_EMAIL) {
+    return caller.uid;
+  }
+  const [grant, empDoc] = await Promise.all([
+    db.doc(`admins/${caller.uid}`).get(),
+    db.doc(`employees/${caller.uid}`).get(),
+  ]);
+  const isActive = empDoc.exists && empDoc.get('active') === true;
+  const isHrdEmployee =
+    isActive && empDoc.get('role') === 'hrd' && empDoc.get('division') === 'HRD';
+  if (isHrdEmployee || (grant.exists && (!empDoc.exists || isActive))) {
     return caller.uid;
   }
   throw new HttpsError('permission-denied', 'Akun ini bukan administrator HRD.');
@@ -149,8 +158,10 @@ async function syncRoleClaims(uid: string): Promise<void> {
     db.doc(`employees/${uid}`).get(),
   ]);
 
-  const employeeRole = employeeDoc.exists ? String(employeeDoc.get('role') ?? '') : '';
-  const role = adminDoc.exists ? 'hrd' : employeeRole;
+  const isActive = employeeDoc.exists && employeeDoc.get('active') === true;
+  const employeeRole = isActive ? String(employeeDoc.get('role') ?? '') : '';
+  const isHrdGrant = adminDoc.exists && (!employeeDoc.exists || (isActive && employeeRole === 'hrd'));
+  const role = isHrdGrant ? 'hrd' : employeeRole;
 
   try {
     await auth.setCustomUserClaims(uid, role ? { role } : null);

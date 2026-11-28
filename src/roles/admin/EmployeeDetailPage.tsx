@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   IdCard,
@@ -212,6 +212,10 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
   } = useHris();
 
   const [form, setForm] = useState<DetailForm>(() => initialForm(employee));
+
+  useEffect(() => {
+    setForm(initialForm(employee));
+  }, [employee]);
   const [saving, setSaving] = useState(false);
   const [busyImage, setBusyImage] = useState<'photo' | EmployeeDocumentKind | null>(null);
   const [applying, setApplying] = useState<ApplyTag>(null);

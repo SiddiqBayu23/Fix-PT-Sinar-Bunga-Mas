@@ -50,8 +50,13 @@ test('Dirty Dozen #1 & #4: Email Spoofing & PII Isolation enforced', () => {
   assert.doesNotMatch(rulesText, /allow\s+(read|get|list):\s*if\s+isSignedIn\(\)\s*;/);
 });
 
-test('Dirty Dozen #2, #3, #6: No self-assigned HRD role, strict hasOnly & action-based affectedKeys', () => {
-  assert.match(rulesText, /incoming\(\)\.role == 'employee'/);
+test('Dirty Dozen #2, #3, #6: Admin-only employee creation (no self-onboarding), strict hasOnly & action-based affectedKeys', () => {
+  const empBlock = rulesText.match(/match \/employees\/\{employeeId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(empBlock, 'match block /employees tidak ditemukan');
+  const createBlock = empBlock![1].match(/allow create:[\s\S]*?;/);
+  assert.ok(createBlock, 'allow create pada /employees tidak ditemukan');
+  assert.match(createBlock![0], /\bisAdmin\(\)/);
+  assert.doesNotMatch(createBlock![0], /employeeId == request\.auth\.uid/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly\(/);
   assert.match(rulesText, /data\.keys\(\)\.hasAll\(/);
   assert.match(rulesText, /data\.keys\(\)\.hasOnly\(/);
@@ -140,7 +145,7 @@ test('Gerbang nonaktif: setiap jalur tulis mandiri karyawan dijaga isActiveEmplo
   );
 
   const lines = rulesText.split(/\r?\n/);
-  const selfService = ['employees', 'attendance', 'leaves', 'overtimes', 'shiftSwaps', 'exitClearances', 'schedules'];
+  const selfService = ['employees', 'employeeProfiles', 'employeeDocuments', 'attendance', 'leaves', 'overtimes', 'shiftSwaps', 'exitClearances', 'schedules'];
   for (const collection of selfService) {
     const start = lines.findIndex((line) => new RegExp(`^    match /${collection}/\\{`).test(line));
     assert.ok(start >= 0, `match block /${collection} tidak ditemukan`);
@@ -316,7 +321,7 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   assert.match(source, /documentId == incoming\(\)\.uid \+ '_' \+ incoming\(\)\.kind/);
   assert.match(source, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(source, /\(isAdmin\(\) \|\| isOwner\(incoming\(\)\.uid\)\)/);
-  assert.match(source, /allow delete: if isValidId\(documentId\) &&\s*\(isAdmin\(\) \|\| isOwner\(existing\(\)\.uid\)\);/);
+  assert.match(source, /allow delete: if isValidId\(documentId\) &&\s*\(isAdmin\(\) \|\| isActiveEmployee\(\)\) &&\s*\(isAdmin\(\) \|\| isOwner\(existing\(\)\.uid\)\);/);
 
   const validator = rulesText.match(/function isValidEmployeeDocument\(data\) \{([\s\S]*?)\n    \}/);
   assert.ok(validator, 'function isValidEmployeeDocument tidak ditemukan');
@@ -371,4 +376,37 @@ test('Pengaturan lokasi & radius presensi (/appSettings): semua user terverifika
   assert.match(source, /allow get: if isVerified\(\);/);
   assert.match(source, /isAdmin\(\) &&\s*settingId == 'attendance_location'/);
   assert.match(source, /isValidAttendanceLocationSetting\(incoming\(\)\)/);
+});
+
+test('Kebijakan tukar shift per divisi (/appSettings/shift_swap_policy): semua user baca, hanya HRD menulis', () => {
+  const block = rulesText.match(/match \/appSettings\/\{settingId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(block, 'match block /appSettings tidak ditemukan');
+  const source = block![1];
+  assert.match(source, /settingId == 'shift_swap_policy'/);
+  assert.match(source, /isValidShiftSwapPolicySetting\(incoming\(\)\)/);
+
+  const validator = rulesText.match(/function isValidShiftSwapPolicySetting\(data\) \{([\s\S]*?)\n    \}/);
+  assert.ok(validator, 'function isValidShiftSwapPolicySetting tidak ditemukan');
+  assert.match(validator![1], /disabledDivisions is list/);
+  assert.match(validator![1], /disabledDivisions\.size\(\) <= 50/);
+  assert.match(validator![1], /isValidDivision\(data\.disabledDivisions\[0\]\)/);
+});
+
+test('Absensi wajib punya jadwal kerja & hanya Admin/Supervisor dapat membuat jadwal, serta /appSettings/shift_config valid', () => {
+  const attBlock = rulesText.match(/match \/attendance\/\{attendanceId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(attBlock, 'match block /attendance tidak ditemukan');
+  assert.match(attBlock![1], /hasScheduleForDate\(incoming\(\)\.uid, incoming\(\)\.date\)/);
+
+  const schBlock = rulesText.match(/match \/schedules\/\{scheduleId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(schBlock, 'match block /schedules tidak ditemukan');
+  const schCreate = schBlock![1].match(/allow create:[\s\S]*?;/);
+  assert.ok(schCreate, 'allow create pada /schedules tidak ditemukan');
+  assert.match(schCreate![0], /isAdmin\(\)/);
+  assert.match(schCreate![0], /isScheduleSupervisor\(incoming\(\)\.uid\)/);
+  assert.doesNotMatch(schCreate![0], /incoming\(\)\.uid == request\.auth\.uid && isActiveEmployee\(\)/);
+
+  const appBlock = rulesText.match(/match \/appSettings\/\{settingId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(appBlock, 'match block /appSettings tidak ditemukan');
+  assert.match(appBlock![1], /settingId == 'shift_config'/);
+  assert.match(appBlock![1], /isValidShiftConfigSetting\(incoming\(\)\)/);
 });

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Building2,
   CalendarDays,
   Camera,
@@ -46,6 +47,7 @@ import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
 import { NewEmployeePage } from './NewEmployeePage';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
+import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
 export type HrdSubTab =
   | 'persetujuan'
   | 'karyawan'
@@ -56,6 +58,7 @@ export type HrdSubTab =
   | 'lokasi'
   | 'kontrak'
   | 'divisi'
+  | 'tukar-shift'
   | 'supervisor'
   | 'export';
 interface HrdViewProps {
@@ -91,6 +94,7 @@ export function HrdView({
     divisions,
     validateAttendance,
     wibNow,
+    canReview,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
@@ -267,7 +271,7 @@ export function HrdView({
       {/* HRD Sub-Tab Navigation */}
       <div
         ref={subNavRef}
-        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5"
+        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5"
       >
         {subNavPill && (
           <span
@@ -319,6 +323,11 @@ export function HrdView({
               icon: <Building2 className="w-4 h-4 shrink-0" />,
             },
             {
+              id: 'tukar-shift',
+              label: 'Izin Tukar Shift',
+              icon: <ArrowLeftRight className="w-4 h-4 shrink-0" />,
+            },
+            {
               id: 'lokasi',
               label: 'Lokasi Presensi',
               icon: <MapPin className="w-4 h-4 shrink-0" />,
@@ -344,8 +353,8 @@ export function HrdView({
               subTab === t.id
                 ? 'text-white'
                 : t.id === 'export'
-                  ? 'bg-[#FFF8E6] text-[#8E6307] hover:bg-[#FCEEC5]'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B2453]'
+                  ? 'bg-[#FFF8E6] text-[#8E6307] hover:bg-[#FCEEC5] hover:text-[#6B4803]'
+                  : 'sbm-subnav-tab'
             }`}
           >
             {t.icon}
@@ -485,25 +494,33 @@ export function HrdView({
                         </div>
                       }
                       approveLabel="Setujui Izin/Cuti"
-                      onApprove={() => {
-                        const selectedEmp = chosenUid
-                          ? employees.find((e) => e.uid === chosenUid)
-                          : null;
-                        void reviewLeave(
-                          lv.id,
-                          'Disetujui',
-                          selectedEmp
-                            ? { uid: selectedEmp.uid, name: selectedEmp.name }
-                            : undefined
-                        ).then(() =>
-                          showToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
-                        );
-                      }}
-                      onReject={() => {
-                        void reviewLeave(lv.id, 'Ditolak').then(() =>
-                          showToast(`Izin/Cuti ${lv.employeeName} ditolak.`)
-                        );
-                      }}
+                      onApprove={
+                        canReview(lv.uid, lv.supervisorUid)
+                          ? () => {
+                              const selectedEmp = chosenUid
+                                ? employees.find((e) => e.uid === chosenUid)
+                                : null;
+                              void reviewLeave(
+                                lv.id,
+                                'Disetujui',
+                                selectedEmp
+                                  ? { uid: selectedEmp.uid, name: selectedEmp.name }
+                                  : undefined
+                              ).then(() =>
+                                showToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
+                              );
+                            }
+                          : undefined
+                      }
+                      onReject={
+                        canReview(lv.uid, lv.supervisorUid)
+                          ? () => {
+                              void reviewLeave(lv.id, 'Ditolak').then(() =>
+                                showToast(`Izin/Cuti ${lv.employeeName} ditolak.`)
+                              );
+                            }
+                          : undefined
+                      }
                     />
                   );
                 })}
@@ -566,7 +583,7 @@ export function HrdView({
                       reason={ot.reason}
                       approveLabel={supNeedsApproval ? 'Menunggu Atasan' : 'Setujui'}
                       onApprove={
-                        supNeedsApproval
+                        supNeedsApproval || !canReview(ot.uid, ot.supervisorUid)
                           ? undefined
                           : () => {
                               void reviewOvertime(ot.id, 'Disetujui').then((res) =>
@@ -578,15 +595,19 @@ export function HrdView({
                               );
                             }
                       }
-                      onReject={() => {
-                        void reviewOvertime(ot.id, 'Ditolak').then((res) =>
-                          showToast(
-                            res.ok
-                              ? `Lembur ${ot.employeeName} ditolak.`
-                              : (res.error ?? 'Lembur gagal ditolak.')
-                          )
-                        );
-                      }}
+                      onReject={
+                        canReview(ot.uid, ot.supervisorUid)
+                          ? () => {
+                              void reviewOvertime(ot.id, 'Ditolak').then((res) =>
+                                showToast(
+                                  res.ok
+                                    ? `Lembur ${ot.employeeName} ditolak.`
+                                    : (res.error ?? 'Lembur gagal ditolak.')
+                                )
+                              );
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                 );
@@ -628,7 +649,7 @@ export function HrdView({
                       reason={sw.reason}
                       approveLabel={peerNeedsApproval ? 'Menunggu Rekan' : 'Setujui'}
                       onApprove={
-                        peerNeedsApproval
+                        peerNeedsApproval || !canReview(sw.uid, sw.supervisorUid)
                           ? undefined
                           : () => {
                               void reviewShiftSwap(sw.id, 'Disetujui').then((res) =>
@@ -640,15 +661,19 @@ export function HrdView({
                               );
                             }
                       }
-                      onReject={() => {
-                        void reviewShiftSwap(sw.id, 'Ditolak').then((res) =>
-                          showToast(
-                            res.ok
-                              ? `Tukar shift ${sw.employeeName} ditolak.`
-                              : res.error ?? 'Tukar shift gagal ditolak.'
-                          )
-                        );
-                      }}
+                      onReject={
+                        canReview(sw.uid, sw.supervisorUid)
+                          ? () => {
+                              void reviewShiftSwap(sw.id, 'Ditolak').then((res) =>
+                                showToast(
+                                  res.ok
+                                    ? `Tukar shift ${sw.employeeName} ditolak.`
+                                    : res.error ?? 'Tukar shift gagal ditolak.'
+                                )
+                              );
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                 );
@@ -662,13 +687,17 @@ export function HrdView({
                   status={ex.status}
                   reason={ex.reason}
                   approveLabel="Finalisasi Exit Clear"
-                  onApprove={() => {
-                    void reviewExitClearance(ex.id, 'Disetujui').then(() =>
-                      showToast(`Exit Clearance ${ex.employeeName} disetujui.`)
-                    );
-                  }}
+                  onApprove={
+                    canReview(ex.uid, ex.supervisorUid)
+                      ? () => {
+                          void reviewExitClearance(ex.id, 'Disetujui').then(() =>
+                            showToast(`Exit Clearance ${ex.employeeName} disetujui.`)
+                          );
+                        }
+                      : undefined
+                  }
                   onReject={
-                    ex.status === 'Menunggu'
+                    ex.status === 'Menunggu' && canReview(ex.uid, ex.supervisorUid)
                       ? () => {
                           void reviewExitClearance(ex.id, 'Ditolak').then(() =>
                             showToast(`Exit Clearance ${ex.employeeName} ditolak.`)
@@ -1176,6 +1205,14 @@ export function HrdView({
 
       {/* SUBTAB 5: KELOLA DIVISI */}
       {subTab === 'divisi' && (<DivisiShiftPanel onShowToast={showToast} />)}
+
+      {/* SUBTAB 5a: ATURAN TUKAR SHIFT PER DIVISI */}
+      {subTab === 'tukar-shift' && (
+        <ShiftSwapPolicyPanel
+          onShowToast={showToast}
+          onOpenDivisiTab={() => setSubTab('divisi')}
+        />
+      )}
 
       {/* SUBTAB 5b: PENGATURAN LOKASI & RADIUS PRESENSI */}
       {subTab === 'lokasi' && <AttendanceLocationSettingsPanel onShowToast={showToast} />}

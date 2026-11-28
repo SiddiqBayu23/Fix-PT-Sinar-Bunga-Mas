@@ -14,7 +14,6 @@ import {
 import { useHris } from '../../context/HrisContext';
 import type { SubmissionSubTab } from '../../types/hris';
 import {
-  effectiveShiftForDate,
   formatIndonesianDateFromIso,
   getStaffDutyInfo,
   resolveDivisionShiftRule,
@@ -32,33 +31,27 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
     schedules,
     togglePatrolComplete,
     divisionShiftRules,
+    isDivisionShiftSwapAllowed,
     shiftTemplateFor,
+    todayAttendanceAvailability,
     wibNow,
   } = useHris();
-
   if (!currentUser) return null;
 
   const mySchedules = schedules
     .filter((s) => s.uid === currentUser.uid)
     .sort((a, b) => a.date.localeCompare(b.date));
-  // Shift aktif hari ini mengikuti jadwal (hasil penugasan/tukar shift), bukan hanya profil.
-  const todayShiftCode = effectiveShiftForDate(
-    currentUser.uid,
-    wibNow.isoDate,
-    schedules,
-    currentUser.shiftCode
-  );
-  const currentShift = shiftTemplateFor(todayShiftCode, currentUser.division);
-  // Toleransi efektif (bisa khusus divisi): telat masuk & jam buka absen pulang.
-  const currentTolerance = resolveShiftTolerance(
-    todayShiftCode,
-    resolveDivisionShiftRule(currentUser.division, divisionShiftRules)
-  );
+  const todaySchedule = todayAttendanceAvailability?.todaySchedule ?? null;
+  const todayShiftCode = todaySchedule?.shiftCode ?? currentUser.shiftCode;
+  const currentShift = todayAttendanceAvailability?.shiftTemplate ?? null;
+  const currentTolerance = todayAttendanceAvailability?.tolerance ?? null;
+  const currentWindow = todayAttendanceAvailability?.window ?? null;
   // Hanya shift yang memang berlaku untuk divisi karyawan ini.
   const divisionShiftCodes = resolveDivisionShiftRule(
     currentUser.division,
     divisionShiftRules
   ).allowedShiftCodes;
+  const canSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
 
   // Informasi siapa saja rekan jaga & petugas backup hari ini (Requirement 14)
   const todayDutyInfo = useMemo(() => {
@@ -81,13 +74,18 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
               <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
               <h1 className="text-lg font-extrabold text-[#0B2453]">Schedule &amp; Jadwal Shift</h1>
             </div>
-            <p className="mt-1 text-xs sm:text-sm text-slate-600">
-              Shift Aktif Hari Ini:{' '}
-              <strong className="text-[#0B2453]">{currentShift.label}</strong> &bull; Toleransi
-              masuk: awal {currentTolerance.earlyInMinutes} mnt, telat{' '}
-              {currentTolerance.lateInMinutes} mnt &bull; Toleransi pulang: awal{' '}
-              {currentTolerance.earlyOutMinutes} mnt, telat {currentTolerance.lateOutMinutes} mnt
-            </p>
+            {todaySchedule && currentShift && currentTolerance && currentWindow ? (
+              <p className="mt-1 text-xs sm:text-sm text-slate-600">
+                Jadwal Hari Ini: <strong className="text-[#0B2453]">{currentShift.label}</strong> &bull;
+                Batas masuk: {currentWindow.inOpensAt}&ndash;{currentWindow.inClosesAt} (awal{' '}
+                {currentTolerance.earlyInMinutes} mnt, telat {currentTolerance.lateInMinutes} mnt) &bull;
+                Pulang: {currentWindow.outOpensAt}&ndash;{currentWindow.outClosesAt}
+              </p>
+            ) : (
+              <p className="mt-1 text-xs sm:text-sm font-semibold text-rose-700">
+                Jadwal Hari Ini: Belum ada jadwal masuk kerja dari Supervisor / Admin HRD (menu absensi dinonaktifkan).
+              </p>
+            )}
             <p className="mt-0.5 text-[11px] text-slate-500">
               Jam kerja divisi {currentUser.division}:{' '}
               {divisionShiftCodes
@@ -98,14 +96,16 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
                 .join(' • ')}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenShiftSwap('shift')}
-            className="h-11 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-          >
-            <ArrowLeftRight className="w-4 h-4" />
-            <span>Ajukan Tukar Shift</span>
-          </button>
+          {canSwapShift && (
+            <button
+              type="button"
+              onClick={() => onOpenShiftSwap('shift')}
+              className="h-11 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+            >
+              <ArrowLeftRight className="w-4 h-4" />
+              <span>Ajukan Tukar Shift</span>
+            </button>
+          )}
         </div>
 
         {/* Rekan Jaga & Petugas Backup Hari Ini (Requirement 14) */}
@@ -172,9 +172,9 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
         {/* All Shift Templates */}
         <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3">
           {divisionShiftCodes.map((code) => {
-            const tpl = shiftTemplateFor(code, currentUser.division);
-            const isMine = code === todayShiftCode;
-            return (
+          const tpl = shiftTemplateFor(code, currentUser.division);
+          const isMine = Boolean(todaySchedule) && code === todayShiftCode;
+          return (
               <div
                 key={tpl.code}
                 className={`rounded-2xl p-3.5 border transition-colors ${
@@ -340,13 +340,24 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div>
-              <div className="text-xs font-bold text-[#0B2453]">Toleransi Keterlambatan</div>
+              <div className="text-xs font-bold text-[#0B2453]">Batas Waktu &amp; Toleransi Absensi</div>
               <p className="text-[11px] text-slate-600 mt-0.5">
-                Masuk dibuka {currentTolerance.earlyInMinutes} menit sebelum jam masuk (telat{' '}
-                {currentTolerance.lateInMinutes} menit) &bull; absen pulang dibuka{' '}
-                {currentTolerance.earlyOutMinutes} menit sebelum jam pulang hingga{' '}
-                {currentTolerance.lateOutMinutes} menit setelah jam pulang. Pengajuan tukar shift
-                dapat dilakukan sebelum hari H.
+                {(() => {
+                  const tol =
+                    currentTolerance ??
+                    resolveShiftTolerance(
+                      todayShiftCode,
+                      resolveDivisionShiftRule(currentUser.division, divisionShiftRules)
+                    );
+                  return (
+                    <>
+                      Absen hanya dibuka bagi yang memiliki jadwal kerja: masuk {tol.earlyInMinutes}{' '}
+                      menit sebelum hingga {tol.lateInMinutes} menit setelah jam masuk &bull; pulang{' '}
+                      {tol.earlyOutMinutes} menit sebelum hingga {tol.lateOutMinutes} menit setelah
+                      jam pulang.
+                    </>
+                  );
+                })()}
               </p>
             </div>
           </div>

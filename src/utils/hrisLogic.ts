@@ -15,6 +15,7 @@ import type {
   ScheduleEntry,
   UserPayrollConfig,
   ShiftCode,
+  ShiftSwapPolicySetting,
   ShiftSwapRequest,
   ShiftTemplate,
   ShiftTemplateInput,
@@ -37,6 +38,37 @@ export const DEFAULT_ATTENDANCE_LOCATION: AttendanceLocationSetting = {
   radiusMeters: OFFICE_COORDS.maxRadiusMeters,
   enforceRadius: true,
 };
+
+export const DEFAULT_SHIFT_SWAP_POLICY: ShiftSwapPolicySetting = {
+  disabledDivisions: [],
+};
+
+/**
+ * Menormalkan daftar divisi yang tidak diperbolehkan tukar shift
+ * (trim, hapus duplikat tanpa membedakan huruf besar/kecil, batas maks. 50 entri).
+ */
+export function normalizeShiftSwapPolicy(
+  raw?: Partial<ShiftSwapPolicySetting> | null
+): ShiftSwapPolicySetting {
+  const source = Array.isArray(raw?.disabledDivisions) ? raw.disabledDivisions : [];
+  const seen = new Set<string>();
+  const disabledDivisions: Division[] = [];
+  for (const item of source) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 32);
+    if (clean.length < 2) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    disabledDivisions.push(clean);
+    if (disabledDivisions.length >= 50) break;
+  }
+  return {
+    disabledDivisions,
+    ...(typeof raw?.updatedAt === 'string' && raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+    ...(typeof raw?.updatedBy === 'string' && raw.updatedBy ? { updatedBy: raw.updatedBy } : {}),
+  };
+}
 
 /**
  * Menormalkan pengaturan titik lokasi & radius presensi agar koordinat dan radius selalu berada di rentang sah.
@@ -737,9 +769,11 @@ function clockDeltaMinutes(from: number, to: number): number {
 export type ClockGateResult = { ok: true } | { ok: false; error: string };
 
 /**
- * Validasi waktu absen masuk: ditolak bila lebih awal dari toleransi masuk
- * (mis. jam masuk 08:00 dengan toleransi 60 menit → dibuka sejak 07:00).
- * Keterlambatan tidak memblokir absen, hanya dicatat pada lateMinutes.
+ * Validasi waktu absen masuk:
+ * - Ditolak bila lebih awal dari batas masuk awal (earlyInMinutes),
+ *   mis. jam masuk 08:00 dengan batas masuk awal 10 menit → dibuka sejak 07:50.
+ * - Ditolak bila melewati batas toleransi telat (lateInMinutes),
+ *   mis. jam masuk 08:00 dengan batas telat 10 menit → ditutup setelah 08:10.
  */
 export function validateClockIn(
   clockInTime: string,
@@ -755,6 +789,13 @@ export function validateClockIn(
     return {
       ok: false,
       error: `Absen masuk dibuka mulai ${opensAt} (maksimal ${tolerance.earlyInMinutes} menit sebelum jam masuk ${template.startTime}).`,
+    };
+  }
+  if (delta > tolerance.lateInMinutes) {
+    const closesAt = minutesToTimeLabel(start + tolerance.lateInMinutes);
+    return {
+      ok: false,
+      error: `Batas waktu absen masuk berakhir pada ${closesAt} (maksimal ${tolerance.lateInMinutes} menit setelah jam masuk ${template.startTime}).`,
     };
   }
   return { ok: true };
@@ -800,11 +841,12 @@ export function calculateLateMinutes(
 ): number {
   const shift = resolveShiftTemplate(shiftCode, rule);
   const tolerance = resolveShiftTolerance(shiftCode, rule);
-  const actual = timeToMinutes(clockInTime);
-  const scheduled = timeToMinutes(shift.startTime);
-  const diff = actual - scheduled;
-  if (diff <= tolerance.lateInMinutes) return 0;
-  return diff;
+  const delta = clockDeltaMinutes(
+    timeToMinutes(shift.startTime),
+    timeToMinutes(clockInTime)
+  );
+  if (delta <= tolerance.lateInMinutes) return 0;
+  return delta;
 }
 
 /**
@@ -822,8 +864,15 @@ export function calculateWorkMinutes(
     outMin += 24 * 60;
   }
   const minutes = outMin - inMin;
-  if (minutes === 0 && shiftCode === 'SECURITY24') return 24 * 60;
-  return Math.max(0, minutes);
+  if (shiftCode) {
+    const tpl = findShiftTemplate(shiftCode);
+    const is24HourShift =
+      shiftCode === 'SECURITY24' || (tpl !== null && tpl.startTime === tpl.endTime);
+    if (is24HourShift && minutes <= 180) {
+      return Math.min(1440, minutes + 24 * 60);
+    }
+  }
+  return Math.min(1440, Math.max(0, minutes));
 }
 
 /** Rentang menit shift dari tengah malam (shift malam/24 jam melintasi hari berikutnya). */
@@ -962,7 +1011,10 @@ export function resolveDivisionShiftRule(
   division: Division,
   rules: DivisionShiftRule[] = DEFAULT_DIVISION_SHIFT_RULES
 ): DivisionShiftRule {
-  const found = rules.find((rule) => rule.division === division);
+  const normalizedDiv = division.trim().toLowerCase();
+  const found =
+    rules.find((rule) => rule.division === division) ??
+    rules.find((rule) => rule.division.trim().toLowerCase() === normalizedDiv);
   const source =
     found && found.allowedShiftCodes.length > 0
       ? found.allowedShiftCodes
@@ -970,6 +1022,7 @@ export function resolveDivisionShiftRule(
   // Shift yang sudah dihapus HRD berhenti ditawarkan untuk divisi ini.
   const allowedShiftCodes = source.filter((code) => !isBuiltinShiftHidden(code));
   if (found && allowedShiftCodes.length === source.length) return found;
+  const swapFlag = found?.allowShiftSwap === false ? { allowShiftSwap: false } : {};
   if (allowedShiftCodes.length === 0) {
     // Semua shift divisi sudah dihapus HRD: pakai shift yang masih ada di katalog.
     const remaining = allShiftTemplates().map((template) => template.code);
@@ -979,6 +1032,7 @@ export function resolveDivisionShiftRule(
       defaultShiftCode: remaining[0] ?? 'REGULER',
       shiftTimes: found?.shiftTimes,
       shiftTolerances: found?.shiftTolerances,
+      ...swapFlag,
     };
   }
   return {
@@ -990,7 +1044,24 @@ export function resolveDivisionShiftRule(
         : allowedShiftCodes[0],
     shiftTimes: found?.shiftTimes,
     shiftTolerances: found?.shiftTolerances,
+    ...swapFlag,
   };
+}
+
+/**
+ * True bila divisi ini diperbolehkan mengajukan tukar shift (bawaan true kecuali
+ * dinonaktifkan lewat `allowShiftSwap === false` atau terdaftar di `disabledDivisions`).
+ */
+export function isDivisionShiftSwapAllowed(
+  division?: Division | null,
+  rules: DivisionShiftRule[] = DEFAULT_DIVISION_SHIFT_RULES,
+  disabledDivisions: readonly Division[] = []
+): boolean {
+  if (!division || !division.trim()) return true;
+  const target = division.trim().toLowerCase();
+  if (disabledDivisions.some((d) => d.trim().toLowerCase() === target)) return false;
+  const rule = resolveDivisionShiftRule(division, rules);
+  return rule.allowShiftSwap !== false;
 }
 
 export function isShiftAllowedForDivision(
@@ -1104,23 +1175,31 @@ export interface ShiftSwapValidationInput {
   rules?: DivisionShiftRule[];
   /** Karyawan sedang izin/cuti disetujui pada tanggal tersebut. */
   onApprovedLeave?: boolean;
+  /** Opsional: override eksplisit apakah divisi boleh tukar shift. */
+  allowShiftSwap?: boolean;
 }
 
 /**
- * Validasi tukar shift agar tidak bertabrakan: shift tujuan harus tersedia untuk
- * divisi, tidak bentrok jam dengan jadwal lain pada hari yang sama, tidak
- * menggandakan pengajuan, dan tidak dilakukan saat sedang izin/cuti.
+ * Validasi tukar shift agar tidak bertabrakan: divisi harus mengizinkan tukar shift,
+ * shift tujuan harus tersedia untuk divisi, tidak bentrok jam dengan jadwal lain pada
+ * hari yang sama, tidak menggandakan pengajuan, dan tidak dilakukan saat sedang izin/cuti.
  */
 export function validateShiftSwap(
   input: ShiftSwapValidationInput
 ): { ok: true } | { ok: false; error: string } {
+  const rule = resolveDivisionShiftRule(input.division, input.rules);
+  if (rule.allowShiftSwap === false || input.allowShiftSwap === false) {
+    return {
+      ok: false,
+      error: `Divisi ${input.division} tidak diizinkan mengajukan tukar shift oleh Admin HRD.`,
+    };
+  }
   const toShiftName = shiftTemplateName(input.toShift);
   if (input.toShift === input.fromShift) {
     return { ok: false, error: 'Pilih shift tujuan yang berbeda dari shift Anda saat ini.' };
   }
-  const rule = resolveDivisionShiftRule(input.division, input.rules);
   if (!rule.allowedShiftCodes.includes(input.toShift)) {
-    const allowed = rule.allowedShiftCodes.map((code) => shiftTemplateName(code));
+    const allowed = rule.allowedShiftCodes.map((c) => shiftTemplateName(c));
     return {
       ok: false,
       error: `Shift ${toShiftName} tidak tersedia untuk divisi ${input.division}. Pilihan: ${allowed.join(', ')}.`,
@@ -1370,9 +1449,15 @@ export function calculatePayslip(
     settings,
     userConfig
   );
-  const empAttendance = attendanceRecords.filter(
+  const rawEmpAttendance = attendanceRecords.filter(
     (r) => r.uid === employee.uid && r.date.startsWith(periodKey)
   );
+  const seenAttendanceDates = new Set<string>();
+  const empAttendance = rawEmpAttendance.filter((r) => {
+    if (seenAttendanceDates.has(r.date)) return false;
+    seenAttendanceDates.add(r.date);
+    return true;
+  });
   const empOvertime = overtimeRequests.filter(
     (o) => o.uid === employee.uid && o.status === 'Disetujui' && o.date.startsWith(periodKey)
   );
@@ -1872,6 +1957,37 @@ export function addMonthsToIsoDate(isoDate: string, months: number): string {
   const clampedDay = Math.min(day, lastDayOfTargetMonth);
   return `${targetYear}-${String(normalizedMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
+/** Menambah `days` hari kalender ke tanggal ISO `YYYY-MM-DD` secara deterministik (UTC). */
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  if (!isValidIsoDateString(isoDate) || !Number.isFinite(days)) return isoDate;
+  const ms = Date.parse(`${isoDate}T00:00:00Z`) + Math.trunc(days) * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Mencari catatan absensi aktif seorang karyawan untuk tanggal `isoDate`:
+ * 1. Catatan absensi dengan `date === isoDate` bila sudah ada.
+ * 2. Bila belum ada, catatan absensi kemarin (`isoDate - 1 hari`) yang belum absen pulang
+ *    (`clockOutTime === ''`) dan shift-nya melintasi tengah malam (`MALAM` / `SECURITY24`).
+ */
+export function findActiveAttendanceForDate(params: {
+  uid: string;
+  isoDate: string;
+  attendance: AttendanceRecord[];
+  divisionShiftRules?: DivisionShiftRule[];
+}): AttendanceRecord | null {
+  const { uid, isoDate, attendance, divisionShiftRules = DEFAULT_DIVISION_SHIFT_RULES } = params;
+  const exact = attendance.find((a) => a.uid === uid && a.date === isoDate);
+  if (exact) return exact;
+  const yesterdayIso = addDaysToIsoDate(isoDate, -1);
+  const yesterdayOpen = attendance.find(
+    (a) => a.uid === uid && a.date === yesterdayIso && Boolean(a.clockInTime) && !a.clockOutTime
+  );
+  if (!yesterdayOpen) return null;
+  const rule = resolveDivisionShiftRule(yesterdayOpen.division, divisionShiftRules);
+  const { end } = shiftWindowMinutes(yesterdayOpen.shiftCode, rule);
+  return end > 1440 ? yesterdayOpen : null;
+}
 
 /** Selisih hari dari `todayIso` sampai `contractEnd` (<0 = berakhir, 0 = hari ini). */
 export function contractRemainingDays(contractEnd: string, todayIso: string): number | null {
@@ -1981,5 +2097,361 @@ export function checkLeaveBackupCoverage(params: {
     primaryBackupUid: first?.uid ?? '',
     primaryBackupName: first?.name ?? '',
     hasScheduledBackup: scheduledBackupStaff.length > 0,
+  };
+}
+
+export const UNREGISTERED_ACCOUNT_NOTICE =
+  'Akun ini belum terdaftar di sistem HRD. Hubungi Admin HRD untuk mendaftarkan akun Anda lewat menu Data Karyawan.';
+
+export function buildDeactivatedAccountNotice(employeeName?: string): string {
+  return `Akun${employeeName ? ` ${employeeName}` : ' ini'} dinonaktifkan oleh Admin HRD, jadi tidak bisa dipakai masuk. Hubungi Admin HRD untuk mengaktifkan kembali.`;
+}
+
+export type EmployeeLoginAccessDecision =
+  | { allowed: true; autoCreateBootstrapProfile: boolean }
+  | { allowed: false; reason: 'unverified' | 'unregistered' | 'deactivated'; message: string };
+
+/**
+ * Gerbang otorisasi login karyawan/admin: hanya akun yang sudah terdaftar di
+ * koleksi `employees/{uid}` (status aktif) atau Bootstrap Admin yang boleh masuk.
+ * User baru yang login memakai Google tanpa didaftarkan Admin HRD wajib ditolak.
+ */
+export function evaluateEmployeeLoginAccess(params: {
+  emailVerified: boolean;
+  isBootstrapAdmin: boolean;
+  employeeRecord: Pick<Employee, 'active' | 'name'> | null;
+}): EmployeeLoginAccessDecision {
+  if (!params.emailVerified) {
+    return {
+      allowed: false,
+      reason: 'unverified',
+      message: 'Email akun Anda belum diverifikasi. Periksa kotak masuk email lalu verifikasi terlebih dahulu.',
+    };
+  }
+  if (params.employeeRecord) {
+    if (params.employeeRecord.active === false) {
+      return {
+        allowed: false,
+        reason: 'deactivated',
+        message: buildDeactivatedAccountNotice(params.employeeRecord.name),
+      };
+    }
+    return { allowed: true, autoCreateBootstrapProfile: false };
+  }
+  if (params.isBootstrapAdmin) {
+    return { allowed: true, autoCreateBootstrapProfile: true };
+  }
+  return {
+    allowed: false,
+    reason: 'unregistered',
+    message: UNREGISTERED_ACCOUNT_NOTICE,
+  };
+}
+
+export const NO_SCHEDULE_ATTENDANCE_NOTICE =
+  'Anda belum memiliki jadwal masuk kerja hari ini. Jadwal harus diinput oleh Supervisor atau Admin HRD terlebih dahulu.';
+
+export interface AttendanceWindowInfo {
+  inOpensAt: string;
+  inClosesAt: string;
+  outOpensAt: string;
+  outClosesAt: string;
+  earlyInMinutes: number;
+  lateInMinutes: number;
+  earlyOutMinutes: number;
+  lateOutMinutes: number;
+}
+
+export interface AttendanceAvailability {
+  todaySchedule: ScheduleEntry | null;
+  hasSchedule: boolean;
+  shiftCode: ShiftCode | null;
+  shiftTemplate: ShiftTemplate | null;
+  tolerance: ShiftTolerance | null;
+  window: AttendanceWindowInfo | null;
+  hasClockedIn: boolean;
+  hasClockedOut: boolean;
+  clockInGate: ClockGateResult;
+  clockOutGate: ClockGateResult;
+  canClockIn: boolean;
+  canClockOut: boolean;
+  clockInBlockReason: string | null;
+  clockOutBlockReason: string | null;
+}
+
+/**
+ * Mengevaluasi kelayakan presensi (Absen Masuk & Absen Pulang) untuk semua peran
+ * (karyawan, supervisor, maupun admin HRD):
+ * 1. Wajib memiliki jadwal masuk kerja pada tanggal bersangkutan (diinput Admin/Supervisor).
+ * 2. Tidak sedang menjalani izin/cuti disetujui dan akun berstatus aktif.
+ * 3. Waktu saat ini berada di dalam rentang batas waktu masuk/pulang sesuai pengaturan divisi/shift.
+ */
+export function evaluateAttendanceAvailability(params: {
+  uid: string;
+  division: Division;
+  isoDate: string;
+  timeFull: string;
+  schedules: ScheduleEntry[];
+  divisionShiftRules?: DivisionShiftRule[];
+  todayAttendance?: AttendanceRecord | null;
+  approvedLeave?: LeaveRequest | null;
+  active?: boolean;
+}): AttendanceAvailability {
+  const {
+    uid,
+    division,
+    isoDate,
+    timeFull,
+    schedules,
+    divisionShiftRules = DEFAULT_DIVISION_SHIFT_RULES,
+    todayAttendance = null,
+    approvedLeave = null,
+    active = true,
+  } = params;
+
+  const rawTodaySchedule =
+    schedules.find((sch) => sch.uid === uid && sch.date === isoDate) ?? null;
+  const isOvernightCarryover = Boolean(
+    todayAttendance &&
+      todayAttendance.date !== isoDate &&
+      todayAttendance.clockInTime &&
+      !todayAttendance.clockOutTime
+  );
+  const carryoverSchedule: ScheduleEntry | null =
+    isOvernightCarryover && todayAttendance
+      ? schedules.find((sch) => sch.uid === uid && sch.date === todayAttendance.date) ?? {
+          id: `sch_${uid}_${todayAttendance.date.replace(/-/g, '')}`,
+          uid,
+          nik: todayAttendance.nik,
+          date: todayAttendance.date,
+          shiftCode: todayAttendance.shiftCode,
+          location: todayAttendance.clockInAddress || 'Kantor Pusat PT Sinar Bunga Mas',
+          notes: '',
+          patrolCompleted: false,
+        }
+      : null;
+  const todaySchedule = isOvernightCarryover ? carryoverSchedule : rawTodaySchedule;
+  const hasSchedule = Boolean(todaySchedule);
+  const hasClockedIn = Boolean(todayAttendance?.clockInTime);
+  const hasClockedOut = Boolean(todayAttendance?.clockOutTime);
+
+  const shiftCode = todaySchedule?.shiftCode ?? null;
+  const rule = resolveDivisionShiftRule(division, divisionShiftRules);
+  const resolvedShift = shiftCode
+    ? shiftTemplateForDivision(shiftCode, division, divisionShiftRules)
+    : null;
+  const tolerance = shiftCode ? resolveShiftTolerance(shiftCode, rule) : null;
+
+  let windowInfo: AttendanceWindowInfo | null = null;
+  if (shiftCode && tolerance) {
+    const { start, end } = shiftWindowMinutes(shiftCode, rule);
+    windowInfo = {
+      inOpensAt: minutesToTimeLabel(start - tolerance.earlyInMinutes),
+      inClosesAt: minutesToTimeLabel(start + tolerance.lateInMinutes),
+      outOpensAt: minutesToTimeLabel(end - tolerance.earlyOutMinutes),
+      outClosesAt: minutesToTimeLabel(end + tolerance.lateOutMinutes),
+      earlyInMinutes: tolerance.earlyInMinutes,
+      lateInMinutes: tolerance.lateInMinutes,
+      earlyOutMinutes: tolerance.earlyOutMinutes,
+      lateOutMinutes: tolerance.lateOutMinutes,
+    };
+  }
+
+  const clockInGate: ClockGateResult = !active
+    ? { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' }
+    : approvedLeave
+      ? {
+          ok: false,
+          error: `Anda tercatat ${approvedLeave.type} disetujui (${approvedLeave.startDate} s/d ${approvedLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+        }
+      : !shiftCode
+        ? { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE }
+        : validateClockIn(timeFull, shiftCode, rule);
+
+  const outShiftCode = shiftCode ?? todayAttendance?.shiftCode ?? null;
+  const outRule = todayAttendance?.division
+    ? resolveDivisionShiftRule(todayAttendance.division, divisionShiftRules)
+    : rule;
+
+  const clockOutGate: ClockGateResult = !active
+    ? { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' }
+    : approvedLeave
+      ? {
+          ok: false,
+          error: `Anda tercatat ${approvedLeave.type} disetujui (${approvedLeave.startDate} s/d ${approvedLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+        }
+      : !hasSchedule
+        ? { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE }
+        : !hasClockedIn || !outShiftCode
+          ? { ok: false, error: 'Anda belum melakukan Absen Masuk hari ini.' }
+          : validateClockOut(timeFull, outShiftCode, outRule);
+
+  const canClockIn =
+    active && !approvedLeave && hasSchedule && !hasClockedIn && clockInGate.ok;
+  const canClockOut =
+    active && !approvedLeave && hasSchedule && hasClockedIn && !hasClockedOut && clockOutGate.ok;
+
+  const clockInBlockReason = canClockIn
+    ? null
+    : hasClockedIn
+      ? 'Anda sudah melakukan Absen Masuk hari ini.'
+      : !clockInGate.ok
+        ? clockInGate.error
+        : NO_SCHEDULE_ATTENDANCE_NOTICE;
+
+  const clockOutBlockReason = canClockOut
+    ? null
+    : hasClockedOut
+      ? 'Anda sudah melakukan Absen Pulang hari ini.'
+      : !clockOutGate.ok
+        ? clockOutGate.error
+        : NO_SCHEDULE_ATTENDANCE_NOTICE;
+
+  return {
+    todaySchedule,
+    hasSchedule,
+    shiftCode,
+    shiftTemplate: resolvedShift,
+    tolerance,
+    window: windowInfo,
+    hasClockedIn,
+    hasClockedOut,
+    clockInGate,
+    clockOutGate,
+    canClockIn,
+    canClockOut,
+    clockInBlockReason,
+    clockOutBlockReason,
+  };
+}
+
+export interface ShiftConfigSnapshot {
+  divisions: string[];
+  divisionShiftRules: DivisionShiftRule[];
+  customShiftTemplates: ShiftTemplate[];
+  hiddenShiftCodes: ShiftCode[];
+}
+
+/**
+ * Menormalkan konfigurasi divisi, jam kerja, batas toleransi, dan katalog shift
+ * agar bebas field `undefined` saat disimpan/disinkronkan lewat Firestore `/appSettings/shift_config`.
+ */
+export function normalizeShiftConfigSetting(
+  raw?: Partial<ShiftConfigSnapshot> | null
+): ShiftConfigSnapshot {
+  const seenDiv = new Set<string>();
+  const divisions: string[] = [];
+  if (Array.isArray(raw?.divisions)) {
+    for (const item of raw.divisions) {
+      if (typeof item !== 'string') continue;
+      const clean = item.trim().slice(0, 32);
+      if (clean.length < 2) continue;
+      const key = clean.toLowerCase();
+      if (seenDiv.has(key)) continue;
+      seenDiv.add(key);
+      divisions.push(clean);
+      if (divisions.length >= 50) break;
+    }
+  }
+
+  const customShiftTemplates = normalizeCustomShiftTemplates(raw?.customShiftTemplates ?? []).map(
+    (tpl) => ({
+      code: tpl.code,
+      name: tpl.name,
+      label: tpl.label,
+      startTime: tpl.startTime,
+      endTime: tpl.endTime,
+      toleranceMinutes: tpl.toleranceMinutes,
+      earlyOutMinutes: tpl.earlyOutMinutes,
+      lateOutMinutes: tpl.lateOutMinutes,
+      custom: true as const,
+    })
+  );
+
+  const hiddenShiftCodes: ShiftCode[] = [];
+  if (Array.isArray(raw?.hiddenShiftCodes)) {
+    for (const code of raw.hiddenShiftCodes) {
+      if (typeof code === 'string' && SHIFT_TEMPLATES[code] && !hiddenShiftCodes.includes(code)) {
+        hiddenShiftCodes.push(code);
+        if (hiddenShiftCodes.length >= 20) break;
+      }
+    }
+  }
+
+  const divisionShiftRules: DivisionShiftRule[] = [];
+  if (Array.isArray(raw?.divisionShiftRules)) {
+    for (const item of raw.divisionShiftRules) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Partial<DivisionShiftRule>;
+      const divName = typeof rec.division === 'string' ? rec.division.trim().slice(0, 32) : '';
+      if (divName.length < 2) continue;
+      const allowedShiftCodes = Array.isArray(rec.allowedShiftCodes)
+        ? Array.from(
+            new Set(
+              rec.allowedShiftCodes.filter(
+                (c): c is ShiftCode => typeof c === 'string' && /^[A-Z0-9][A-Z0-9_]{0,14}[A-Z0-9]$/.test(c)
+              )
+            )
+          )
+        : [];
+      if (allowedShiftCodes.length === 0) continue;
+      const defaultShiftCode =
+        typeof rec.defaultShiftCode === 'string' && allowedShiftCodes.includes(rec.defaultShiftCode)
+          ? rec.defaultShiftCode
+          : allowedShiftCodes[0];
+
+      const shiftTimes: NonNullable<DivisionShiftRule['shiftTimes']> = {};
+      if (rec.shiftTimes && typeof rec.shiftTimes === 'object') {
+        for (const code of allowedShiftCodes) {
+          const entry = rec.shiftTimes[code];
+          const startTime = normalizeShiftTime(entry?.startTime);
+          const endTime = normalizeShiftTime(entry?.endTime);
+          if (startTime && endTime) {
+            shiftTimes[code] = { startTime, endTime };
+          }
+        }
+      }
+
+      const shiftTolerances: NonNullable<DivisionShiftRule['shiftTolerances']> = {};
+      if (rec.shiftTolerances && typeof rec.shiftTolerances === 'object') {
+        for (const code of allowedShiftCodes) {
+          const entry = rec.shiftTolerances[code];
+          if (!entry || typeof entry !== 'object') continue;
+          shiftTolerances[code] = {
+            earlyInMinutes: normalizeToleranceMinutes(
+              entry.earlyInMinutes,
+              DEFAULT_SHIFT_TOLERANCE.earlyInMinutes
+            ),
+            lateInMinutes: normalizeToleranceMinutes(entry.lateInMinutes, 10),
+            earlyOutMinutes: normalizeToleranceMinutes(
+              entry.earlyOutMinutes,
+              DEFAULT_SHIFT_TOLERANCE.earlyOutMinutes
+            ),
+            lateOutMinutes: normalizeToleranceMinutes(
+              entry.lateOutMinutes,
+              DEFAULT_SHIFT_TOLERANCE.lateOutMinutes
+            ),
+          };
+        }
+      }
+
+      divisionShiftRules.push({
+        division: divName,
+        allowedShiftCodes,
+        defaultShiftCode,
+        shiftTimes,
+        shiftTolerances,
+        ...(rec.allowShiftSwap === false ? { allowShiftSwap: false } : {}),
+        ...(typeof rec.updatedAt === 'string' && rec.updatedAt ? { updatedAt: rec.updatedAt } : {}),
+      });
+      if (divisionShiftRules.length >= 50) break;
+    }
+  }
+
+  return {
+    divisions,
+    divisionShiftRules,
+    customShiftTemplates,
+    hiddenShiftCodes,
   };
 }

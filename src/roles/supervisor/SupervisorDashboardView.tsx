@@ -47,6 +47,7 @@ export function SupervisorDashboardView({
     schedules,
     wibNow,
     shiftTemplateFor,
+    todayAttendanceAvailability,
   } = useHris();
 
   const meUid = currentUser?.uid ?? '';
@@ -98,6 +99,22 @@ export function SupervisorDashboardView({
 
   if (!currentUser) return null;
 
+  const hasScheduleToday = todayAttendanceAvailability?.hasSchedule ?? false;
+  const canClockIn = todayAttendanceAvailability?.canClockIn ?? false;
+  const canClockOut = todayAttendanceAvailability?.canClockOut ?? false;
+  const hasClockedIn = todayAttendanceAvailability?.hasClockedIn ?? false;
+  const hasClockedOut = todayAttendanceAvailability?.hasClockedOut ?? false;
+  const supervisorShiftLabel = todayAttendanceAvailability?.shiftTemplate
+    ? todayAttendanceAvailability.shiftTemplate.name
+    : 'Belum ada jadwal hari ini';
+  const supervisorAttendanceNotice = !hasScheduleToday
+    ? todayAttendanceAvailability?.clockInBlockReason
+    : !hasClockedIn && !canClockIn
+      ? todayAttendanceAvailability?.clockInBlockReason
+      : hasClockedIn && !hasClockedOut && !canClockOut
+        ? todayAttendanceAvailability?.clockOutBlockReason
+        : null;
+
   const quickActions: Array<{
     label: string;
     sub: string;
@@ -121,7 +138,7 @@ export function SupervisorDashboardView({
     },
     {
       label: 'Jadwal Saya',
-      sub: currentUser.shiftCode,
+      sub: supervisorShiftLabel,
       icon: <CalendarDays className="w-5 h-5 text-[#0B2453]" />,
       accent: 'bg-slate-50 border-slate-200/80',
       onClick: () => onNavigateTab('schedule'),
@@ -152,7 +169,7 @@ export function SupervisorDashboardView({
   return (
     <div className="space-y-4">
       <section className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <span className="w-10 h-10 rounded-2xl bg-blue-50 border border-blue-200 grid place-items-center">
               <ShieldCheck className="w-5 h-5 text-[#0B2453]" />
@@ -167,20 +184,34 @@ export function SupervisorDashboardView({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!canClockIn}
+              title={todayAttendanceAvailability?.clockInBlockReason ?? 'Buka kamera presensi masuk'}
               onClick={() => onOpenAttendance('in')}
-              className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all ${
+                canClockIn
+                  ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+              }`}
             >
-              <Camera className="w-3.5 h-3.5" /> Absen Masuk
+              <Camera className="w-3.5 h-3.5" />{' '}
+              {hasClockedIn ? 'Sudah Masuk' : !hasScheduleToday ? 'Belum Ada Jadwal' : 'Absen Masuk'}
             </button>
             <button
               type="button"
+              disabled={!canClockOut}
+              title={todayAttendanceAvailability?.clockOutBlockReason ?? 'Buka kamera presensi pulang'}
               onClick={() => onOpenAttendance('out')}
-              className="h-9 px-3 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all ${
+                canClockOut
+                  ? 'bg-amber-700 hover:bg-amber-800 text-white cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+              }`}
             >
-              <Camera className="w-3.5 h-3.5" /> Absen Pulang
+              <Camera className="w-3.5 h-3.5" />{' '}
+              {hasClockedOut ? 'Sudah Pulang' : !hasScheduleToday ? 'Belum Ada Jadwal' : 'Absen Pulang'}
             </button>
             <button
               type="button"
@@ -191,6 +222,24 @@ export function SupervisorDashboardView({
             </button>
           </div>
         </div>
+
+        {supervisorAttendanceNotice ? (
+          <div
+            role="status"
+            className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-semibold text-amber-900 flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Presensi pribadi diblokir:</strong> {supervisorAttendanceNotice}
+            </span>
+          </div>
+        ) : todayAttendanceAvailability?.shiftTemplate && todayAttendanceAvailability.window ? (
+          <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 px-3.5 py-2 text-[11px] font-semibold text-emerald-900">
+            Jadwal Anda hari ini: <strong>{todayAttendanceAvailability.shiftTemplate.label}</strong> &bull;
+            Masuk {todayAttendanceAvailability.window.inOpensAt}&ndash;{todayAttendanceAvailability.window.inClosesAt} &bull;
+            Pulang {todayAttendanceAvailability.window.outOpensAt}&ndash;{todayAttendanceAvailability.window.outClosesAt} WIB.
+          </div>
+        ) : null}
       </section>
 
       <section aria-label="Ringkasan tim supervisor" className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

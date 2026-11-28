@@ -132,9 +132,9 @@ export function SettingsView() {
   };
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || isEditing) return;
     syncProfileFromUser(currentUser);
-  }, [currentUser]);
+  }, [currentUser, isEditing]);
 
   const handleEnableEdit = () => {
     setProfileError(null);
@@ -635,9 +635,8 @@ export function SettingsView() {
           <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
           <p className="text-xs text-slate-600">
             <strong className="text-[#0B2453]">Reset sandi karyawan:</strong> buka menu{' '}
-            <em>Panel HRD &rarr; Data Karyawan</em> lalu tekan tombol <strong>Reset Sandi</strong> pada
-            baris karyawan yang lupa kata sandinya. Kata sandi akan dikembalikan ke bawaan{' '}
-            <span className="font-mono font-bold">090909</span>.
+            <em>Panel HRD &rarr; Data Karyawan</em>, buka detail karyawan yang lupa kata sandinya,
+            lalu tekan tombol <strong>Reset Sandi via Email</strong> untuk mengirim tautan reset resmi Firebase Auth ke email karyawan tersebut.
           </p>
         </section>
       )}

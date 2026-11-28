@@ -107,7 +107,7 @@ export function DocumentsView({
               className={`h-11 rounded-xl px-3 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-[#0B2453] text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B2453]'
+                  : 'sbm-subnav-tab'
               }`}
             >
               {tab.icon}

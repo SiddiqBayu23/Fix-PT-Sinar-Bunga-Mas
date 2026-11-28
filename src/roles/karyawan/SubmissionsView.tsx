@@ -44,10 +44,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
     submitExitClearance,
     toggleExitChecklistItem,
     divisionShiftRules,
+    isDivisionShiftSwapAllowed,
     schedules,
     shiftTemplateFor,
   } = useHris();
-
   const [leaveType, setLeaveType] = useState<LeaveRequest['type']>('Cuti Tahunan');
   const [leaveStart, setLeaveStart] = useState(wibNow.isoDate);
   const [leaveEnd, setLeaveEnd] = useState(wibNow.isoDate);
@@ -99,11 +99,11 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
     schedules,
     currentUser.shiftCode
   );
+  const canCurrentDivisionSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
   const allowedShiftCodes = resolveDivisionShiftRule(
     currentUser.division,
     divisionShiftRules
   ).allowedShiftCodes;
-  // Shift tujuan yang valid harus berbeda dari shift efektif pada tanggal tersebut.
   const availableShiftCodes = useMemo(
     () => allowedShiftCodes.filter((code) => code !== effectiveShift),
     [allowedShiftCodes, effectiveShift]
@@ -259,19 +259,34 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
     setFeedback({ type: 'ok', text: 'Pengajuan Exit Clearance berhasil disimpan ke Firebase.' });
   };
 
+  const effectiveSubTab: SubmissionSubTab =
+    !canCurrentDivisionSwapShift && activeSubTab === 'shift' ? 'izin' : activeSubTab;
+
+  useEffect(() => {
+    if (!canCurrentDivisionSwapShift && activeSubTab === 'shift') {
+      onChangeSubTab('izin');
+    }
+  }, [canCurrentDivisionSwapShift, activeSubTab, onChangeSubTab]);
+
   const subTabs: Array<{ id: SubmissionSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'izin', label: 'Izin / Cuti', icon: <FileText className="w-4 h-4" /> },
     { id: 'lembur', label: 'Lembur', icon: <Timer className="w-4 h-4" /> },
-    { id: 'shift', label: 'Tukar Shift', icon: <ArrowLeftRight className="w-4 h-4" /> },
+    ...(canCurrentDivisionSwapShift
+      ? [{ id: 'shift' as const, label: 'Tukar Shift', icon: <ArrowLeftRight className="w-4 h-4" /> }]
+      : []),
     { id: 'exit', label: 'Exit Clear', icon: <DoorOpen className="w-4 h-4" /> },
   ];
 
   return (
     <div className="space-y-5">
       {/* Segmented Sub-Tab Bar */}
-      <div className="rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+      <div
+        className={`rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid gap-1.5 ${
+          subTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+        }`}
+      >
         {subTabs.map((tab) => {
-          const active = activeSubTab === tab.id;
+          const active = effectiveSubTab === tab.id;
           return (
             <button
               key={tab.id}
@@ -283,7 +298,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               className={`h-11 rounded-xl px-3 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-[#0B2453] text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B2453]'
+                  : 'sbm-subnav-tab'
               }`}
             >
               {tab.icon}
@@ -308,7 +323,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       )}
 
       {/* TAB 1: IZIN / CUTI */}
-      {activeSubTab === 'izin' && (
+      {effectiveSubTab === 'izin' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <section className="lg:col-span-5 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70">
             <div className="flex items-center justify-between mb-4">
@@ -446,7 +461,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
 
               <button
                 type="submit"
-                disabled={submitting || availableShiftCodes.length === 0}
+                disabled={submitting || busyAttachment}
                 className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
               >
                 {submitting ? 'Mengirim...' : 'Kirim Pengajuan Izin / Cuti'}
@@ -531,7 +546,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       )}
 
       {/* TAB 2: LEMBUR */}
-      {activeSubTab === 'lembur' && (
+      {effectiveSubTab === 'lembur' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <section className="lg:col-span-5 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70">
             <div className="flex items-center gap-2.5 mb-4">
@@ -609,7 +624,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
 
               <button
                 type="submit"
-                disabled={submitting || availableShiftCodes.length === 0}
+                disabled={submitting}
                 className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
               >
                 {submitting ? 'Mengirim...' : 'Kirim Pengajuan Lembur'}
@@ -660,7 +675,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       )}
 
       {/* TAB 3: TUKAR SHIFT */}
-      {activeSubTab === 'shift' && (
+      {effectiveSubTab === 'shift' && canCurrentDivisionSwapShift && (
         <div className="space-y-5">
           <ShiftSwapCalendar
             selectedDate={swDate}
@@ -674,6 +689,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
             }}
             allowedShiftCodes={allowedShiftCodes}
             myEffectiveShift={effectiveShift}
+            canSubmitShiftSwap={canCurrentDivisionSwapShift}
           />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -687,6 +703,22 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               </div>
 
             <form onSubmit={handleShiftSwapSubmit} className="space-y-3.5">
+              {!canCurrentDivisionSwapShift && (
+                <div
+                  role="status"
+                  className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-900 space-y-1 leading-relaxed"
+                >
+                  <div className="font-extrabold">
+                    Tukar Shift Dinonaktifkan untuk Divisi {currentUser.division}
+                  </div>
+                  <p>
+                    Admin HRD menetapkan bahwa divisi <strong>{currentUser.division}</strong> tidak
+                    dapat mengajukan Tukar Shift. Anda tetap dapat melihat kalender shift di atas,
+                    atau hubungi HRD/Atasan bila membutuhkan perubahan jadwal.
+                  </p>
+                </div>
+              )}
+
               <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
                 Shift pada {swDate}:{' '}
                 <strong className="text-[#0B2453]">
@@ -705,9 +737,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                 <input
                   id="sw-date"
                   type="date"
+                  disabled={!canCurrentDivisionSwapShift}
                   value={swDate}
                   onChange={(e) => setSwDate(e.target.value)}
-                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:border-[#0B2453] focus:outline-none"
+                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -718,9 +751,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                 </label>
                 <select
                   id="sw-partner"
+                  disabled={!canCurrentDivisionSwapShift}
                   value={swTargetUid}
                   onChange={(e) => setSwTargetUid(e.target.value)}
-                  className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none font-medium"
+                  className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none font-medium disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                 >
                   <option value="">-- Tanpa Rekan Spesifik (Langsung ke Atasan) --</option>
                   {divisionColleagues.map((colleague) => {
@@ -757,9 +791,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   </label>
                   <select
                     id="sw-target"
+                    disabled={!canCurrentDivisionSwapShift}
                     value={swToShift}
                     onChange={(e) => setSwToShift(e.target.value as ShiftCode)}
-                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none"
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                   >
                     {availableShiftCodes.map((code) => {
                       const tpl = shiftTemplateFor(code, currentUser.division);
@@ -781,19 +816,28 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   id="sw-reason"
                   rows={3}
                   maxLength={500}
+                  disabled={!canCurrentDivisionSwapShift}
                   value={swReason}
                   onChange={(e) => setSwReason(e.target.value)}
-                  placeholder="Tuliskan alasan perubahan shift..."
-                  className="w-full rounded-xl border border-slate-200 p-3 text-sm focus:border-[#0B2453] focus:outline-none"
+                  placeholder={
+                    canCurrentDivisionSwapShift
+                      ? 'Tuliskan alasan perubahan shift...'
+                      : 'Tukar shift dinonaktifkan untuk divisi Anda.'
+                  }
+                  className="w-full rounded-xl border border-slate-200 p-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                 />
               </div>
 
               <button
                 type="submit"
-                disabled={submitting || availableShiftCodes.length === 0}
-                className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
+                disabled={!canCurrentDivisionSwapShift || submitting || availableShiftCodes.length === 0}
+                className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-bold cursor-pointer"
               >
-                {submitting ? 'Mengirim...' : 'Kirim Pengajuan Tukar Shift'}
+                {!canCurrentDivisionSwapShift
+                  ? 'Tukar Shift Dinonaktifkan untuk Divisi Ini'
+                  : submitting
+                    ? 'Mengirim...'
+                    : 'Kirim Pengajuan Tukar Shift'}
               </button>
             </form>
           </section>
@@ -932,7 +976,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       )}
 
       {/* TAB 4: EXIT CLEARANCE */}
-      {activeSubTab === 'exit' && (
+      {effectiveSubTab === 'exit' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <section className="lg:col-span-5 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70">
             <div className="flex items-center gap-2.5 mb-4">

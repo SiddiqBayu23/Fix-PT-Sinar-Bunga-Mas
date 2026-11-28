@@ -28,6 +28,7 @@ import type {
   MainTab,
   SubmissionSubTab,
 } from './types/hris';
+import { NO_SCHEDULE_ATTENDANCE_NOTICE } from './utils/hrisLogic';
 
 function HrisShell() {
   const {
@@ -40,6 +41,8 @@ function HrisShell() {
     shiftSwaps,
     exitClearances,
     canReview,
+    isDivisionShiftSwapAllowed,
+    todayAttendanceAvailability,
   } = useHris();
 
   const [activeTab, setActiveTab] = useState<MainTab>('beranda');
@@ -95,11 +98,27 @@ function HrisShell() {
     window.history.replaceState({ sbmTab: 'beranda' }, '');
   }, []);
 
-  const openAttendanceModal = useCallback((mode: 'in' | 'out') => {
-    navDepthRef.current += 1;
-    window.history.pushState({ sbmTab: activeTabRef.current, sbmModal: mode }, '');
-    setAttendanceModalMode(mode);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 3500);
   }, []);
+
+  const openAttendanceModal = useCallback(
+    (mode: 'in' | 'out') => {
+      if (mode === 'in' && !todayAttendanceAvailability?.canClockIn) {
+        showToast(todayAttendanceAvailability?.clockInBlockReason ?? NO_SCHEDULE_ATTENDANCE_NOTICE);
+        return;
+      }
+      if (mode === 'out' && !todayAttendanceAvailability?.canClockOut) {
+        showToast(todayAttendanceAvailability?.clockOutBlockReason ?? NO_SCHEDULE_ATTENDANCE_NOTICE);
+        return;
+      }
+      navDepthRef.current += 1;
+      window.history.pushState({ sbmTab: activeTabRef.current, sbmModal: mode }, '');
+      setAttendanceModalMode(mode);
+    },
+    [showToast, todayAttendanceAvailability]
+  );
 
   const closeAttendanceModal = useCallback(() => {
     setAttendanceModalMode(null);
@@ -150,17 +169,22 @@ function HrisShell() {
     [leaves, overtimes, shiftSwaps, exitClearances, canReview, currentUser?.role]
   );
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
-  };
-
   const handleLoginSuccess = () => {
     resetNavToBase();
   };
 
+  const canCurrentDivisionSwapShift = currentUser
+    ? isDivisionShiftSwapAllowed(currentUser.division)
+    : true;
+
+  useEffect(() => {
+    if (!canCurrentDivisionSwapShift && submissionSubTab === 'shift') {
+      setSubmissionSubTab('izin');
+    }
+  }, [canCurrentDivisionSwapShift, submissionSubTab]);
+
   const navigateSubmission = (sub: SubmissionSubTab) => {
-    setSubmissionSubTab(sub);
+    setSubmissionSubTab(sub === 'shift' && !canCurrentDivisionSwapShift ? 'izin' : sub);
     goToTab('pengajuan');
   };
 

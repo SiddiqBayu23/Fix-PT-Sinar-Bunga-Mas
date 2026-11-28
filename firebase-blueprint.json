@@ -846,6 +846,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "lat", "lng", "radiusMeters", "enforceRadius", "updatedAt"]
+    },
+    "ShiftSwapPolicySetting": {
+      "title": "ShiftSwapPolicySetting",
+      "description": "List of divisions where shift swap requests are disabled by HRD Admin.",
+      "type": "object",
+      "properties": {
+        "disabledDivisions": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^.{2,32}$", "maxLength": 32 }
+        },
+        "updatedBy": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["disabledDivisions", "updatedAt"]
     }
   },
   "firestore": {

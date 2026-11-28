@@ -27,7 +27,6 @@ import type {
 } from '../../types/hris';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
-  effectiveShiftForDate,
   formatDuration,
   formatIndonesianDateFromIso,
   formatRupiah,
@@ -55,8 +54,8 @@ export function DashboardHome({
     overtimes,
     localPhotos,
     wibNow,
-    schedules,
-    shiftTemplateFor,
+    todayAttendanceAvailability,
+    isDivisionShiftSwapAllowed,
   } = useHris();
   const [refreshing, setRefreshing] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -68,20 +67,37 @@ export function DashboardHome({
   );
 
   const todayRecord = useMemo(
-    () => myAttendance.find((a) => a.date === wibNow.isoDate) ?? null,
-    [myAttendance, wibNow.isoDate]
+    () =>
+      myAttendance.find((a) => a.date === wibNow.isoDate) ??
+      myAttendance.find(
+        (a) =>
+          !a.clockOutTime &&
+          Boolean(todayAttendanceAvailability?.todaySchedule?.date) &&
+          a.date === todayAttendanceAvailability?.todaySchedule?.date
+      ) ??
+      null,
+    [myAttendance, wibNow.isoDate, todayAttendanceAvailability?.todaySchedule?.date]
   );
 
   if (!currentUser) return null;
 
-  // Shift hari ini mengikuti jadwal penugasan/tukar shift yang disetujui bila ada.
-  const todayShiftCode = effectiveShiftForDate(
-    currentUser.uid,
-    wibNow.isoDate,
-    schedules,
-    currentUser.shiftCode
-  );
-  const shiftInfo = shiftTemplateFor(todayShiftCode, currentUser.division);
+  const hasScheduleToday = todayAttendanceAvailability?.hasSchedule ?? false;
+  const shiftInfo = todayAttendanceAvailability?.shiftTemplate ?? null;
+  const absenWindow = todayAttendanceAvailability?.window ?? null;
+  const canClockIn = todayAttendanceAvailability?.canClockIn ?? false;
+  const canClockOut = todayAttendanceAvailability?.canClockOut ?? false;
+  const hasClockedIn = todayAttendanceAvailability?.hasClockedIn ?? false;
+  const hasClockedOut = todayAttendanceAvailability?.hasClockedOut ?? false;
+  const clockInGateOk = todayAttendanceAvailability?.clockInGate.ok ?? false;
+  const clockOutGateOk = todayAttendanceAvailability?.clockOutGate.ok ?? false;
+  const activeBlockNotice = !hasScheduleToday
+    ? todayAttendanceAvailability?.clockInBlockReason
+    : !hasClockedIn && !canClockIn
+      ? todayAttendanceAvailability?.clockInBlockReason
+      : hasClockedIn && !hasClockedOut && !canClockOut
+        ? todayAttendanceAvailability?.clockOutBlockReason
+        : null;
+  const canSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
   const myPendingRequests =
     leaves.filter((l) => l.uid === currentUser.uid && l.status === 'Menunggu').length +
     overtimes.filter((o) => o.uid === currentUser.uid && o.status === 'Menunggu').length;
@@ -126,13 +142,17 @@ export function DashboardHome({
       iconBg: 'bg-indigo-50',
       onClick: () => onNavigateSubmission('lembur'),
     },
-    {
-      id: 'shift',
-      label: 'Shift',
-      icon: <CalendarDays className="w-6 h-6 text-[#0284C7]" />,
-      iconBg: 'bg-blue-50',
-      onClick: () => onNavigateSubmission('shift'),
-    },
+    ...(canSwapShift
+      ? [
+          {
+            id: 'shift',
+            label: 'Shift',
+            icon: <CalendarDays className="w-6 h-6 text-[#0284C7]" />,
+            iconBg: 'bg-blue-50',
+            onClick: () => onNavigateSubmission('shift'),
+          },
+        ]
+      : []),
     {
       id: 'slip',
       label: 'Slip Gaji',
@@ -183,36 +203,95 @@ export function DashboardHome({
           </div>
           <p className="mt-1 text-sm font-medium text-slate-600">{wibNow.fullIndonesianDate}</p>
 
-          <div className="mt-3 inline-flex items-center justify-center rounded-full bg-[#EEF3FA] px-4 py-1.5 text-[11px] sm:text-xs font-extrabold tracking-wide text-[#0B2453]">
-            SHIFT: {shiftInfo.label}
-          </div>
+          {hasScheduleToday && shiftInfo ? (
+            <div className="mt-3 space-y-1">
+              <div className="inline-flex items-center justify-center rounded-full bg-[#EEF3FA] px-4 py-1.5 text-[11px] sm:text-xs font-extrabold tracking-wide text-[#0B2453]">
+                SHIFT: {shiftInfo.label}
+              </div>
+              {absenWindow && (
+                <p className="text-[11px] font-medium text-slate-500">
+                  Masuk {absenWindow.inOpensAt}&ndash;{absenWindow.inClosesAt} &bull; Pulang{' '}
+                  {absenWindow.outOpensAt}&ndash;{absenWindow.outClosesAt} WIB
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="mt-3 inline-flex items-center justify-center rounded-full bg-rose-50 border border-rose-200 px-4 py-1.5 text-[11px] sm:text-xs font-extrabold tracking-wide text-rose-700">
+              BELUM ADA JADWAL KERJA HARI INI
+            </div>
+          )}
 
           {/* Primary Absen Masuk & Absen Pulang Buttons */}
           <div className="mt-5 grid grid-cols-2 gap-3">
             <button
               type="button"
+              disabled={!canClockIn}
+              title={todayAttendanceAvailability?.clockInBlockReason ?? 'Buka kamera Absen Masuk'}
               onClick={() => onOpenAttendance('in')}
-              className="h-13 sm:h-14 rounded-2xl bg-gradient-to-b from-[#163878] to-[#0B2250] text-white text-sm sm:text-base font-extrabold shadow-md hover:brightness-110 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2.5 px-3 cursor-pointer"
+              className={`h-13 sm:h-14 rounded-2xl text-sm sm:text-base font-extrabold transition-all inline-flex items-center justify-center gap-2.5 px-3 ${
+                canClockIn
+                  ? 'bg-gradient-to-b from-[#163878] to-[#0B2250] text-white shadow-md hover:brightness-110 active:scale-[0.98] cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed shadow-none'
+              }`}
             >
               <span
-                className="w-3.5 h-3.5 rounded-full bg-emerald-400 shadow-[0_0_0_2px_rgba(255,255,255,0.2)] shrink-0"
+                className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                  canClockIn
+                    ? 'bg-emerald-400 shadow-[0_0_0_2px_rgba(255,255,255,0.2)]'
+                    : 'bg-slate-300'
+                }`}
                 aria-hidden="true"
               />
-              <span className="whitespace-nowrap">Absen Masuk</span>
+              <span className="whitespace-nowrap">
+                {hasClockedIn
+                  ? 'Sudah Masuk'
+                  : !hasScheduleToday
+                    ? 'Belum Ada Jadwal'
+                    : !clockInGateOk
+                      ? 'Di Luar Jam Masuk'
+                      : 'Absen Masuk'}
+              </span>
             </button>
 
             <button
               type="button"
+              disabled={!canClockOut}
+              title={todayAttendanceAvailability?.clockOutBlockReason ?? 'Buka kamera Absen Pulang'}
               onClick={() => onOpenAttendance('out')}
-              className="h-13 sm:h-14 rounded-2xl bg-gradient-to-b from-[#D4A424] to-[#A6780C] text-white text-sm sm:text-base font-extrabold shadow-md hover:brightness-105 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2.5 px-3 cursor-pointer"
+              className={`h-13 sm:h-14 rounded-2xl text-sm sm:text-base font-extrabold transition-all inline-flex items-center justify-center gap-2.5 px-3 ${
+                canClockOut
+                  ? 'bg-gradient-to-b from-[#D4A424] to-[#A6780C] text-white shadow-md hover:brightness-105 active:scale-[0.98] cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed shadow-none'
+              }`}
             >
               <span
-                className="w-3.5 h-3.5 rounded-full bg-rose-500 shadow-[0_0_0_2px_rgba(255,255,255,0.25)] shrink-0"
+                className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                  canClockOut
+                    ? 'bg-rose-500 shadow-[0_0_0_2px_rgba(255,255,255,0.25)]'
+                    : 'bg-slate-300'
+                }`}
                 aria-hidden="true"
               />
-              <span className="whitespace-nowrap">Absen Pulang</span>
+              <span className="whitespace-nowrap">
+                {hasClockedOut
+                  ? 'Sudah Pulang'
+                  : !hasScheduleToday
+                    ? 'Belum Ada Jadwal'
+                    : hasClockedIn && !clockOutGateOk
+                      ? 'Di Luar Jam Pulang'
+                      : 'Absen Pulang'}
+              </span>
             </button>
           </div>
+
+          {activeBlockNotice && (
+            <div
+              role="status"
+              className="mt-3 rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-left text-[11px] font-semibold text-amber-900"
+            >
+              {activeBlockNotice}
+            </div>
+          )}
 
           {/* Jam Masuk & Jam Pulang Summary */}
           <div className="mt-5 pt-4 border-t border-slate-100 grid grid-cols-2 divide-x divide-slate-100">

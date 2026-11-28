@@ -69,7 +69,6 @@ export async function provisionEmployeeAccount(
 const CALLABLE_UNREACHABLE: Record<string, true> = {
   'functions/not-found': true,
   'functions/unavailable': true,
-  'functions/internal': true,
   'functions/deadline-exceeded': true,
 };
 

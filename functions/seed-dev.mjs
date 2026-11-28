@@ -64,7 +64,8 @@ for (const person of PEOPLE) {
   });
 
   if (person.role !== 'hrd' && person.division === 'Security') {
-    await db.doc(`schedules/SCH-${uid}-${today}`).set({
+    const scheduleId = `sch_${uid}_${today.replace(/-/g, '')}`;
+    await db.doc(`schedules/${scheduleId}`).set({
       uid,
       nik: person.nik,
       date: today,
@@ -72,6 +73,7 @@ for (const person of PEOPLE) {
       location: 'Pos Utama',
       notes: 'Patroli rutin',
       patrolCompleted: false,
+      supervisorUid: person.supervisor ? uidByEmail[person.supervisor] : '',
       createdAt: now,
       updatedAt: now,
     });
