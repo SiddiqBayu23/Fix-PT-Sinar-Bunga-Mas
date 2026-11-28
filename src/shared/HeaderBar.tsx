@@ -44,7 +44,7 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
   if (!currentUser) return null;
 
   return (
-    <header className="no-print sticky top-0 z-30 bg-gradient-to-b from-[#0A1E46] to-[#112A5E] text-white border-b-[3px] border-[#C69214] shadow-md rounded-b-2xl lg:rounded-none">
+    <header className="no-print sticky top-0 z-30 text-white border-b-[3px] shadow-md rounded-b-2xl lg:rounded-none">
       <div className="mx-auto w-full max-w-[1900px] px-4 sm:px-6 lg:w-[92%] lg:px-8">
         {/* Row 1: Brand + Desktop Nav + LIVE Indicator */}
         <div className="flex items-center justify-between gap-4 py-3">

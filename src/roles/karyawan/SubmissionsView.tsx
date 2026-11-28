@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { compressImageForFirestore } from '../../firebase';
+import { ShiftSwapCalendar } from '../../shared/ShiftSwapCalendar';
 import type { LeaveRequest, ShiftCode, SubmissionSubTab } from '../../types/hris';
 import {
   calculateInclusiveDays,
@@ -22,7 +23,6 @@ import {
   resolveDivisionShiftRule,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
-
 interface SubmissionsViewProps {
   activeSubTab: SubmissionSubTab;
   onChangeSubTab: (sub: SubmissionSubTab) => void;
@@ -66,13 +66,13 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
   const [swTargetUid, setSwTargetUid] = useState<string>('');
   const [swReason, setSwReason] = useState('');
   const [peerBusyId, setPeerBusyId] = useState<string | null>(null);
+  const shiftSwapFormRef = useRef<HTMLElement | null>(null);
 
   const [exDate, setExDate] = useState('2026-12-31');
   const [exReason, setExReason] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
   if (!currentUser) return null;
 
   const myLeaves = leaves.filter((l) => l.uid === currentUser.uid);
@@ -661,12 +661,30 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
 
       {/* TAB 3: TUKAR SHIFT */}
       {activeSubTab === 'shift' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <section className="lg:col-span-5 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70">
-            <div className="flex items-center gap-2.5 mb-4">
-              <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
-              <h2 className="text-base font-extrabold text-[#0B2453]">Pengajuan Tukar Shift</h2>
-            </div>
+        <div className="space-y-5">
+          <ShiftSwapCalendar
+            selectedDate={swDate}
+            onSelectDate={(isoDate) => setSwDate(isoDate)}
+            selectedPartnerUid={swTargetUid}
+            onSelectPartner={({ date, colleagueUid, targetShift }) => {
+              setSwDate(date);
+              setSwTargetUid(colleagueUid);
+              if (targetShift) setSwToShift(targetShift);
+              shiftSwapFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }}
+            allowedShiftCodes={allowedShiftCodes}
+            myEffectiveShift={effectiveShift}
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <section
+              ref={shiftSwapFormRef}
+              className="lg:col-span-5 rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/70"
+            >
+              <div className="flex items-center gap-2.5 mb-4">
+                <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
+                <h2 className="text-base font-extrabold text-[#0B2453]">Pengajuan Tukar Shift</h2>
+              </div>
 
             <form onSubmit={handleShiftSwapSubmit} className="space-y-3.5">
               <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
@@ -705,11 +723,19 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none font-medium"
                 >
                   <option value="">-- Tanpa Rekan Spesifik (Langsung ke Atasan) --</option>
-                  {divisionColleagues.map((colleague) => (
-                    <option key={colleague.uid} value={colleague.uid}>
-                      {colleague.name} ({colleague.position})
-                    </option>
-                  ))}
+                  {divisionColleagues.map((colleague) => {
+                    const colShift = effectiveShiftForDate(
+                      colleague.uid,
+                      swDate,
+                      schedules,
+                      colleague.shiftCode
+                    );
+                    return (
+                      <option key={colleague.uid} value={colleague.uid}>
+                        {colleague.name} ({colleague.position}) — {shiftTemplateName(colShift)}
+                      </option>
+                    );
+                  })}
                 </select>
                 <div className="mt-1 text-[11px] text-slate-500 leading-relaxed bg-blue-50/60 border border-blue-200/60 p-2 rounded-lg">
                   💡 <strong>Alur 2 Tahap:</strong> Bila memilih rekan, rekan Anda harus
@@ -901,6 +927,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               )}
             </div>
           </section>
+          </div>
         </div>
       )}
 

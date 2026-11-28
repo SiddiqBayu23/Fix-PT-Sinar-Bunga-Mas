@@ -79,6 +79,13 @@
     --sbm-border: #CBD8EC;
     --sbm-border-subtle: #E2EAF6;
     --sbm-border-strong: #B0C4E0;
+
+    /* Navbar: header brand memakai palet navy yang sama dengan kartu hero;
+     * navigasi bawah mengikuti tema. */
+    --sbm-nav-from: #0D234D;
+    --sbm-nav-to: #102854;
+    --sbm-nav-border: #C69214;
+    --sbm-nav-bottom: rgb(255 255 255 / 0.94);
     --sbm-shadow-card:
       0 10px 28px rgba(20, 52, 110, 0.10),
       0 1px 2px rgba(20, 52, 110, 0.07),
@@ -136,6 +143,13 @@
     --sbm-border: rgb(148 197 255 / 0.24);
     --sbm-border-subtle: rgb(148 197 255 / 0.14);
     --sbm-border-strong: rgb(186 230 253 / 0.38);
+
+    /* Navbar: header memakai navy yang sama dengan kartu hero (bukan lebih terang),
+     * agar tidak terlihat sebagai blok warna terpisah. */
+    --sbm-nav-from: #06122A;
+    --sbm-nav-to: #0C2044;
+    --sbm-nav-border: #C99A1F;
+    --sbm-nav-bottom: rgb(8 19 46 / 0.92);
     --sbm-shadow-card:
       0 10px 36px rgba(2, 6, 23, 0.52),
       inset 0 1px 0 rgba(255, 255, 255, 0.16),
@@ -200,34 +214,42 @@ html {
     .bg-\[\#FFF8E6\],
     .from-\[\#0A1E46\],
     .from-\[\#0B2453\],
-    header,
-    nav,
+    nav[aria-label="Navigasi bawah"],
     .modal-panel,
     .toast-enter {
       backdrop-filter: blur(18px) saturate(155%);
       -webkit-backdrop-filter: blur(18px) saturate(155%);
     }
 
+    /* Navbar atas: satu jalur warna untuk kedua tema.
+     * Sebelumnya header memakai gradasi token di mode terang tetapi ditimpa gradasi
+     * rgba() di mode gelap, sehingga bintang langit menembus navbar dan warnanya
+     * belang (biru tua di tengah, lebih terang di tepi); selektor `nav` global juga
+     * ikut menerapkan backdrop-filter saturate(155%) ke <nav> desktop sehingga area
+     * menu tampil lebih terang dibanding sisi kiri/kanan header. Sekarang header
+     * pekat, tanpa backdrop-filter pada header maupun <nav> desktop. */
     header {
+      background-color: var(--sbm-nav-from);
       background-image: linear-gradient(
         180deg,
-        rgba(10, 28, 70, 0.86) 0%,
-        rgba(19, 49, 108, 0.78) 100%
+        var(--sbm-nav-from) 0%,
+        var(--sbm-nav-to) 100%
       );
-      border-bottom-color: rgba(243, 202, 98, 0.75);
+      border-bottom-color: var(--sbm-nav-border);
       box-shadow:
-        0 10px 32px rgba(6, 18, 56, 0.32),
-        0 1px 20px rgba(243, 202, 98, 0.16),
+        0 10px 32px rgba(6, 18, 56, 0.28),
+        0 1px 20px rgba(243, 202, 98, 0.14),
         inset 0 -1px 0 rgba(255, 255, 255, 0.14);
     }
 
     .dark header {
+      background-color: var(--sbm-nav-from);
       background-image: linear-gradient(
         180deg,
-        rgba(7, 17, 42, 0.68) 0%,
-        rgba(14, 34, 78, 0.56) 100%
+        var(--sbm-nav-from) 0%,
+        var(--sbm-nav-to) 100%
       );
-      border-bottom-color: rgba(243, 202, 98, 0.58);
+      border-bottom-color: var(--sbm-nav-border);
       box-shadow:
         0 10px 34px rgba(2, 6, 23, 0.54),
         0 1px 22px rgba(243, 202, 98, 0.14),
@@ -235,14 +257,14 @@ html {
     }
 
     nav[aria-label="Navigasi bawah"] {
-      background-color: rgba(255, 255, 255, 0.92);
-      border-top-color: rgba(255, 255, 255, 0.85);
+      background-color: var(--sbm-nav-bottom);
+      border-top-color: var(--sbm-border);
       box-shadow: var(--sbm-shadow-nav);
     }
 
     .dark nav[aria-label="Navigasi bawah"] {
-      background-color: rgba(8, 19, 46, 0.68);
-      border-top-color: rgba(148, 197, 255, 0.28);
+      background-color: var(--sbm-nav-bottom);
+      border-top-color: var(--sbm-border);
       box-shadow: var(--sbm-shadow-nav);
     }
 
