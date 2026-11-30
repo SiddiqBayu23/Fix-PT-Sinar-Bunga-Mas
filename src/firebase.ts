@@ -69,13 +69,31 @@ export async function provisionEmployeeAccount(
 const CALLABLE_UNREACHABLE: Record<string, true> = {
   'functions/not-found': true,
   'functions/unavailable': true,
+  'functions/unimplemented': true,
   'functions/deadline-exceeded': true,
 };
 
 function isCallableUnreachable(error: unknown): boolean {
   if (error === null || typeof error !== 'object' || !('code' in error)) return false;
   const code: unknown = Reflect.get(error, 'code');
-  return typeof code === 'string' && CALLABLE_UNREACHABLE[code] === true;
+  if (typeof code !== 'string') return false;
+  if (CALLABLE_UNREACHABLE[code] === true) return true;
+  // Saat Cloud Function belum di-deploy (plan Spark / 404 tanpa header CORS),
+  // browser memblokir respons (status 0) dan SDK Firebase melempar `functions/internal`
+  // dengan pesan generik "internal" / "internal [0]" atau "Response is not valid JSON object.".
+  if (code === 'functions/internal') {
+    const msg =
+      'message' in error && typeof Reflect.get(error, 'message') === 'string'
+        ? String(Reflect.get(error, 'message')).trim()
+        : '';
+    return (
+      msg === '' ||
+      msg === 'internal' ||
+      /^internal\s*\[\d+\]$/i.test(msg) ||
+      msg === 'Response is not valid JSON object.'
+    );
+  }
+  return false;
 }
 
 const setEmployeeActiveCallable = httpsCallable<
@@ -99,6 +117,33 @@ export async function setEmployeeActiveAccount(uid: string, active: boolean): Pr
     if (!isCallableUnreachable(error)) throw error;
     console.warn(
       'Cloud Function setEmployeeActive tidak dapat dihubungi; akun login karyawan belum dikunci.',
+      error
+    );
+    return false;
+  }
+}
+
+const deleteEmployeeCallable = httpsCallable<
+  { uid: string },
+  { uid: string; deleted: boolean }
+>(functions, 'deleteEmployee');
+
+/**
+ * Menghapus akun user secara permanen lewat Cloud Function `deleteEmployee` (menghapus
+ * akun Firebase Auth + dokumen Firestore terkait).
+ *
+ * Mengembalikan `false` bila fungsi belum terpasang (project Spark): klien tetap dapat
+ * menghapus data kepegawaian di Firestore (gerbang login menutup akses akun tersebut),
+ * namun akun Firebase Auth belum terhapus hingga Cloud Function di-deploy.
+ */
+export async function deleteEmployeeAccount(uid: string): Promise<boolean> {
+  try {
+    await deleteEmployeeCallable({ uid });
+    return true;
+  } catch (error) {
+    if (!isCallableUnreachable(error)) throw error;
+    console.warn(
+      'Cloud Function deleteEmployee tidak dapat dihubungi; memakai penghapusan sisi klien.',
       error
     );
     return false;

@@ -5,6 +5,10 @@ import type {
   Division,
   DivisionShiftRule,
   Employee,
+  EmployeePayoutStatus,
+  InvoiceLineItem,
+  InvoiceSettings,
+  InvoiceSummary,
   LeaveRequest,
   OvertimeRequest,
   PayslipBreakdown,
@@ -12,6 +16,7 @@ import type {
   PayslipLineItem,
   PayrollSettings,
   ReportType,
+  SalaryAcuanTemplate,
   ScheduleEntry,
   UserPayrollConfig,
   ShiftCode,
@@ -21,14 +26,18 @@ import type {
   ShiftTemplateInput,
   ShiftTolerance,
   TodoTask,
+  UserRole,
   WibComponents,
 } from '../types/hris';
+
+export const MIN_ATTENDANCE_RADIUS_METERS = 10;
+export const MAX_ATTENDANCE_RADIUS_METERS = 300;
 
 export const OFFICE_COORDS = {
   lat: -6.208763,
   lng: 106.845599,
   name: 'Kantor Pusat PT Sinar Bunga Mas, Jakarta',
-  maxRadiusMeters: 500,
+  maxRadiusMeters: 200,
 };
 
 export const DEFAULT_ATTENDANCE_LOCATION: AttendanceLocationSetting = {
@@ -92,7 +101,10 @@ export function normalizeAttendanceLocation(
     typeof raw?.radiusMeters === 'number' && Number.isFinite(raw.radiusMeters)
       ? Math.round(raw.radiusMeters)
       : DEFAULT_ATTENDANCE_LOCATION.radiusMeters;
-  const radiusMeters = Math.min(50_000, Math.max(10, radiusRaw));
+  const radiusMeters = Math.min(
+    MAX_ATTENDANCE_RADIUS_METERS,
+    Math.max(MIN_ATTENDANCE_RADIUS_METERS, radiusRaw)
+  );
   const enforceRadius =
     typeof raw?.enforceRadius === 'boolean'
       ? raw.enforceRadius
@@ -126,6 +138,94 @@ export function validateAttendanceRadius(
     };
   }
   return { ok: true };
+}
+
+/**
+ * Memvalidasi koordinat GPS (lat/lng) dan jarak terhadap titik lokasi presensi yang ditetapkan Admin.
+ */
+export function validateAttendanceCoordinates(
+  lat: number,
+  lng: number,
+  setting: AttendanceLocationSetting
+): { ok: true; distanceMeters: number } | { ok: false; error: string } {
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    return { ok: false, error: 'Koordinat GPS perangkat tidak valid.' };
+  }
+  if (setting.enforceRadius && lat === 0 && lng === 0) {
+    return { ok: false, error: 'Koordinat GPS (0, 0) tidak sah. Aktifkan izin lokasi GPS perangkat.' };
+  }
+  const distanceMeters = calculateDistanceMeters(lat, lng, setting.lat, setting.lng);
+  const check = validateAttendanceRadius(distanceMeters, setting);
+  if (!check.ok) return check;
+  return { ok: true, distanceMeters };
+}
+
+/**
+ * Mengekstrak koordinat Latitude & Longitude serta nama tempat dari URL Google Maps
+ * atau teks koordinat langsung (mis. "-6.208763, 106.845599").
+ */
+export function parseGoogleMapsCoordinateInput(
+  raw: string
+): { lat: number; lng: number; extractedName?: string } | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  let extractedName: string | undefined;
+  const placeMatch = /\/maps\/place\/([^/@?]+)/i.exec(text);
+  if (placeMatch && placeMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+      if (decoded.length >= 2 && !/^[-+]?\d/.test(decoded)) {
+        extractedName = decoded.slice(0, 160);
+      }
+    } catch {
+      // Abaikan jika gagal decode URI
+    }
+  }
+
+  // 1. Pola !3d<lat>!4d<lng> pada URL Google Maps (titik pin bangunan/tempat yang paling presisi)
+  const bangMatch = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (bangMatch) {
+    const lat = Number(bangMatch[1]);
+    const lng = Number(bangMatch[2]);
+    if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180) {
+      return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), extractedName };
+    }
+  }
+
+  // 2. Pola @<lat>,<lng> pada URL Google Maps
+  const atMatch = /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180) {
+      return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), extractedName };
+    }
+  }
+
+  // 3. Pola query parameter ?q=<lat>,<lng> atau ll=<lat>,<lng> atau center=<lat>,<lng> atau destination=<lat>,<lng>
+  const queryMatch = /(?:[?&](?:q|query|ll|center|destination|sll)=)(-?\d+(?:\.\d+)?)(?:%2C|,)\s*(-?\d+(?:\.\d+)?)/i.exec(
+    text
+  );
+  if (queryMatch) {
+    const lat = Number(queryMatch[1]);
+    const lng = Number(queryMatch[2]);
+    if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180) {
+      return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)), extractedName };
+    }
+  }
+
+  // 4. Pola koordinat langsung: "-6.208763, 106.845599" atau "(-6.208763, 106.845599)"
+  const rawCoordMatch = /^\s*\(?(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\)?\s*$/.exec(text);
+  if (rawCoordMatch) {
+    const lat = Number(rawCoordMatch[1]);
+    const lng = Number(rawCoordMatch[2]);
+    if (Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180) {
+      return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+    }
+  }
+
+  return null;
 }
 
 export const SHIFT_TEMPLATES: Record<ShiftCode, ShiftTemplate> = {
@@ -1270,6 +1370,157 @@ export function calculateOvertimeEstimate(
 /** Jumlah hari kerja standar per bulan untuk membagi target gaji bulanan menjadi gaji per absen. */
 export const DEFAULT_WORK_DAYS_TARGET = 26;
 
+const SHORT_INDONESIAN_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+export const DEFAULT_INVOICE_SETTINGS: InvoiceSettings = {
+  vendorName: 'PT. Sinar Bunga Mas',
+  vendorAddress: 'Kalibata Utara IV No 46 RT 006 RW 002 Kalibata Pancoran Jakarta Selatan DKI Jakarta 12760',
+  vendorEmail: 'bussiness@sinarbungamas.co.id',
+  vendorPhone: '0878-9996-4440 & 0813-1038-107',
+  vendorNpwp: '1000000005792990',
+  vendorSignatoryName: 'Reza Dwi Rukmono',
+  vendorSignatoryTitle: 'Direktur',
+  clientName: 'PT. Internet Mulia Untuk Negeri',
+  clientAttn: 'Attn : Finance Dept',
+  clientAddress: 'Jl. Jangli Dalam No. 29, Semarang',
+  clientNpwp: '0423929769517000',
+  invoiceNumber: 'SBUM004',
+  invoiceDate: '',
+  termOfPayment: '3 days',
+  jobNumber: 'Nomor 165/12/PKS/IMUN/V/026 Tanggal 18/05/2026',
+  managementFeeRate: 0.08,
+  useDppNilaiLain: true,
+  dppRatioNumerator: 11,
+  dppRatioDenominator: 12,
+  ppnRate: 0.12,
+  pph23Rate: 0.02,
+  pph23Basis: 'managementFee',
+  employerBpjsKesRate: 0.04,
+  employerBpjsTkRate: 0.0624,
+  includeBpuInMainInvoice: false,
+};
+
+/** Template Acuan Gaji bawaan sesuai dokumen Acuan Gaji Project Nexa (Titan). */
+export const DEFAULT_ACUAN_GAJI_TEMPLATES: SalaryAcuanTemplate[] = [
+  {
+    id: 'acuan_spv_srg',
+    name: 'SPV Sales Semarang',
+    branch: 'Semarang',
+    baseSalary: 3454827,
+    mealAllowance: 500000,
+    positionAllowance: 100173,
+    bpjsBaseAmount: 3701709,
+    employeeBpjsKesRate: 0.01,
+    employeeBpjsTkRate: 0.03,
+    employerBpjsActive: true,
+    bpjsBpuAmount: 0,
+  },
+  {
+    id: 'acuan_spv_tgl',
+    name: 'SPV Sales Tegal',
+    branch: 'Tegal',
+    baseSalary: 3354827,
+    mealAllowance: 500000,
+    positionAllowance: 100173,
+    bpjsBaseAmount: 2484162,
+    employeeBpjsKesRate: 0.01,
+    employeeBpjsTkRate: 0.03,
+    employerBpjsActive: true,
+    bpjsBpuAmount: 0,
+  },
+  {
+    id: 'acuan_spv_pkl',
+    name: 'SPV Sales Pekalongan',
+    branch: 'Pekalongan',
+    baseSalary: 3354827,
+    mealAllowance: 500000,
+    positionAllowance: 100173,
+    bpjsBaseAmount: 2633700,
+    employeeBpjsKesRate: 0.01,
+    employeeBpjsTkRate: 0.03,
+    employerBpjsActive: true,
+    bpjsBpuAmount: 0,
+  },
+  {
+    id: 'acuan_spv_sltg',
+    name: 'SPV Sales Salatiga',
+    branch: 'Salatiga',
+    baseSalary: 3254827,
+    mealAllowance: 500000,
+    positionAllowance: 100173,
+    bpjsBaseAmount: 2698273,
+    employeeBpjsKesRate: 0.01,
+    employeeBpjsTkRate: 0.03,
+    employerBpjsActive: true,
+    bpjsBpuAmount: 0,
+  },
+  {
+    id: 'acuan_spv_pati',
+    name: 'SPV Sales Pati',
+    branch: 'Pati',
+    baseSalary: 3254827,
+    mealAllowance: 500000,
+    positionAllowance: 100173,
+    bpjsBaseAmount: 2485000,
+    employeeBpjsKesRate: 0.01,
+    employeeBpjsTkRate: 0.03,
+    employerBpjsActive: true,
+    bpjsBpuAmount: 0,
+  },
+  {
+    id: 'acuan_dse_srg',
+    name: 'DSE Semarang',
+    branch: 'Semarang',
+    baseSalary: 2400000,
+    mealAllowance: 0,
+    positionAllowance: 0,
+    bpjsBaseAmount: 1000000,
+    employeeBpjsKesRate: 0,
+    employeeBpjsTkRate: 0,
+    employerBpjsActive: false,
+    bpjsBpuAmount: 16800,
+  },
+  {
+    id: 'acuan_dse_tgl_pkl',
+    name: 'DSE Tegal & Pekalongan',
+    branch: 'Tegal / Pekalongan',
+    baseSalary: 2300000,
+    mealAllowance: 0,
+    positionAllowance: 0,
+    bpjsBaseAmount: 1000000,
+    employeeBpjsKesRate: 0,
+    employeeBpjsTkRate: 0,
+    employerBpjsActive: false,
+    bpjsBpuAmount: 16800,
+  },
+  {
+    id: 'acuan_dse_sltg_pati',
+    name: 'DSE Salatiga & Pati',
+    branch: 'Salatiga / Pati',
+    baseSalary: 2200000,
+    mealAllowance: 0,
+    positionAllowance: 0,
+    bpjsBaseAmount: 1000000,
+    employeeBpjsKesRate: 0,
+    employeeBpjsTkRate: 0,
+    employerBpjsActive: false,
+    bpjsBpuAmount: 16800,
+  },
+];
+
 /** Menghasilkan daftar periode slip gaji terbaru (bulan berjalan + beberapa bulan sebelumnya). */
 export function buildRecentPayslipPeriods(
   year: number,
@@ -1297,21 +1548,172 @@ export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   overtimeRateMode: 'perJam',
   overtimeHourlyMultiplier: 1.5,
   overtimeSessionRate: 50000,
+  periodMode: 'calendar',
+  cutoffStartDay: 18,
+  workDaysTargetMode: 'fixed',
+  defaultWorkDaysTarget: DEFAULT_WORK_DAYS_TARGET,
+  holidaysCount: 0,
+  capAtTargetDays: true,
+  excludeRejectedAttendance: true,
+  requireValidatedAttendance: false,
+  requireClockOutForPay: false,
+  invoiceSettings: DEFAULT_INVOICE_SETTINGS,
+  salaryTemplates: DEFAULT_ACUAN_GAJI_TEMPLATES,
 };
+
+/** Menggabungkan pengaturan payroll dari penyimpanan agar field bersarang selalu lengkap. */
+export function mergePayrollSettings(raw?: Partial<PayrollSettings> | null): PayrollSettings {
+  const invoiceSettings: InvoiceSettings = {
+    ...DEFAULT_INVOICE_SETTINGS,
+    ...(raw?.invoiceSettings ?? {}),
+  };
+  const salaryTemplates =
+    Array.isArray(raw?.salaryTemplates) && raw.salaryTemplates.length > 0
+      ? raw.salaryTemplates
+      : DEFAULT_ACUAN_GAJI_TEMPLATES;
+  return {
+    ...DEFAULT_PAYROLL_SETTINGS,
+    ...(raw ?? {}),
+    invoiceSettings,
+    salaryTemplates,
+  };
+}
+
+/** Preset aturan payroll standar Project Nexa (Cut-Off tgl 18-17, 6 HK Senin-Sabtu, Cap 100%, tanpa denda telat). */
+export function buildOutsourcingPayrollPreset(current?: PayrollSettings): Partial<PayrollSettings> {
+  return {
+    periodMode: 'cutoff',
+    cutoffStartDay: 18,
+    workDaysTargetMode: 'sixDaySchedule',
+    defaultWorkDaysTarget: 26,
+    holidaysCount: current?.holidaysCount ?? 0,
+    capAtTargetDays: true,
+    excludeRejectedAttendance: true,
+    requireValidatedAttendance: false,
+    requireClockOutForPay: false,
+    bpjsKesehatanRate: 0,
+    bpjsKetenagakerjaanRate: 0,
+    lateDeductionPerMinute: 0,
+  };
+}
+
+/**
+ * Menghitung jumlah hari kerja (Senin-Sabtu, Minggu libur) antara dua tanggal YYYY-MM-DD
+ * inklusif — setara rumus Excel `=NETWORKDAYS.INTL(start, end, "0000001") - holidaysCount`.
+ */
+export function countSixDayWorkWeekDays(
+  startDate: string,
+  endDate: string,
+  holidaysCount = 0
+): number {
+  if (!isValidIsoDateString(startDate) || !isValidIsoDateString(endDate)) {
+    return DEFAULT_WORK_DAYS_TARGET;
+  }
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return DEFAULT_WORK_DAYS_TARGET;
+  }
+  let count = 0;
+  for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+    const day = new Date(ms).getUTCDay();
+    if (day !== 0) count += 1; // 0 = Minggu libur; Senin-Sabtu dihitung
+  }
+  const holidays = Math.max(0, Math.round(holidaysCount || 0));
+  return Math.max(1, count - holidays);
+}
+
+function formatShortIndoDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return `${d} ${SHORT_INDONESIAN_MONTHS[m - 1] ?? ''} ${y}`;
+}
+
+export interface PayrollPeriodRange {
+  periodKey: string;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  rangeLabel: string;
+  standardSixDayWorkDays: number;
+}
+
+/**
+ * Menghitung rentang tanggal awal–akhir untuk suatu periode `YYYY-MM` berdasarkan mode
+ * kalender (tgl 1 s.d. akhir bulan) atau cut-off (mis. tgl 18 bulan lalu s.d. tgl 17 bulan ini).
+ */
+export function resolvePayrollPeriodRange(
+  periodKey: string,
+  periodLabel: string,
+  settings: Partial<PayrollSettings> = DEFAULT_PAYROLL_SETTINGS
+): PayrollPeriodRange {
+  const match = /^(\d{4})-(\d{2})$/.exec(periodKey.trim());
+  const nowWib = getWibComponents();
+  const year = match ? Number(match[1]) : nowWib.year;
+  const month = match ? Number(match[2]) : nowWib.month + 1;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const lastDayOfMonth = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+  const mode = settings.periodMode ?? 'calendar';
+  const rawCutoff = Math.round(Number(settings.cutoffStartDay ?? 18));
+  const cutoffDay = Number.isFinite(rawCutoff) ? Math.min(28, Math.max(1, rawCutoff)) : 18;
+
+  let startDate: string;
+  let endDate: string;
+
+  if (mode === 'cutoff' && cutoffDay > 1) {
+    const prevDate = new Date(Date.UTC(year, month - 2, 1));
+    const prevYear = prevDate.getUTCFullYear();
+    const prevMonth = prevDate.getUTCMonth() + 1;
+    const clampedStart = Math.min(cutoffDay, lastDayOfMonth(prevYear, prevMonth));
+    const clampedEnd = Math.min(cutoffDay - 1, lastDayOfMonth(year, month));
+    startDate = `${prevYear}-${pad(prevMonth)}-${pad(clampedStart)}`;
+    endDate = `${year}-${pad(month)}-${pad(clampedEnd)}`;
+  } else {
+    startDate = `${year}-${pad(month)}-01`;
+    endDate = `${year}-${pad(month)}-${pad(lastDayOfMonth(year, month))}`;
+  }
+
+  const standardSixDayWorkDays = countSixDayWorkWeekDays(
+    startDate,
+    endDate,
+    settings.holidaysCount ?? 0
+  );
+  const rangeLabel = `${formatShortIndoDate(startDate)} – ${formatShortIndoDate(endDate)}`;
+
+  return {
+    periodKey,
+    periodLabel,
+    startDate,
+    endDate,
+    rangeLabel,
+    standardSixDayWorkDays,
+  };
+}
 
 /** Menggabungkan pengaturan payroll global dengan override khusus satu karyawan. */
 export function resolveEffectivePayrollSettings(
   globalSettings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
-  userConfig?: Partial<UserPayrollConfig>
+  userConfig?: Partial<UserPayrollConfig>,
+  periodRange?: PayrollPeriodRange
 ): { settings: PayrollSettings; workDaysTarget: number } {
-  const rawTarget = Math.round(Number(userConfig?.workDaysTarget ?? DEFAULT_WORK_DAYS_TARGET));
+  const globalDefault =
+    globalSettings.workDaysTargetMode === 'sixDaySchedule' && periodRange
+      ? periodRange.standardSixDayWorkDays
+      : Math.min(
+          31,
+          Math.max(1, Math.round(Number(globalSettings.defaultWorkDaysTarget ?? DEFAULT_WORK_DAYS_TARGET)))
+        );
+
+  const userRaw = userConfig?.workDaysTarget;
+  const parsedUser = userRaw !== undefined && userRaw !== null ? Math.round(Number(userRaw)) : 0;
   const workDaysTarget =
-    Number.isFinite(rawTarget) && rawTarget >= 1 && rawTarget <= 31
-      ? rawTarget
-      : DEFAULT_WORK_DAYS_TARGET;
+    Number.isFinite(parsedUser) && parsedUser >= 1 && parsedUser <= 31 ? parsedUser : globalDefault;
+
   return {
     workDaysTarget,
     settings: {
+      ...globalSettings,
       bpjsKesehatanRate: userConfig?.bpjsKesehatanRate ?? globalSettings.bpjsKesehatanRate,
       bpjsKetenagakerjaanRate:
         userConfig?.bpjsKetenagakerjaanRate ?? globalSettings.bpjsKetenagakerjaanRate,
@@ -1419,21 +1821,33 @@ function formatRatePercent(rate: number): string {
   return `${Number(percent.toFixed(2))}%`;
 }
 
-/** Menghitung nilai proporsional berdasar kehadiran: 0 bila tidak hadir, penuh bila tepat target. */
+/**
+ * Menghitung nilai proporsional berdasar kehadiran: 0 bila tidak hadir,
+ * dibatasi maksimal 100% (MIN(attendanceDays, workDaysTarget)) bila `capAtTargetDays = true`.
+ */
 function prorateByAttendance(
   monthlyAmount: number,
   attendanceDays: number,
-  workDaysTarget: number
+  workDaysTarget: number,
+  capAtTargetDays = true
 ): number {
-  if (attendanceDays <= 0 || monthlyAmount <= 0) return 0;
-  if (attendanceDays === workDaysTarget) return Math.round(monthlyAmount);
-  return Math.round((monthlyAmount * attendanceDays) / workDaysTarget);
+  if (attendanceDays <= 0 || monthlyAmount <= 0 || workDaysTarget <= 0) return 0;
+  const effectiveDays = capAtTargetDays ? Math.min(attendanceDays, workDaysTarget) : attendanceDays;
+  if (effectiveDays === workDaysTarget) return Math.round(monthlyAmount);
+  return Math.round((monthlyAmount * effectiveDays) / workDaysTarget);
 }
 
+export const PAYOUT_STATUS_LABELS: Record<EmployeePayoutStatus, string> = {
+  active: 'Aktif (Dibayarkan)',
+  resign_paid: 'Resign — Dicairkan',
+  resign_hold: 'Resign — Hold (Ditahan)',
+  batal_join: 'Batal Join',
+};
+
 /**
- * Menghitung rincian slip gaji bulanan berdasarkan kehadiran aktual karyawan di kantor
- * (proporsional per absen terhadap target hari kerja, bawaan 26 hari), lembur disetujui,
- * potongan BPJS, keterlambatan, serta komponen khusus per karyawan.
+ * Menghitung rincian slip gaji berdasarkan kehadiran aktual karyawan (sesuai periode
+ * kalender atau cut-off mis. 18–17), validasi HRD, lembur disetujui, potongan BPJS,
+ * keterlambatan, penyesuaian BOS, serta komponen khusus per karyawan.
  */
 export function calculatePayslip(
   employee: Employee,
@@ -1445,22 +1859,44 @@ export function calculatePayslip(
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
   userConfig?: Partial<UserPayrollConfig>
 ): PayslipBreakdown {
+  const periodRange = resolvePayrollPeriodRange(periodKey, periodLabel, settings);
   const { settings: effectiveSettings, workDaysTarget } = resolveEffectivePayrollSettings(
     settings,
-    userConfig
+    userConfig,
+    periodRange
   );
-  const rawEmpAttendance = attendanceRecords.filter(
-    (r) => r.uid === employee.uid && r.date.startsWith(periodKey)
-  );
+
+  const excludeRejected = effectiveSettings.excludeRejectedAttendance ?? true;
+  const requireValidated = effectiveSettings.requireValidatedAttendance ?? false;
+  const requireClockOut = effectiveSettings.requireClockOutForPay ?? false;
+  const capAtTarget = effectiveSettings.capAtTargetDays ?? true;
+
+  const rawEmpAttendance = attendanceRecords.filter((r) => {
+    if (r.uid !== employee.uid) return false;
+    if (r.date < periodRange.startDate || r.date > periodRange.endDate) return false;
+    if (excludeRejected && r.adminValidationStatus === 'Ditolak') return false;
+    if (requireValidated && r.adminValidationStatus !== 'Valid') return false;
+    if (requireClockOut && !r.clockOutTime) return false;
+    return true;
+  });
+
   const seenAttendanceDates = new Set<string>();
   const empAttendance = rawEmpAttendance.filter((r) => {
     if (seenAttendanceDates.has(r.date)) return false;
     seenAttendanceDates.add(r.date);
     return true;
   });
+
   const empOvertime = overtimeRequests.filter(
-    (o) => o.uid === employee.uid && o.status === 'Disetujui' && o.date.startsWith(periodKey)
+    (o) =>
+      o.uid === employee.uid &&
+      o.status === 'Disetujui' &&
+      o.date >= periodRange.startDate &&
+      o.date <= periodRange.endDate
   );
+
+  const payoutStatus: EmployeePayoutStatus = userConfig?.payoutStatus ?? 'active';
+  const isHeldOrCancelled = payoutStatus === 'resign_hold' || payoutStatus === 'batal_join';
 
   const attendanceDays = empAttendance.length;
   const dailyBaseRate = Math.round(employee.baseSalary / workDaysTarget);
@@ -1468,37 +1904,48 @@ export function calculatePayslip(
     (employee.baseSalary + employee.positionAllowance + employee.mealTransportAllowance) /
       workDaysTarget
   );
-  const earnedBasePay = prorateByAttendance(employee.baseSalary, attendanceDays, workDaysTarget);
-  const earnedPositionAllowance = prorateByAttendance(
-    employee.positionAllowance,
-    attendanceDays,
-    workDaysTarget
-  );
-  const earnedMealAllowance = prorateByAttendance(
-    employee.mealTransportAllowance,
-    attendanceDays,
-    workDaysTarget
-  );
+
+  const earnedBasePay = isHeldOrCancelled
+    ? 0
+    : prorateByAttendance(employee.baseSalary, attendanceDays, workDaysTarget, capAtTarget);
+  const earnedPositionAllowance = isHeldOrCancelled
+    ? 0
+    : prorateByAttendance(employee.positionAllowance, attendanceDays, workDaysTarget, capAtTarget);
+  const earnedMealAllowance = isHeldOrCancelled
+    ? 0
+    : prorateByAttendance(employee.mealTransportAllowance, attendanceDays, workDaysTarget, capAtTarget);
 
   const overtimeHours = empOvertime.reduce((sum, item) => sum + item.hours, 0);
-  const overtimePay = empOvertime.reduce(
-    (sum, item) => sum + calculateOvertimePayForRequest(item, employee.baseSalary, effectiveSettings),
-    0
-  );
+  const overtimePay = isHeldOrCancelled
+    ? 0
+    : empOvertime.reduce(
+        (sum, item) => sum + calculateOvertimePayForRequest(item, employee.baseSalary, effectiveSettings),
+        0
+      );
   const lateMinutesTotal = empAttendance.reduce((sum, item) => sum + (item.lateMinutes || 0), 0);
+  const lateDeduction = isHeldOrCancelled
+    ? 0
+    : lateMinutesTotal * effectiveSettings.lateDeductionPerMinute;
 
-  const lateDeduction = lateMinutesTotal * effectiveSettings.lateDeductionPerMinute;
-  const hasActivity = attendanceDays > 0 || overtimePay > 0;
+  const bosAddition = isHeldOrCancelled ? 0 : Math.max(0, Math.round(userConfig?.bosAddition ?? 0));
+  const bosDeduction = isHeldOrCancelled ? 0 : Math.max(0, Math.round(userConfig?.bosDeduction ?? 0));
+  const bosNote = userConfig?.bosNote?.trim() || undefined;
+
+  const hasActivity = !isHeldOrCancelled && (attendanceDays > 0 || overtimePay > 0 || bosAddition > 0);
+  const bpjsBaseForEmployee =
+    userConfig?.bpjsBaseMode === 'custom' && (userConfig.bpjsCustomBase ?? 0) > 0
+      ? Number(userConfig.bpjsCustomBase)
+      : employee.baseSalary;
+
   const bpjsKesehatan = hasActivity
-    ? Math.round(employee.baseSalary * effectiveSettings.bpjsKesehatanRate)
+    ? Math.round(bpjsBaseForEmployee * effectiveSettings.bpjsKesehatanRate)
     : 0;
   const bpjsKetenagakerjaan = hasActivity
-    ? Math.round(employee.baseSalary * effectiveSettings.bpjsKetenagakerjaanRate)
+    ? Math.round(bpjsBaseForEmployee * effectiveSettings.bpjsKetenagakerjaanRate)
     : 0;
-  const { earnings: extraEarnings, deductions: extraDeductions } = resolvePayslipComponents(
-    employee,
-    components
-  );
+  const { earnings: extraEarnings, deductions: extraDeductions } = isHeldOrCancelled
+    ? { earnings: [], deductions: [] }
+    : resolvePayslipComponents(employee, components);
 
   const earnings: PayslipLineItem[] = [
     {
@@ -1531,6 +1978,14 @@ export function calculatePayslip(
       kind: 'earning',
     });
   }
+  if (bosAddition > 0) {
+    earnings.push({
+      code: 'BOS_ADD',
+      label: bosNote ? `Tambahan BOS (${bosNote})` : 'Tambahan BOS (Refund / Kurang Bayar)',
+      amount: bosAddition,
+      kind: 'earning',
+    });
+  }
   earnings.push(...extraEarnings);
 
   const deductions: PayslipLineItem[] = [];
@@ -1558,6 +2013,14 @@ export function calculatePayslip(
       kind: 'deduction',
     });
   }
+  if (bosDeduction > 0) {
+    deductions.push({
+      code: 'BOS_DED',
+      label: bosNote ? `Potongan BOS (${bosNote})` : 'Potongan BOS',
+      amount: bosDeduction,
+      kind: 'deduction',
+    });
+  }
   deductions.push(...extraDeductions);
 
   const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
@@ -1567,6 +2030,9 @@ export function calculatePayslip(
   return {
     periodLabel,
     periodKey,
+    periodRangeLabel: periodRange.rangeLabel,
+    periodStartDate: periodRange.startDate,
+    periodEndDate: periodRange.endDate,
     baseSalary: employee.baseSalary,
     positionAllowance: employee.positionAllowance,
     mealTransportAllowance: employee.mealTransportAllowance,
@@ -1586,9 +2052,187 @@ export function calculatePayslip(
     totalDeductions,
     netPay,
     attendanceDays,
+    payoutStatus,
+    bosAddition,
+    bosDeduction,
+    bosNote,
     earnings,
     deductions,
     overtimeRateMode: effectiveSettings.overtimeRateMode,
+  };
+}
+
+/**
+ * Menghitung rekap tagihan Invoice Klien Outsourcing (INV PAYROLL & INV IMUN) khusus Admin HRD.
+ * Mengikuti rumus panduan Nexa Titan:
+ * Total Biaya TK = Biaya Operasional Bruto + BPJS Kes Perusahaan (4%) + BPJS TK Perusahaan (6,24%) (+ BPU opsional)
+ * Management Fee = Total Biaya TK * managementFeeRate (8%)
+ * Subtotal = Total Biaya TK + Management Fee
+ * DPP Nilai Lain = Management Fee * (11/12) -> PPN 12% = DPP * 12%
+ * PPh 23 (2%) = Management Fee (atau Subtotal) * 2%
+ * Grand Total = Subtotal + PPN - PPh 23
+ */
+export function calculateClientInvoice(params: {
+  employees: Employee[];
+  periodKey: string;
+  periodLabel: string;
+  attendance: AttendanceRecord[];
+  overtimes: OvertimeRequest[];
+  components?: PayslipComponent[];
+  payrollSettings?: PayrollSettings;
+  userPayrollConfigs?: Record<string, Partial<UserPayrollConfig>>;
+}): InvoiceSummary {
+  const {
+    employees,
+    periodKey,
+    periodLabel,
+    attendance,
+    overtimes,
+    components = [],
+    payrollSettings = DEFAULT_PAYROLL_SETTINGS,
+    userPayrollConfigs = {},
+  } = params;
+
+  const mergedSettings = mergePayrollSettings(payrollSettings);
+  const invSettings = mergedSettings.invoiceSettings ?? DEFAULT_INVOICE_SETTINGS;
+  const periodRange = resolvePayrollPeriodRange(periodKey, periodLabel, mergedSettings);
+
+  const lines: InvoiceLineItem[] = [];
+  const excludedEmployees: InvoiceSummary['excludedEmployees'] = [];
+
+  for (const employee of employees) {
+    const cfg = userPayrollConfigs[employee.uid];
+    const payoutStatus: EmployeePayoutStatus = cfg?.payoutStatus ?? (employee.active ? 'active' : 'resign_hold');
+    const includeFlag = cfg?.includeInInvoice;
+
+    if (payoutStatus === 'resign_hold' || payoutStatus === 'batal_join') {
+      excludedEmployees.push({
+        employee,
+        payoutStatus,
+        reason: PAYOUT_STATUS_LABELS[payoutStatus],
+      });
+      continue;
+    }
+    if (includeFlag === false) {
+      excludedEmployees.push({
+        employee,
+        payoutStatus,
+        reason: 'Dikecualikan manual dari Invoice',
+      });
+      continue;
+    }
+
+    const slip = calculatePayslip(
+      employee,
+      periodKey,
+      periodLabel,
+      attendance,
+      overtimes,
+      components,
+      mergedSettings,
+      cfg
+    );
+
+    const bosDeduction = Math.max(0, Math.round(cfg?.bosDeduction ?? 0));
+    // Biaya Operasional di INV PAYROLL = total penerimaan bruto dikurangi potongan BOS (sebelum BPJS karyawan).
+    const operationalCost = Math.max(0, slip.grossPay - bosDeduction);
+
+    const employerBpjsActive = cfg?.employerBpjsActive ?? false;
+    const bpjsBaseAmount =
+      cfg?.bpjsBaseMode === 'custom' && (cfg.bpjsCustomBase ?? 0) > 0
+        ? Math.round(Number(cfg.bpjsCustomBase))
+        : employee.baseSalary;
+
+    const kesRate = cfg?.employerBpjsKesRate ?? invSettings.employerBpjsKesRate;
+    const tkRate = cfg?.employerBpjsTkRate ?? invSettings.employerBpjsTkRate;
+
+    const hasPayActivity = operationalCost > 0 || employerBpjsActive;
+    const employerBpjsKes =
+      employerBpjsActive && hasPayActivity ? Math.round(bpjsBaseAmount * kesRate) : 0;
+    const employerBpjsTk =
+      employerBpjsActive && hasPayActivity ? Math.round(bpjsBaseAmount * tkRate) : 0;
+    const bpjsBpu = Math.max(0, Math.round(cfg?.bpjsBpuAmount ?? 0));
+
+    const bpuInLine = invSettings.includeBpuInMainInvoice ? bpjsBpu : 0;
+    const totalEmployeeCost = operationalCost + employerBpjsKes + employerBpjsTk + bpuInLine;
+    const managementFee = Math.round(totalEmployeeCost * invSettings.managementFeeRate);
+    const totalBeforeTax = totalEmployeeCost + managementFee;
+
+    const dppLine = invSettings.useDppNilaiLain
+      ? (managementFee * invSettings.dppRatioNumerator) / Math.max(1, invSettings.dppRatioDenominator)
+      : managementFee;
+    const ppnAllocated = Math.round(dppLine * invSettings.ppnRate);
+    const pph23LineBase = invSettings.pph23Basis === 'subtotal' ? totalBeforeTax : managementFee;
+    const pph23Allocated = Math.round(pph23LineBase * invSettings.pph23Rate);
+    const totalLineInvoice = totalBeforeTax + ppnAllocated - pph23Allocated;
+
+    lines.push({
+      employee,
+      slip,
+      payoutStatus,
+      resignDate: cfg?.resignDate ?? '',
+      workBranch: cfg?.workBranch || employee.workRegion || employee.division,
+      poNumber: cfg?.poNumber ?? '',
+      operationalCost,
+      employerBpjsActive,
+      bpjsBaseAmount,
+      employerBpjsKes,
+      employerBpjsTk,
+      bpjsBpu,
+      totalEmployeeCost,
+      managementFee,
+      totalBeforeTax,
+      ppnAllocated,
+      pph23Allocated,
+      totalLineInvoice,
+    });
+  }
+
+  const totalOperationalCost = lines.reduce((sum, l) => sum + l.operationalCost, 0);
+  const totalEmployerBpjsKes = lines.reduce((sum, l) => sum + l.employerBpjsKes, 0);
+  const totalEmployerBpjsTk = lines.reduce((sum, l) => sum + l.employerBpjsTk, 0);
+  const totalBpuAll = lines.reduce((sum, l) => sum + l.bpjsBpu, 0);
+  const totalBpuInInvoice = invSettings.includeBpuInMainInvoice ? totalBpuAll : 0;
+  const totalBpuSeparate = invSettings.includeBpuInMainInvoice ? 0 : totalBpuAll;
+  const totalBiayaTenagaKerja =
+    totalOperationalCost + totalEmployerBpjsKes + totalEmployerBpjsTk + totalBpuInInvoice;
+
+  const managementFee = Math.round(totalBiayaTenagaKerja * invSettings.managementFeeRate);
+  const subtotalTagihan = totalBiayaTenagaKerja + managementFee;
+  const dppNilaiLain = invSettings.useDppNilaiLain
+    ? Math.round(
+        (managementFee * invSettings.dppRatioNumerator) / Math.max(1, invSettings.dppRatioDenominator)
+      )
+    : managementFee;
+  const ppnAmount = Math.round(dppNilaiLain * invSettings.ppnRate);
+  const pph23Base = invSettings.pph23Basis === 'subtotal' ? subtotalTagihan : managementFee;
+  const pph23Amount = Math.round(pph23Base * invSettings.pph23Rate);
+  const grandTotal = subtotalTagihan + ppnAmount - pph23Amount;
+  const totalEmployeeNetPay = lines.reduce((sum, l) => sum + l.slip.netPay, 0);
+
+  return {
+    periodKey,
+    periodLabel,
+    periodRangeLabel: periodRange.rangeLabel,
+    startDate: periodRange.startDate,
+    endDate: periodRange.endDate,
+    standardWorkDays: periodRange.standardSixDayWorkDays,
+    settings: invSettings,
+    lines,
+    excludedEmployees,
+    totalOperationalCost,
+    totalEmployerBpjsKes,
+    totalEmployerBpjsTk,
+    totalBpuInInvoice,
+    totalBpuSeparate,
+    totalBiayaTenagaKerja,
+    managementFee,
+    subtotalTagihan,
+    dppNilaiLain,
+    ppnAmount,
+    pph23Amount,
+    grandTotal,
+    totalEmployeeNetPay,
   };
 }
 
@@ -2146,6 +2790,54 @@ export function evaluateEmployeeLoginAccess(params: {
     reason: 'unregistered',
     message: UNREGISTERED_ACCOUNT_NOTICE,
   };
+}
+
+export type EmployeeDeletionDecision =
+  | { allowed: true }
+  | { allowed: false; reason: 'forbidden' | 'self' | 'bootstrap' | 'not_found'; message: string };
+
+/**
+ * Aturan penghapusan user oleh Admin HRD: hanya HRD yang boleh menghapus, dan akun
+ * sendiri serta administrator utama (bootstrap admin) tidak boleh dihapus.
+ */
+export function evaluateEmployeeDeletion(params: {
+  actorUid: string;
+  actorRole: UserRole | null | undefined;
+  target: Pick<Employee, 'uid' | 'email'> | null | undefined;
+  bootstrapAdminEmail: string;
+}): EmployeeDeletionDecision {
+  if (params.actorRole !== 'hrd') {
+    return {
+      allowed: false,
+      reason: 'forbidden',
+      message: 'Hanya Admin HRD yang dapat menghapus user.',
+    };
+  }
+  if (!params.target) {
+    return {
+      allowed: false,
+      reason: 'not_found',
+      message: 'User tidak ditemukan pada direktori.',
+    };
+  }
+  if (params.target.uid === params.actorUid) {
+    return {
+      allowed: false,
+      reason: 'self',
+      message: 'Akun Anda sendiri tidak bisa dihapus.',
+    };
+  }
+  if (
+    params.bootstrapAdminEmail &&
+    params.target.email.trim().toLowerCase() === params.bootstrapAdminEmail.trim().toLowerCase()
+  ) {
+    return {
+      allowed: false,
+      reason: 'bootstrap',
+      message: 'Akun administrator utama tidak bisa dihapus.',
+    };
+  }
+  return { allowed: true };
 }
 
 export const NO_SCHEDULE_ATTENDANCE_NOTICE =

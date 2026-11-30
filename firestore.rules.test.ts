@@ -376,6 +376,7 @@ test('Pengaturan lokasi & radius presensi (/appSettings): semua user terverifika
   assert.match(source, /allow get: if isVerified\(\);/);
   assert.match(source, /isAdmin\(\) &&\s*settingId == 'attendance_location'/);
   assert.match(source, /isValidAttendanceLocationSetting\(incoming\(\)\)/);
+  assert.match(rulesText, /data\.radiusMeters <= 300/);
 });
 
 test('Kebijakan tukar shift per divisi (/appSettings/shift_swap_policy): semua user baca, hanya HRD menulis', () => {
@@ -409,4 +410,22 @@ test('Absensi wajib punya jadwal kerja & hanya Admin/Supervisor dapat membuat ja
   assert.ok(appBlock, 'match block /appSettings tidak ditemukan');
   assert.match(appBlock![1], /settingId == 'shift_config'/);
   assert.match(appBlock![1], /isValidShiftConfigSetting\(incoming\(\)\)/);
+});
+
+test('Penghapusan user (/employees & /admins): Admin HRD boleh menghapus user lain, tetapi dilarang menghapus diri sendiri atau bootstrap admin', () => {
+  const empBlock = rulesText.match(/match \/employees\/\{employeeId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(empBlock, 'match block /employees tidak ditemukan');
+  const empDelete = empBlock![1].match(/allow delete:[\s\S]*?;/);
+  assert.ok(empDelete, 'allow delete pada /employees tidak ditemukan');
+  assert.match(empDelete![0], /\bisAdmin\(\)/);
+  assert.match(empDelete![0], /employeeId != request\.auth\.uid/);
+  assert.match(empDelete![0], /existing\(\)\.email != 'fikriramadhan998@gmail\.com'/);
+
+  const adminBlock = rulesText.match(/match \/admins\/\{adminId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(adminBlock, 'match block /admins tidak ditemukan');
+  const adminDelete = adminBlock![1].match(/allow delete:[\s\S]*?;/);
+  assert.ok(adminDelete, 'allow delete pada /admins tidak ditemukan');
+  assert.match(adminDelete![0], /\bisAdmin\(\)/);
+  assert.match(adminDelete![0], /adminId != request\.auth\.uid/);
+  assert.match(adminDelete![0], /existing\(\)\.email != 'fikriramadhan998@gmail\.com'/);
 });

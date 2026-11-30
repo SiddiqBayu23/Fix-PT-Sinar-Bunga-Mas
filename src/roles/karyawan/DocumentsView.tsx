@@ -10,6 +10,7 @@ import {
 import { useHris } from '../../context/HrisContext';
 import type { DocumentSubTab } from '../../types/hris';
 import {
+  PAYOUT_STATUS_LABELS,
   buildDefaultContractDocument,
   buildRecentPayslipPeriods,
   calculatePayslip,
@@ -129,6 +130,7 @@ export function DocumentsView({
                 </h1>
                 <p className="text-xs text-slate-500">
                   PT Sinar Bunga Mas &bull; Periode {payslip.periodLabel}
+                  {payslip.periodRangeLabel ? ` (${payslip.periodRangeLabel})` : ''}
                 </p>
               </div>
             </div>
@@ -158,6 +160,12 @@ export function DocumentsView({
           </div>
 
           {/* Employee Summary */}
+          {(payslip.payoutStatus === 'resign_hold' || payslip.payoutStatus === 'batal_join') && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs font-semibold text-amber-900">
+              Status Pencairan: <strong>{PAYOUT_STATUS_LABELS[payslip.payoutStatus]}</strong>.
+              Silakan hubungi Admin HRD untuk informasi pencairan gaji.
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-2xl bg-[#F8FAFD] border border-slate-200/70 p-4 text-xs">
             <div>
               <div className="text-slate-500">Nama</div>

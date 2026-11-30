@@ -1,6 +1,20 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import {
+  DEFAULT_ATTENDANCE_LOCATION,
+  MAX_ATTENDANCE_RADIUS_METERS,
+  MIN_ATTENDANCE_RADIUS_METERS,
+} from '../utils/hrisLogic';
+
+export type GoogleMapLayerType = 'm' | 'y' | 's' | 'p';
+
+const GOOGLE_LAYER_OPTIONS: Array<{ code: GoogleMapLayerType; label: string }> = [
+  { code: 'm', label: 'Peta Jalan' },
+  { code: 'y', label: 'Satelit + Label' },
+  { code: 's', label: 'Satelit' },
+  { code: 'p', label: 'Medan' },
+];
 
 interface AttendanceLocationMapProps {
   centerLat: number;
@@ -45,6 +59,14 @@ function createEmployeePinIcon(withinRadius: boolean): L.DivIcon {
   });
 }
 
+function buildGoogleTileLayer(layerType: GoogleMapLayerType): L.TileLayer {
+  return L.tileLayer(`https://{s}.google.com/vt/lyrs=${layerType}&hl=id&x={x}&y={y}&z={z}`, {
+    subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+    attribution: '&copy; Google Maps',
+    maxZoom: 20,
+  });
+}
+
 export function AttendanceLocationMap({
   centerLat,
   centerLng,
@@ -60,15 +82,27 @@ export function AttendanceLocationMap({
 }: AttendanceLocationMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const officeMarkerRef = useRef<L.Marker | null>(null);
   const radiusCircleRef = useRef<L.Circle | null>(null);
   const employeeMarkerRef = useRef<L.Marker | null>(null);
   const onChangeRef = useRef(onChangeCenter);
   const interactiveRef = useRef(interactive);
 
+  const [layerType, setLayerType] = useState<GoogleMapLayerType>('m');
+
   onChangeRef.current = onChangeCenter;
   interactiveRef.current = interactive;
 
+  const safeRadiusMeters = Math.min(
+    MAX_ATTENDANCE_RADIUS_METERS,
+    Math.max(
+      MIN_ATTENDANCE_RADIUS_METERS,
+      Math.round(
+        Number.isFinite(radiusMeters) ? radiusMeters : DEFAULT_ATTENDANCE_LOCATION.radiusMeters
+      )
+    )
+  );
   const hasEmployeePin =
     typeof employeeLat === 'number' &&
     typeof employeeLng === 'number' &&
@@ -87,16 +121,14 @@ export function AttendanceLocationMap({
       attributionControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 19,
-    }).addTo(map);
+    const googleLayer = buildGoogleTileLayer(layerType).addTo(map);
+    tileLayerRef.current = googleLayer;
 
     const circle = L.circle([centerLat, centerLng], {
-      radius: radiusMeters,
+      radius: safeRadiusMeters,
       color: '#0B2453',
       fillColor: '#C69214',
-      fillOpacity: 0.16,
+      fillOpacity: 0.18,
       weight: 2,
     }).addTo(map);
 
@@ -129,11 +161,22 @@ export function AttendanceLocationMap({
       window.clearTimeout(timer);
       map.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       officeMarkerRef.current = null;
       radiusCircleRef.current = null;
       employeeMarkerRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (tileLayerRef.current) {
+      tileLayerRef.current.remove();
+    }
+    tileLayerRef.current = buildGoogleTileLayer(layerType).addTo(map);
+  }, [layerType]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -150,7 +193,7 @@ export function AttendanceLocationMap({
     }
 
     circle.setLatLng([centerLat, centerLng]);
-    circle.setRadius(radiusMeters);
+    circle.setRadius(safeRadiusMeters);
 
     if (hasEmployeePin && employeeLat !== undefined && employeeLng !== undefined) {
       const empIcon = createEmployeePinIcon(withinRadius);
@@ -166,7 +209,7 @@ export function AttendanceLocationMap({
           .bindPopup(employeeLabel);
       }
       const group = L.featureGroup([circle, employeeMarkerRef.current]);
-      map.fitBounds(group.getBounds().pad(0.2), { maxZoom: 17, animate: false });
+      map.fitBounds(group.getBounds().pad(0.2), { maxZoom: 18, animate: false });
     } else {
       if (employeeMarkerRef.current) {
         employeeMarkerRef.current.remove();
@@ -175,7 +218,7 @@ export function AttendanceLocationMap({
       if (interactive) {
         map.panTo([centerLat, centerLng], { animate: true });
       } else {
-        map.fitBounds(circle.getBounds().pad(0.25), { maxZoom: 17, animate: false });
+        map.fitBounds(circle.getBounds().pad(0.25), { maxZoom: 18, animate: false });
       }
     }
 
@@ -185,7 +228,7 @@ export function AttendanceLocationMap({
   }, [
     centerLat,
     centerLng,
-    radiusMeters,
+    safeRadiusMeters,
     centerLabel,
     hasEmployeePin,
     employeeLat,
@@ -197,11 +240,33 @@ export function AttendanceLocationMap({
 
   return (
     <div className="relative z-0 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+      {/* Pemilih Tampilan Google Maps (Jalan / Satelit / Hybrid / Medan) */}
+      <div className="bg-white/95 border-b border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-extrabold text-[#0B2453]">Tampilan Google Maps:</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {GOOGLE_LAYER_OPTIONS.map((opt) => (
+            <button
+              key={opt.code}
+              type="button"
+              onClick={() => setLayerType(opt.code)}
+              className={`h-6 px-2.5 rounded-lg text-[10px] font-extrabold border transition-colors cursor-pointer ${
+                layerType === opt.code
+                  ? 'bg-[#0B2453] text-white border-[#0B2453]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-[#C69214]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div
         ref={containerRef}
         className={`w-full ${heightClass} ${interactive ? 'cursor-crosshair' : ''}`}
         aria-label={centerLabel}
       />
+
       <div className="bg-white/95 border-t border-slate-200 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-slate-600">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1">
@@ -210,7 +275,7 @@ export function AttendanceLocationMap({
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#C69214]/40 border border-[#0B2453] inline-block" />
-            <span>Radius {radiusMeters} m</span>
+            <span>Radius {safeRadiusMeters} m</span>
           </span>
           {hasEmployeePin && (
             <span className="inline-flex items-center gap-1">
@@ -224,7 +289,9 @@ export function AttendanceLocationMap({
           )}
         </div>
         {interactive && (
-          <span className="text-[#0B2453] font-bold">Klik peta atau geser pin untuk pindah titik</span>
+          <span className="text-[#0B2453] font-bold">
+            Klik peta Google Maps atau geser pin untuk pindah titik
+          </span>
         )}
       </div>
     </div>

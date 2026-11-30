@@ -17,19 +17,23 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 import type {
   Employee,
+  EmployeePayoutStatus,
   OvertimeRateMode,
   PayslipComponent,
   UserPayrollConfig,
 } from '../../types/hris';
 import {
-  DEFAULT_WORK_DAYS_TARGET,
+  DEFAULT_ACUAN_GAJI_TEMPLATES,
+  addDaysToIsoDate,
   buildRecentPayslipPeriods,
   calculateOvertimePayForRequest,
   calculatePayslip,
   formatPayslipComponentBasis,
   formatRupiah,
   formatThousands,
+  mergePayrollSettings,
   resolveEffectivePayrollSettings,
+  resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
 
 interface AdminUserPayrollDetailPageProps {
@@ -77,8 +81,11 @@ export function AdminUserPayrollDetailPage({
     wibNow,
   } = useHris();
 
+  const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
+  const salaryTemplates = mergedSettings.salaryTemplates ?? DEFAULT_ACUAN_GAJI_TEMPLATES;
+
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 12),
     [wibNow.year, wibNow.month]
   );
   const [periodKey, setPeriodKey] = useState(initialPeriodKey);
@@ -88,10 +95,15 @@ export function AdminUserPayrollDetailPage({
       label: wibNow.periodLabel,
     };
 
+  const periodRange = useMemo(
+    () => resolvePayrollPeriodRange(selectedPeriod.key, selectedPeriod.label, mergedSettings),
+    [selectedPeriod.key, selectedPeriod.label, mergedSettings]
+  );
+
   const savedConfig = userPayrollConfigs[employee.uid];
   const { settings: savedEffectiveSettings, workDaysTarget: savedWorkDays } = useMemo(
-    () => resolveEffectivePayrollSettings(payrollSettings, savedConfig),
-    [payrollSettings, savedConfig]
+    () => resolveEffectivePayrollSettings(mergedSettings, savedConfig, periodRange),
+    [mergedSettings, savedConfig, periodRange]
   );
 
   const [baseSalaryInput, setBaseSalaryInput] = useState(String(employee.baseSalary ?? 0));
@@ -101,7 +113,7 @@ export function AdminUserPayrollDetailPage({
   const [mealAllowanceInput, setMealAllowanceInput] = useState(
     String(employee.mealTransportAllowance ?? 0)
   );
-  const [workDaysInput, setWorkDaysInput] = useState(String(savedWorkDays));
+  const [workDaysInput, setWorkDaysInput] = useState(String(savedConfig?.workDaysTarget ?? 0));
   const [bpjsKesPercent, setBpjsKesPercent] = useState(
     String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100)
   );
@@ -120,13 +132,39 @@ export function AdminUserPayrollDetailPage({
   const [overtimeSessionRateInput, setOvertimeSessionRateInput] = useState(
     String(savedEffectiveSettings.overtimeSessionRate)
   );
+  const [payoutStatus, setPayoutStatus] = useState<EmployeePayoutStatus>(
+    savedConfig?.payoutStatus ?? 'active'
+  );
+  const [resignDate, setResignDate] = useState(savedConfig?.resignDate ?? '');
+  const [workBranch, setWorkBranch] = useState(
+    savedConfig?.workBranch ?? employee.workRegion ?? ''
+  );
+  const [poNumber, setPoNumber] = useState(savedConfig?.poNumber ?? '');
+  const [bosAdditionInput, setBosAdditionInput] = useState(String(savedConfig?.bosAddition ?? 0));
+  const [bosDeductionInput, setBosDeductionInput] = useState(
+    String(savedConfig?.bosDeduction ?? 0)
+  );
+  const [bosNote, setBosNote] = useState(savedConfig?.bosNote ?? '');
+  const [includeInInvoice, setIncludeInInvoice] = useState(
+    savedConfig?.includeInInvoice ?? true
+  );
+  const [employerBpjsActive, setEmployerBpjsActive] = useState(
+    savedConfig?.employerBpjsActive ?? false
+  );
+  const [bpjsBaseMode, setBpjsBaseMode] = useState<'baseSalary' | 'custom'>(
+    savedConfig?.bpjsBaseMode ?? 'baseSalary'
+  );
+  const [bpjsCustomBaseInput, setBpjsCustomBaseInput] = useState(
+    String(savedConfig?.bpjsCustomBase ?? 0)
+  );
+  const [bpjsBpuInput, setBpjsBpuInput] = useState(String(savedConfig?.bpjsBpuAmount ?? 0));
 
   // Sinkron ulang bila berpindah user lain
   useEffect(() => {
     setBaseSalaryInput(String(employee.baseSalary ?? 0));
     setPositionAllowanceInput(String(employee.positionAllowance ?? 0));
     setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
-    setWorkDaysInput(String(savedWorkDays));
+    setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
@@ -135,7 +173,19 @@ export function AdminUserPayrollDetailPage({
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
     setOvertimeSessionRateInput(String(savedEffectiveSettings.overtimeSessionRate));
-  }, [employee, savedWorkDays, savedEffectiveSettings]);
+    setPayoutStatus(savedConfig?.payoutStatus ?? 'active');
+    setResignDate(savedConfig?.resignDate ?? '');
+    setWorkBranch(savedConfig?.workBranch ?? employee.workRegion ?? '');
+    setPoNumber(savedConfig?.poNumber ?? '');
+    setBosAdditionInput(String(savedConfig?.bosAddition ?? 0));
+    setBosDeductionInput(String(savedConfig?.bosDeduction ?? 0));
+    setBosNote(savedConfig?.bosNote ?? '');
+    setIncludeInInvoice(savedConfig?.includeInInvoice ?? true);
+    setEmployerBpjsActive(savedConfig?.employerBpjsActive ?? false);
+    setBpjsBaseMode(savedConfig?.bpjsBaseMode ?? 'baseSalary');
+    setBpjsCustomBaseInput(String(savedConfig?.bpjsCustomBase ?? 0));
+    setBpjsBpuInput(String(savedConfig?.bpjsBpuAmount ?? 0));
+  }, [employee, savedConfig, savedWorkDays, savedEffectiveSettings]);
 
   const [saving, setSaving] = useState(false);
 
@@ -149,20 +199,35 @@ export function AdminUserPayrollDetailPage({
   const draftBaseSalary = parseDigits(baseSalaryInput, 500_000_000);
   const draftPositionAllowance = parseDigits(positionAllowanceInput, 200_000_000);
   const draftMealAllowance = parseDigits(mealAllowanceInput, 100_000_000);
-  const draftWorkDays = Math.min(
-    31,
-    Math.max(1, parseDigits(workDaysInput, 31) || DEFAULT_WORK_DAYS_TARGET)
-  );
+  const rawWorkDaysOverride = Math.min(31, Math.max(0, parseDigits(workDaysInput, 31)));
 
   const draftUserConfig: UserPayrollConfig = {
-    workDaysTarget: draftWorkDays,
-    bpjsKesehatanRate: parseDecimal(bpjsKesPercent, 0, 100, 1) / 100,
-    bpjsKetenagakerjaanRate: parseDecimal(bpjsTkPercent, 0, 100, 2) / 100,
+    workDaysTarget: rawWorkDaysOverride,
+    bpjsKesehatanRate: parseDecimal(bpjsKesPercent, 0, 100, 0) / 100,
+    bpjsKetenagakerjaanRate: parseDecimal(bpjsTkPercent, 0, 100, 0) / 100,
     lateDeductionPerMinute: parseDigits(latePerMinuteInput, 1_000_000),
     overtimeRateMode: overtimeMode,
     overtimeHourlyMultiplier: parseDecimal(overtimeMultiplierInput, 0, 10, 1.5),
     overtimeSessionRate: parseDigits(overtimeSessionRateInput, 10_000_000),
+    payoutStatus,
+    resignDate,
+    workBranch: workBranch.trim(),
+    poNumber: poNumber.trim(),
+    bosAddition: parseDigits(bosAdditionInput, 500_000_000),
+    bosDeduction: parseDigits(bosDeductionInput, 500_000_000),
+    bosNote: bosNote.trim(),
+    includeInInvoice,
+    employerBpjsActive,
+    bpjsBaseMode,
+    bpjsCustomBase: parseDigits(bpjsCustomBaseInput, 500_000_000),
+    bpjsBpuAmount: parseDigits(bpjsBpuInput, 10_000_000),
   };
+
+  const { workDaysTarget: draftWorkDays } = useMemo(
+    () => resolveEffectivePayrollSettings(mergedSettings, draftUserConfig, periodRange),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mergedSettings, rawWorkDaysOverride, periodRange]
+  );
 
   const draftEmployee: Employee = {
     ...employee,
@@ -180,7 +245,7 @@ export function AdminUserPayrollDetailPage({
         attendance,
         overtimes,
         payslipComponents,
-        payrollSettings,
+        mergedSettings,
         draftUserConfig
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -190,28 +255,34 @@ export function AdminUserPayrollDetailPage({
       draftBaseSalary,
       draftPositionAllowance,
       draftMealAllowance,
-      draftWorkDays,
+      rawWorkDaysOverride,
       bpjsKesPercent,
       bpjsTkPercent,
       latePerMinuteInput,
       overtimeMode,
       overtimeMultiplierInput,
       overtimeSessionRateInput,
+      payoutStatus,
+      bosAdditionInput,
+      bosDeductionInput,
+      bosNote,
+      bpjsBaseMode,
+      bpjsCustomBaseInput,
       selectedPeriod.key,
       selectedPeriod.label,
       attendance,
       overtimes,
       payslipComponents,
-      payrollSettings,
+      mergedSettings,
     ]
   );
 
-  const dailyRateInputVal = Math.round(draftBaseSalary / draftWorkDays);
+  const dailyRateInputVal = Math.round(draftBaseSalary / Math.max(1, draftWorkDays));
   const dailyAllowanceRate = Math.round(
-    (draftPositionAllowance + draftMealAllowance) / draftWorkDays
+    (draftPositionAllowance + draftMealAllowance) / Math.max(1, draftWorkDays)
   );
   const hourlyOvertimePay = useMemo(() => {
-    const { settings } = resolveEffectivePayrollSettings(payrollSettings, draftUserConfig);
+    const { settings } = resolveEffectivePayrollSettings(mergedSettings, draftUserConfig, periodRange);
     return calculateOvertimePayForRequest({ hours: 1 }, draftBaseSalary, settings);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -219,14 +290,15 @@ export function AdminUserPayrollDetailPage({
     overtimeMode,
     overtimeMultiplierInput,
     overtimeSessionRateInput,
-    payrollSettings,
+    mergedSettings,
+    periodRange,
   ]);
 
   const isDirty =
     draftBaseSalary !== employee.baseSalary ||
     draftPositionAllowance !== employee.positionAllowance ||
     draftMealAllowance !== employee.mealTransportAllowance ||
-    draftWorkDays !== savedWorkDays ||
+    rawWorkDaysOverride !== (savedConfig?.workDaysTarget ?? 0) ||
     Math.abs(
       (draftUserConfig.bpjsKesehatanRate ?? 0) - savedEffectiveSettings.bpjsKesehatanRate
     ) > 0.0001 ||
@@ -240,7 +312,35 @@ export function AdminUserPayrollDetailPage({
       (draftUserConfig.overtimeHourlyMultiplier ?? 0) -
         savedEffectiveSettings.overtimeHourlyMultiplier
     ) > 0.001 ||
-    draftUserConfig.overtimeSessionRate !== savedEffectiveSettings.overtimeSessionRate;
+    draftUserConfig.overtimeSessionRate !== savedEffectiveSettings.overtimeSessionRate ||
+    payoutStatus !== (savedConfig?.payoutStatus ?? 'active') ||
+    resignDate !== (savedConfig?.resignDate ?? '') ||
+    workBranch.trim() !== (savedConfig?.workBranch ?? employee.workRegion ?? '') ||
+    poNumber.trim() !== (savedConfig?.poNumber ?? '') ||
+    (draftUserConfig.bosAddition ?? 0) !== (savedConfig?.bosAddition ?? 0) ||
+    (draftUserConfig.bosDeduction ?? 0) !== (savedConfig?.bosDeduction ?? 0) ||
+    bosNote.trim() !== (savedConfig?.bosNote ?? '') ||
+    includeInInvoice !== (savedConfig?.includeInInvoice ?? true) ||
+    employerBpjsActive !== (savedConfig?.employerBpjsActive ?? false) ||
+    bpjsBaseMode !== (savedConfig?.bpjsBaseMode ?? 'baseSalary') ||
+    (draftUserConfig.bpjsCustomBase ?? 0) !== (savedConfig?.bpjsCustomBase ?? 0) ||
+    (draftUserConfig.bpjsBpuAmount ?? 0) !== (savedConfig?.bpjsBpuAmount ?? 0);
+
+  const handleApplyAcuanTemplate = (tplId: string) => {
+    const tpl = salaryTemplates.find((t) => t.id === tplId);
+    if (!tpl) return;
+    setBaseSalaryInput(String(tpl.baseSalary));
+    setMealAllowanceInput(String(tpl.mealAllowance));
+    setPositionAllowanceInput(String(tpl.positionAllowance));
+    setWorkBranch(tpl.branch);
+    setBpjsKesPercent(String(Number((tpl.employeeBpjsKesRate * 100).toFixed(2))));
+    setBpjsTkPercent(String(Number((tpl.employeeBpjsTkRate * 100).toFixed(2))));
+    setEmployerBpjsActive(tpl.employerBpjsActive);
+    setBpjsBaseMode(tpl.employerBpjsActive && tpl.bpjsBaseAmount > 0 ? 'custom' : 'baseSalary');
+    setBpjsCustomBaseInput(String(tpl.bpjsBaseAmount));
+    setBpjsBpuInput(String(tpl.bpjsBpuAmount));
+    onShowToast(`Template "${tpl.name}" diterapkan ke pratinjau. Klik Simpan untuk menerapkan.`);
+  };
 
   // Simulasi cepat kehadiran & lembur
   const [simDaysInput, setSimDaysInput] = useState(String(draftWorkDays));
@@ -255,7 +355,7 @@ export function AdminUserPayrollDetailPage({
       nik: employee.nik,
       employeeName: employee.name,
       division: employee.division,
-      date: `${selectedPeriod.key}-${String(Math.min(28, idx + 1)).padStart(2, '0')}`,
+      date: addDaysToIsoDate(periodRange.startDate, idx),
       shiftCode: employee.shiftCode,
       clockInTime: '08:00:00',
       clockInPhotoVerified: true,
@@ -271,6 +371,7 @@ export function AdminUserPayrollDetailPage({
       clockOutAddress: '',
       workMinutes: 540,
       status: 'Selesai' as const,
+      adminValidationStatus: 'Valid' as const,
     }));
     const fakeOvertime =
       simOvertimeHours > 0
@@ -281,7 +382,7 @@ export function AdminUserPayrollDetailPage({
               nik: employee.nik,
               employeeName: employee.name,
               division: employee.division,
-              date: `${selectedPeriod.key}-01`,
+              date: periodRange.startDate,
               startTime: '17:00',
               endTime: '19:00',
               hours: simOvertimeHours,
@@ -300,7 +401,7 @@ export function AdminUserPayrollDetailPage({
       fakeAttendance,
       fakeOvertime,
       payslipComponents,
-      payrollSettings,
+      mergedSettings,
       draftUserConfig
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -310,16 +411,20 @@ export function AdminUserPayrollDetailPage({
     draftBaseSalary,
     draftPositionAllowance,
     draftMealAllowance,
-    draftWorkDays,
+    rawWorkDaysOverride,
     bpjsKesPercent,
     bpjsTkPercent,
     overtimeMode,
     overtimeMultiplierInput,
     overtimeSessionRateInput,
+    payoutStatus,
+    bosAdditionInput,
+    bosDeductionInput,
     selectedPeriod.key,
     selectedPeriod.label,
+    periodRange.startDate,
     payslipComponents,
-    payrollSettings,
+    mergedSettings,
     employee.uid,
   ]);
 
@@ -327,16 +432,26 @@ export function AdminUserPayrollDetailPage({
   const periodAttendance = useMemo(
     () =>
       attendance
-        .filter((r) => r.uid === employee.uid && r.date.startsWith(selectedPeriod.key))
+        .filter(
+          (r) =>
+            r.uid === employee.uid &&
+            r.date >= periodRange.startDate &&
+            r.date <= periodRange.endDate
+        )
         .sort((a, b) => b.date.localeCompare(a.date)),
-    [attendance, employee.uid, selectedPeriod.key]
+    [attendance, employee.uid, periodRange.startDate, periodRange.endDate]
   );
   const periodOvertimes = useMemo(
     () =>
       overtimes
-        .filter((o) => o.uid === employee.uid && o.date.startsWith(selectedPeriod.key))
+        .filter(
+          (o) =>
+            o.uid === employee.uid &&
+            o.date >= periodRange.startDate &&
+            o.date <= periodRange.endDate
+        )
         .sort((a, b) => b.date.localeCompare(a.date)),
-    [overtimes, employee.uid, selectedPeriod.key]
+    [overtimes, employee.uid, periodRange.startDate, periodRange.endDate]
   );
 
   const userSpecificComponents = useMemo(
@@ -357,7 +472,7 @@ export function AdminUserPayrollDetailPage({
     setBaseSalaryInput(String(employee.baseSalary ?? 0));
     setPositionAllowanceInput(String(employee.positionAllowance ?? 0));
     setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
-    setWorkDaysInput(String(savedWorkDays));
+    setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
@@ -366,6 +481,18 @@ export function AdminUserPayrollDetailPage({
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
     setOvertimeSessionRateInput(String(savedEffectiveSettings.overtimeSessionRate));
+    setPayoutStatus(savedConfig?.payoutStatus ?? 'active');
+    setResignDate(savedConfig?.resignDate ?? '');
+    setWorkBranch(savedConfig?.workBranch ?? employee.workRegion ?? '');
+    setPoNumber(savedConfig?.poNumber ?? '');
+    setBosAdditionInput(String(savedConfig?.bosAddition ?? 0));
+    setBosDeductionInput(String(savedConfig?.bosDeduction ?? 0));
+    setBosNote(savedConfig?.bosNote ?? '');
+    setIncludeInInvoice(savedConfig?.includeInInvoice ?? true);
+    setEmployerBpjsActive(savedConfig?.employerBpjsActive ?? false);
+    setBpjsBaseMode(savedConfig?.bpjsBaseMode ?? 'baseSalary');
+    setBpjsCustomBaseInput(String(savedConfig?.bpjsCustomBase ?? 0));
+    setBpjsBpuInput(String(savedConfig?.bpjsBpuAmount ?? 0));
   };
 
   const handleSave = async () => {
@@ -541,15 +668,33 @@ export function AdminUserPayrollDetailPage({
                   1. Pengaturan Gaji &amp; Hitungan Per Absen
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Gaji dibayarkan sesuai jumlah kehadiran di kantor. Ubah target bulanan atau tarif
-                  per absen untuk user ini.
+                  Periode aktif: <strong>{periodRange.rangeLabel}</strong> &bull; Standar 6 HK:{' '}
+                  <strong>{periodRange.standardSixDayWorkDays} hari</strong>.
                 </p>
               </div>
-              {isDirty && (
-                <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-[#FFF8E6] text-[#9B710D] border border-[#F3D88B]">
-                  Ada Perubahan
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Terapkan template acuan gaji"
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) handleApplyAcuanTemplate(e.target.value);
+                    e.target.value = '';
+                  }}
+                  className="h-9 rounded-xl border border-[#C69214] bg-[#FFFBEB] px-2.5 text-[11px] font-bold text-[#0B2453]"
+                >
+                  <option value="">-- Terapkan Acuan Gaji --</option>
+                  {salaryTemplates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      {tpl.name} ({formatRupiah(tpl.baseSalary)})
+                    </option>
+                  ))}
+                </select>
+                {isDirty && (
+                  <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-[#FFF8E6] text-[#9B710D] border border-[#F3D88B]">
+                    Ada Perubahan
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -572,18 +717,20 @@ export function AdminUserPayrollDetailPage({
 
               <label className="block space-y-1">
                 <span className="text-[11px] font-bold text-slate-600 block">
-                  Target Hari Kerja / Bulan
+                  Target Hari Kerja (0 = Standar)
                 </span>
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   max={31}
                   aria-label="Target hari kerja per bulan"
                   value={workDaysInput}
                   onChange={(e) => setWorkDaysInput(e.target.value)}
                   className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
                 />
-                <span className="text-[10px] text-slate-500 block">Bawaan: 26 hari kerja</span>
+                <span className="text-[10px] text-slate-500 block">
+                  Efektif: {draftWorkDays} hr (isi 26 jika Off 5x)
+                </span>
               </label>
 
               <label className="block space-y-1">
@@ -784,6 +931,152 @@ export function AdminUserPayrollDetailPage({
               </div>
             </div>
 
+            {/* Outsourcing: Status Payout, Penyesuaian BOS, & BPJS Perusahaan untuk Invoice */}
+            <div className="rounded-2xl bg-[#F8FAFD] border border-slate-200/80 p-4 space-y-3">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-[#0B2453]">
+                Pengaturan Outsourcing (Status Resign/Hold, Penyesuaian BOS &amp; Tagihan Invoice)
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Status Pencairan</span>
+                  <select
+                    value={payoutStatus}
+                    onChange={(e) => setPayoutStatus(e.target.value as EmployeePayoutStatus)}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453]"
+                  >
+                    <option value="active">Aktif (Dibayarkan)</option>
+                    <option value="resign_paid">Resign — Dicairkan</option>
+                    <option value="resign_hold">Resign — Hold (Ditahan)</option>
+                    <option value="batal_join">Batal Join (Rp 0)</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Cabang / Wilayah</span>
+                  <input
+                    type="text"
+                    placeholder="mis. Semarang / Pati"
+                    value={workBranch}
+                    onChange={(e) => setWorkBranch(e.target.value)}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Tanggal Resign</span>
+                  <input
+                    type="date"
+                    value={resignDate}
+                    onChange={(e) => setResignDate(e.target.value)}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Nomor PO (Invoice)</span>
+                  <input
+                    type="text"
+                    placeholder="Opsional"
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-emerald-700">Tambahan BOS / Refund (+)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(bosAdditionInput)}
+                    onChange={(e) => setBosAdditionInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-rose-700">Potongan BOS (−)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(bosDeductionInput)}
+                    onChange={(e) => setBosDeductionInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Catatan Penyesuaian</span>
+                  <input
+                    type="text"
+                    placeholder="mis. Refund / Cancel activation"
+                    value={bosNote}
+                    onChange={(e) => setBosNote(e.target.value)}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                <label className="flex items-center gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={employerBpjsActive}
+                    onChange={(e) => setEmployerBpjsActive(e.target.checked)}
+                    className="w-4 h-4 accent-[#0B2453]"
+                  />
+                  <span className="font-bold text-[#0B2453]">BPJS Perush. (4% + 6,24%)</span>
+                </label>
+
+                <label className="flex items-center gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={includeInInvoice}
+                    onChange={(e) => setIncludeInInvoice(e.target.checked)}
+                    className="w-4 h-4 accent-[#0B2453]"
+                  />
+                  <span className="font-bold text-[#0B2453]">Masuk Tagihan Invoice</span>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600">Dasar BPJS</span>
+                  <select
+                    value={bpjsBaseMode}
+                    onChange={(e) => setBpjsBaseMode(e.target.value as 'baseSalary' | 'custom')}
+                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
+                  >
+                    <option value="baseSalary">Gapok Karyawan</option>
+                    <option value="custom">UMK / Acuan Khusus</option>
+                  </select>
+                </label>
+
+                {bpjsBaseMode === 'custom' ? (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-slate-600">Nominal Acuan BPJS (Rp)</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousands(bpjsCustomBaseInput)}
+                      onChange={(e) => setBpjsCustomBaseInput(e.target.value.replace(/[^0-9]/g, ''))}
+                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                    />
+                  </label>
+                ) : (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-bold text-slate-600">Premi BPU DSE (Rp/bln)</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={formatThousands(bpjsBpuInput)}
+                      onChange={(e) => setBpjsBpuInput(e.target.value.replace(/[^0-9]/g, ''))}
+                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                    />
+                  </label>
+                )}
+              </div>
+            </div>
+
             <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-slate-100">
               {isDirty && (
                 <button
@@ -961,7 +1254,7 @@ export function AdminUserPayrollDetailPage({
                     Rincian Slip Gaji
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    {employee.name} &bull; {selectedPeriod.label}
+                    {employee.name} &bull; {slip.periodRangeLabel ?? selectedPeriod.label}
                   </p>
                 </div>
               </div>

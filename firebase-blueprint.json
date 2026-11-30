@@ -840,7 +840,7 @@
         "name": { "type": "string", "minLength": 2, "maxLength": 160 },
         "lat": { "type": "number", "minimum": -90, "maximum": 90 },
         "lng": { "type": "number", "minimum": -180, "maximum": 180 },
-        "radiusMeters": { "type": "number", "minimum": 10, "maximum": 50000 },
+        "radiusMeters": { "type": "number", "minimum": 10, "maximum": 300 },
         "enforceRadius": { "type": "boolean" },
         "updatedBy": { "type": "string", "maxLength": 100 },
         "updatedAt": { "type": "string", "format": "date-time" }

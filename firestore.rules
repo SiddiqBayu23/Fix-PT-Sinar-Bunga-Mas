@@ -499,7 +499,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
         data.lat is number && data.lat >= -90 && data.lat <= 90 &&
         data.lng is number && data.lng >= -180 && data.lng <= 180 &&
-        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 50000 &&
+        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 300 &&
         data.enforceRadius is bool &&
         isOptionalString(data.get('updatedBy', ''), 100) &&
         data.updatedAt is timestamp;
@@ -619,7 +619,11 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         isAdmin();
       allow update: if false;
-      allow delete: if isValidId(adminId) && isBootstrapAdmin();
+      allow delete: if isValidId(adminId) &&
+        (isBootstrapAdmin() ||
+          (isAdmin() &&
+            adminId != request.auth.uid &&
+            existing().email != 'fikriramadhan998@gmail.com'));
     }
 
     // =========================================================================
@@ -693,7 +697,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(employeeId) && isBootstrapAdmin();
+      allow delete: if isValidId(employeeId) &&
+        isAdmin() &&
+        employeeId != request.auth.uid &&
+        existing().email != 'fikriramadhan998@gmail.com';
     }
 
     // =========================================================================

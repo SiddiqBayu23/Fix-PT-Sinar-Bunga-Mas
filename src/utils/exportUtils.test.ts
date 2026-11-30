@@ -15,6 +15,7 @@ import {
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
   buildFullJsonExport,
+  buildInvoiceExcel,
   buildLeavesExcel,
   buildOvertimesExcel,
   buildPayrollRecapExcel,
@@ -22,6 +23,7 @@ import {
   buildShiftSwapsExcel,
   type FullExportDataset,
 } from './exportUtils';
+import { calculateClientInvoice } from './hrisLogic';
 
 const sampleEmployees: Employee[] = [
   {
@@ -288,4 +290,19 @@ test('buildFullJsonExport includes all totals and payroll summary without QR or 
   assert.equal('qrCheckpoints' in parsed.totals, false);
   assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
   assert.equal('pin' in parsed.data.employees[0], false);
+});
+
+test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets', () => {
+  const summary = calculateClientInvoice({
+    employees: sampleEmployees,
+    periodKey: '2026-11',
+    periodLabel: 'November 2026',
+    attendance: sampleAttendance,
+    overtimes: sampleOvertimes,
+  });
+  const xml = buildInvoiceExcel(summary);
+  assert.ok(xml.includes('<Worksheet ss:Name="INV IMUN">'));
+  assert.ok(xml.includes('<Worksheet ss:Name="INV PAYROLL">'));
+  assert.ok(xml.includes('<Worksheet ss:Name="Saltab BPJS">'));
+  assert.ok(xml.includes('GRAND TOTAL TAGIHAN'));
 });

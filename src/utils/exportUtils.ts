@@ -2,6 +2,7 @@ import type {
   AttendanceRecord,
   Employee,
   ExitClearanceRequest,
+  InvoiceSummary,
   LeaveRequest,
   OvertimeRequest,
   PayrollSettings,
@@ -11,7 +12,12 @@ import type {
   UserPayrollConfig,
   UserRole,
 } from '../types/hris';
-import { DEFAULT_PAYROLL_SETTINGS, calculatePayslip, formatRupiah } from './hrisLogic';
+import {
+  DEFAULT_PAYROLL_SETTINGS,
+  PAYOUT_STATUS_LABELS,
+  calculatePayslip,
+  formatRupiah,
+} from './hrisLogic';
 
 /** MIME SpreadsheetML; dipakai semua unduhan agar Excel langsung membuka berkas .xls. */
 export const EXCEL_MIME = 'application/vnd.ms-excel;charset=utf-8;';
@@ -348,9 +354,12 @@ export function buildPayrollRecapExcel(
       name: 'Rekap Gaji',
       headers: [
         'Periode',
+        'Rentang Tanggal',
         'NIK',
         'Nama Karyawan',
-        'Divisi',
+        'Jabatan',
+        'Cabang / Divisi',
+        'Status Payout',
         'Hari Hadir',
         'Target Hari Kerja',
         'Gaji per Absen',
@@ -359,14 +368,17 @@ export function buildPayrollRecapExcel(
         'Tunjangan Makan & Transport',
         'Jam Lembur Disetujui',
         'Insentif Lembur',
+        'Tambahan BOS (+)',
         'Total Penerimaan',
         'BPJS Kesehatan',
-        'BPJS TK JHT',
+        'BPJS TK',
         'Potongan Terlambat',
+        'Potongan BOS (-)',
         'Total Potongan',
         'Take Home Pay',
       ],
       rows: employees.map((emp) => {
+        const cfg = userConfigs[emp.uid];
         const slip = calculatePayslip(
           emp,
           periodKey,
@@ -375,13 +387,16 @@ export function buildPayrollRecapExcel(
           overtimes,
           components,
           settings,
-          userConfigs[emp.uid]
+          cfg
         );
         return [
           slip.periodLabel,
+          slip.periodRangeLabel ?? slip.periodLabel,
           emp.nik,
           emp.name,
-          emp.division,
+          emp.position,
+          cfg?.workBranch || emp.workRegion || emp.division,
+          PAYOUT_STATUS_LABELS[slip.payoutStatus ?? 'active'],
           slip.attendanceDays,
           slip.workDaysTarget,
           slip.dailyBaseRate,
@@ -390,14 +405,178 @@ export function buildPayrollRecapExcel(
           slip.earnedMealAllowance,
           slip.overtimeHours,
           slip.overtimePay,
+          slip.bosAddition ?? 0,
           slip.grossPay,
           slip.bpjsKesehatan,
           slip.bpjsKetenagakerjaan,
           slip.lateDeduction,
+          slip.bosDeduction ?? 0,
           slip.totalDeductions,
           slip.netPay,
         ];
       }),
+    },
+  ]);
+}
+
+/**
+ * Menghasilkan workbook SpreadsheetML (.xls) khusus Admin berisi:
+ * 1. Sheet INV IMUN (ringkasan tagihan resmi ke klien)
+ * 2. Sheet INV PAYROLL (rincian biaya tenaga kerja & management fee per karyawan)
+ * 3. Sheet Saltab BPJS (rincian BPJS Perusahaan & BPU)
+ */
+export function buildInvoiceExcel(summary: InvoiceSummary): string {
+  const s = summary.settings;
+  const mgmtPct = Number((s.managementFeeRate * 100).toFixed(2));
+  const ppnPct = Number((s.ppnRate * 100).toFixed(2));
+  const pphPct = Number((s.pph23Rate * 100).toFixed(2));
+
+  const invImunRows: Array<Array<string | number>> = [
+    ['Nomor Invoice', s.invoiceNumber || '-', ''],
+    ['Tanggal Invoice', s.invoiceDate || '-', ''],
+    ['Term of Payment', s.termOfPayment || '-', ''],
+    ['Job No / PKS', s.jobNumber || '-', ''],
+    ['Vendor', s.vendorName, s.vendorAddress],
+    ['NPWP Vendor', s.vendorNpwp, `${s.vendorEmail} | ${s.vendorPhone}`],
+    ['Tagihan Kepada', s.clientName, s.clientAttn],
+    ['Alamat Klien', s.clientAddress, `NPWP: ${s.clientNpwp}`],
+    ['Periode', `${summary.periodLabel} (${summary.periodRangeLabel})`, `${summary.standardWorkDays} hari kerja standar`],
+    ['', '', ''],
+    [
+      `Biaya Operasional Tenaga Kerja (${summary.periodRangeLabel})`,
+      summary.lines.length + ' karyawan',
+      summary.totalBiayaTenagaKerja,
+    ],
+    [`Manajemen Fee (${mgmtPct}%)`, '', summary.managementFee],
+    ['Subtotal Tagihan', '', summary.subtotalTagihan],
+    [
+      s.useDppNilaiLain
+        ? `DPP Nilai Lain (${s.dppRatioNumerator}/${s.dppRatioDenominator} x Manajemen Fee)`
+        : 'DPP (100% Manajemen Fee)',
+      '',
+      summary.dppNilaiLain,
+    ],
+    [`PPN (${ppnPct}%)`, '+', summary.ppnAmount],
+    [
+      `PPh 23 (${pphPct}% dari ${s.pph23Basis === 'subtotal' ? 'Subtotal' : 'Manajemen Fee'})`,
+      '-',
+      summary.pph23Amount,
+    ],
+    ['GRAND TOTAL TAGIHAN', '', summary.grandTotal],
+    ['', '', ''],
+    ['Penandatangan', s.vendorSignatoryName, s.vendorSignatoryTitle],
+  ];
+
+  const invPayrollRows: Array<Array<string | number>> = [
+    ...summary.lines.map((line, idx) => [
+      idx + 1,
+      line.poNumber || '-',
+      line.employee.name,
+      line.employee.position,
+      line.workBranch,
+      PAYOUT_STATUS_LABELS[line.payoutStatus],
+      line.slip.attendanceDays,
+      line.slip.workDaysTarget,
+      line.operationalCost,
+      line.employerBpjsKes,
+      line.employerBpjsTk,
+      s.includeBpuInMainInvoice ? line.bpjsBpu : 0,
+      line.totalEmployeeCost,
+      line.managementFee,
+      line.totalBeforeTax,
+    ]),
+    [
+      '',
+      '',
+      'TOTAL',
+      '',
+      '',
+      `${summary.lines.length} org`,
+      '',
+      '',
+      summary.totalOperationalCost,
+      summary.totalEmployerBpjsKes,
+      summary.totalEmployerBpjsTk,
+      summary.totalBpuInInvoice,
+      summary.totalBiayaTenagaKerja,
+      summary.managementFee,
+      summary.subtotalTagihan,
+    ],
+  ];
+
+  const bpjsRows: Array<Array<string | number>> = summary.lines.map((line, idx) => {
+    const totalBpjs = line.employerBpjsKes + line.employerBpjsTk + line.bpjsBpu;
+    const mgmt = Math.round(totalBpjs * s.managementFeeRate);
+    const sub = totalBpjs + mgmt;
+    const ppn = Math.round(
+      (s.useDppNilaiLain ? (mgmt * s.dppRatioNumerator) / Math.max(1, s.dppRatioDenominator) : mgmt) *
+        s.ppnRate
+    );
+    const pph = Math.round((s.pph23Basis === 'subtotal' ? sub : mgmt) * s.pph23Rate);
+    return [
+      idx + 1,
+      line.employee.name,
+      line.employee.position,
+      line.workBranch,
+      line.bpjsBaseAmount,
+      line.employerBpjsKes,
+      line.employerBpjsTk,
+      line.bpjsBpu,
+      totalBpjs,
+      mgmt,
+      sub,
+      ppn,
+      pph,
+      sub + ppn - pph,
+    ];
+  });
+
+  return renderExcelWorkbook([
+    {
+      name: 'INV IMUN',
+      headers: ['Deskripsi', 'Keterangan', 'Jumlah (Rp)'],
+      rows: invImunRows,
+    },
+    {
+      name: 'INV PAYROLL',
+      headers: [
+        'No.',
+        'Nomor PO',
+        'Nama Karyawan',
+        'Jabatan',
+        'Cabang',
+        'Status',
+        'HK',
+        'Target HK',
+        'Total Biaya Operasional',
+        `BPJS Kes (${Number((s.employerBpjsKesRate * 100).toFixed(2))}%)`,
+        `BPJS TK (${Number((s.employerBpjsTkRate * 100).toFixed(2))}%)`,
+        'BPJS BPU',
+        'Total Biaya TK',
+        `Manajemen Fee (${mgmtPct}%)`,
+        'Total Tagihan (Sebelum Pajak)',
+      ],
+      rows: invPayrollRows,
+    },
+    {
+      name: 'Saltab BPJS',
+      headers: [
+        'No.',
+        'Nama Mitra Kerja',
+        'Posisi/Jabatan',
+        'Cabang',
+        'Dasar BPJS',
+        'BPJS Kes Perusahaan',
+        'BPJS TK Perusahaan',
+        'BPU',
+        'Total BPJS',
+        'Management Fee',
+        'Total',
+        'PPN',
+        'PPh 23',
+        'Total Reimburse BPJS',
+      ],
+      rows: bpjsRows,
     },
   ]);
 }

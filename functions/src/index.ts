@@ -13,7 +13,7 @@
  */
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type DocumentReference } from 'firebase-admin/firestore';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
@@ -149,6 +149,187 @@ export const setEmployeeActive = onCall(async (request) => {
   }
 
   return { uid, active };
+});
+
+/** Hapus daftar referensi dokumen dalam batch aman (<= 450 operasi per batch). */
+async function deleteDocRefs(refs: DocumentReference[]): Promise<void> {
+  const unique = new Map<string, DocumentReference>();
+  for (const ref of refs) unique.set(ref.path, ref);
+  const list = Array.from(unique.values());
+  for (let i = 0; i < list.length; i += 450) {
+    const batch = db.batch();
+    for (const ref of list.slice(i, i + 450)) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+/** Kosongkan supervisorUid pada daftar dokumen agar integritas relasi tetap valid. */
+async function clearSupervisorRefs(refs: DocumentReference[]): Promise<void> {
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = db.batch();
+    for (const ref of refs.slice(i, i + 450)) {
+      batch.update(ref, { supervisorUid: '', updatedAt: FieldValue.serverTimestamp() });
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Menghapus akun user secara permanen: mencabut akun Firebase Auth serta membersihkan
+ * seluruh dokumen kepegawaian, PII, kontrak, jadwal, absensi, dan pengajuan terkait.
+ */
+export const deleteEmployee = onCall(async (request) => {
+  const callerUid = await assertAdmin(request);
+
+  const uid = readString(request.data, 'uid').trim();
+  if (!uid || uid.length > 128) {
+    throw new HttpsError('invalid-argument', 'uid karyawan tidak valid.');
+  }
+  if (uid === callerUid) {
+    throw new HttpsError('failed-precondition', 'Akun Anda sendiri tidak bisa dihapus.');
+  }
+
+  const empRef = db.doc(`employees/${uid}`);
+  const empSnap = await empRef.get();
+  let authEmail = '';
+  try {
+    const authUser = await auth.getUser(uid);
+    authEmail = authUser.email ?? '';
+  } catch (error) {
+    if (firebaseCode(error) !== 'auth/user-not-found') {
+      throw new HttpsError('internal', 'Gagal memeriksa akun login karyawan.');
+    }
+  }
+
+  const targetEmail = (String(empSnap.get('email') ?? '') || authEmail).trim().toLowerCase();
+  if (targetEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    throw new HttpsError('failed-precondition', 'Akun administrator utama tidak bisa dihapus.');
+  }
+
+  try {
+    await auth.deleteUser(uid);
+  } catch (error) {
+    if (firebaseCode(error) !== 'auth/user-not-found') {
+      throw new HttpsError('internal', 'Gagal menghapus akun login karyawan.');
+    }
+  }
+
+  const [
+    empDocsSnap,
+    schedulesSnap,
+    attendanceSnap,
+    leavesSnap,
+    overtimesSnap,
+    swapsOwnSnap,
+    swapsTargetSnap,
+    exitsSnap,
+    subordinatesSnap,
+    supSchedulesSnap,
+    supLeavesSnap,
+    supOvertimesSnap,
+    supSwapsSnap,
+    supExitsSnap,
+    payrollSnap,
+    todosSnap,
+  ] = await Promise.all([
+    db.collection('employeeDocuments').where('uid', '==', uid).get(),
+    db.collection('schedules').where('uid', '==', uid).get(),
+    db.collection('attendance').where('uid', '==', uid).get(),
+    db.collection('leaves').where('uid', '==', uid).get(),
+    db.collection('overtimes').where('uid', '==', uid).get(),
+    db.collection('shiftSwaps').where('uid', '==', uid).get(),
+    db.collection('shiftSwaps').where('targetUid', '==', uid).get(),
+    db.collection('exitClearances').where('uid', '==', uid).get(),
+    db.collection('employees').where('supervisorUid', '==', uid).get(),
+    db.collection('schedules').where('supervisorUid', '==', uid).get(),
+    db.collection('leaves').where('supervisorUid', '==', uid).where('status', '==', 'Menunggu').get(),
+    db.collection('overtimes').where('supervisorUid', '==', uid).where('status', '==', 'Menunggu').get(),
+    db.collection('shiftSwaps').where('supervisorUid', '==', uid).where('status', '==', 'Menunggu').get(),
+    db.collection('exitClearances').where('supervisorUid', '==', uid).where('status', '==', 'Menunggu').get(),
+    db.doc('appSettings/payroll_config').get(),
+    db.doc('appSettings/todos_data').get(),
+  ]);
+
+  await clearSupervisorRefs([
+    ...subordinatesSnap.docs.map((d) => d.ref),
+    ...supSchedulesSnap.docs.map((d) => d.ref),
+    ...supLeavesSnap.docs.map((d) => d.ref),
+    ...supOvertimesSnap.docs.map((d) => d.ref),
+    ...supSwapsSnap.docs.map((d) => d.ref),
+    ...supExitsSnap.docs.map((d) => d.ref),
+  ]);
+
+  await deleteDocRefs([
+    empRef,
+    db.doc(`employeeProfiles/${uid}`),
+    db.doc(`employeeContracts/${uid}`),
+    db.doc(`admins/${uid}`),
+    db.doc(`employeeDocuments/${uid}_ktp`),
+    db.doc(`employeeDocuments/${uid}_kk`),
+    ...empDocsSnap.docs.map((d) => d.ref),
+    ...schedulesSnap.docs.map((d) => d.ref),
+    ...attendanceSnap.docs.map((d) => d.ref),
+    ...leavesSnap.docs.map((d) => d.ref),
+    ...overtimesSnap.docs.map((d) => d.ref),
+    ...swapsOwnSnap.docs.map((d) => d.ref),
+    ...swapsTargetSnap.docs.map((d) => d.ref),
+    ...exitsSnap.docs.map((d) => d.ref),
+  ]);
+
+  if (payrollSnap.exists) {
+    const data = payrollSnap.data() ?? {};
+    const userConfigs = (data.userPayrollConfigs ?? {}) as Record<string, unknown>;
+    const components = Array.isArray(data.payslipComponents) ? data.payslipComponents : null;
+    const hasConfig = Object.prototype.hasOwnProperty.call(userConfigs, uid);
+    const hasEmpComponent = Boolean(
+      components?.some(
+        (c: unknown) =>
+          c !== null &&
+          typeof c === 'object' &&
+          Reflect.get(c, 'scope') === 'employee' &&
+          Reflect.get(c, 'employeeUid') === uid
+      )
+    );
+    if (hasConfig || hasEmpComponent) {
+      const patch: Record<string, unknown> = { updatedAt: FieldValue.serverTimestamp() };
+      if (hasConfig) {
+        const nextConfigs = { ...userConfigs };
+        delete nextConfigs[uid];
+        patch.userPayrollConfigs = nextConfigs;
+      }
+      if (hasEmpComponent && components) {
+        patch.payslipComponents = components.filter(
+          (c: unknown) =>
+            !(
+              c !== null &&
+              typeof c === 'object' &&
+              Reflect.get(c, 'scope') === 'employee' &&
+              Reflect.get(c, 'employeeUid') === uid
+            )
+        );
+      }
+      await payrollSnap.ref.update(patch);
+    }
+  }
+
+  if (todosSnap.exists) {
+    const todos = todosSnap.get('todos');
+    if (Array.isArray(todos)) {
+      const filtered = todos.filter(
+        (t: unknown) => !(t !== null && typeof t === 'object' && Reflect.get(t, 'assignedToUid') === uid)
+      );
+      if (filtered.length !== todos.length) {
+        await todosSnap.ref.update({
+          todos: filtered,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    }
+  }
+
+  return { uid, deleted: true };
 });
 
 /** Klaim `role` diturunkan dari dokumen sumber; dipakai `storage.rules`. */

@@ -40,9 +40,11 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
     lng: number;
     address: string;
     distanceMeters: number;
+    accuracyMeters?: number;
     source: 'gps' | 'simulated';
   } | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<'loading' | 'ready' | 'fallback'>('loading');
+  const [gpsStatus, setGpsStatus] = useState<'loading' | 'ready' | 'fallback' | 'blocked'>('loading');
+  const [gpsErrorDetail, setGpsErrorDetail] = useState<string | null>(null);
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,21 +94,33 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
 
   const acquireGps = () => {
     setGpsStatus('loading');
+    setGpsErrorDetail(null);
     if (!navigator.geolocation) {
-      setCoords({
-        lat: attendanceLocation.lat,
-        lng: attendanceLocation.lng,
-        address: attendanceLocation.name,
-        distanceMeters: 0,
-        source: 'simulated',
-      });
-      setGpsStatus('fallback');
+      if (attendanceLocation.enforceRadius) {
+        setCoords(null);
+        setGpsStatus('blocked');
+        setGpsErrorDetail(
+          'Perangkat atau browser ini tidak mendukung GPS. Gunakan perangkat dengan GPS aktif untuk melakukan presensi.'
+        );
+      } else {
+        setCoords({
+          lat: attendanceLocation.lat,
+          lng: attendanceLocation.lng,
+          address: attendanceLocation.name,
+          distanceMeters: 0,
+          source: 'simulated',
+        });
+        setGpsStatus('fallback');
+      }
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
+        const accuracyMeters = Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : undefined;
         const dist = calculateDistanceMeters(
           lat,
           lng,
@@ -121,11 +135,22 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
               ? attendanceLocation.name
               : 'Lokasi Lapangan Terdeteksi GPS',
           distanceMeters: dist,
+          accuracyMeters,
           source: 'gps',
         });
         setGpsStatus('ready');
       },
-      () => {
+      (geoErr) => {
+        if (attendanceLocation.enforceRadius) {
+          setCoords(null);
+          setGpsStatus('blocked');
+          const reason =
+            geoErr?.code === 1
+              ? 'Izin lokasi GPS ditolak di browser/HP Anda. Izinkan akses lokasi lalu klik Perbarui GPS.'
+              : 'Sinyal GPS gagal dikunci atau waktu habis. Pastikan GPS/Location perangkat menyala lalu klik Perbarui GPS.';
+          setGpsErrorDetail(reason);
+          return;
+        }
         setCoords({
           lat: attendanceLocation.lat,
           lng: attendanceLocation.lng,
@@ -135,13 +160,19 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
         });
         setGpsStatus('fallback');
       },
-      { enableHighAccuracy: true, timeout: 4000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
   useEffect(() => {
     acquireGps();
-  }, [attendanceLocation.lat, attendanceLocation.lng, attendanceLocation.radiusMeters, attendanceLocation.name]);
+  }, [
+    attendanceLocation.lat,
+    attendanceLocation.lng,
+    attendanceLocation.radiusMeters,
+    attendanceLocation.name,
+    attendanceLocation.enforceRadius,
+  ]);
 
   if (!currentUser) return null;
 
@@ -166,6 +197,19 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
     setError(null);
     if (activeGateError) {
       setError(activeGateError);
+      return;
+    }
+    if (attendanceLocation.enforceRadius && (!coords || coords.source !== 'gps')) {
+      setError(
+        gpsErrorDetail ??
+          'Lokasi GPS belum terkunci. Pastikan GPS perangkat aktif lalu klik Perbarui GPS sebelum mengambil foto.'
+      );
+      return;
+    }
+    if (isOutsideRadius && coords) {
+      setError(
+        `Lokasi Anda berada di luar radius (${coords.distanceMeters} m dari ${attendanceLocation.name}, maksimal ${attendanceLocation.radiusMeters} m).`
+      );
       return;
     }
     const activeCoords = coords ?? {
@@ -331,7 +375,11 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                     <span>&bull;</span>
                     <span>
                       Jarak Titik Pusat: {coords.distanceMeters}m{' '}
-                      {gpsStatus === 'fallback' ? '(GPS Terkalibrasi SBM)' : '(GPS Akurat)'}
+                      {gpsStatus === 'fallback'
+                        ? '(GPS Terkalibrasi SBM)'
+                        : coords.accuracyMeters !== undefined
+                          ? `(Akurasi ±${coords.accuracyMeters}m)`
+                          : '(GPS Akurat)'}
                     </span>
                   </div>
                 </div>
@@ -345,6 +393,20 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                   employeeLabel={gpsStatus === 'fallback' ? 'Lokasi Terkalibrasi' : 'Posisi GPS Anda'}
                   withinRadius={!isOutsideRadius}
                   heightClass="h-44"
+                />
+              </div>
+            ) : gpsStatus === 'blocked' ? (
+              <div className="space-y-2.5">
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 text-xs font-semibold text-rose-700">
+                  {gpsErrorDetail ??
+                    'Izin lokasi GPS wajib diaktifkan untuk memverifikasi radius presensi.'}
+                </div>
+                <AttendanceLocationMap
+                  centerLat={attendanceLocation.lat}
+                  centerLng={attendanceLocation.lng}
+                  radiusMeters={attendanceLocation.radiusMeters}
+                  centerLabel={attendanceLocation.name}
+                  heightClass="h-40"
                 />
               </div>
             ) : (
@@ -415,7 +477,12 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
               {!capturedPhoto ? (
                 <button
                   type="button"
-                  disabled={Boolean(activeGateError)}
+                  disabled={
+                    Boolean(activeGateError) ||
+                    gpsStatus === 'loading' ||
+                    (attendanceLocation.enforceRadius && (!coords || coords.source !== 'gps')) ||
+                    isOutsideRadius
+                  }
                   onClick={handleCapturePhoto}
                   className="w-full h-11 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
@@ -423,7 +490,13 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
                   <span>
                     {activeGateError
                       ? 'Presensi Diblokir'
-                      : 'Ambil Foto & Stamp Watermark GPS'}
+                      : gpsStatus === 'loading'
+                        ? 'Menunggu Sinyal GPS...'
+                        : attendanceLocation.enforceRadius && (!coords || coords.source !== 'gps')
+                          ? 'Aktifkan GPS Terlebih Dahulu'
+                          : isOutsideRadius
+                            ? 'Di Luar Radius Presensi'
+                            : 'Ambil Foto & Stamp Watermark GPS'}
                   </span>
                 </button>
               ) : (

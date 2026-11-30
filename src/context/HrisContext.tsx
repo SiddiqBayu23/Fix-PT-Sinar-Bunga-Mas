@@ -32,6 +32,7 @@ import {
   compressPhotoForFirestore,
   db,
   googleProvider,
+  deleteEmployeeAccount,
   handleFirestoreError,
   provisionEmployeeAccount,
   setEmployeeActiveAccount,
@@ -87,6 +88,8 @@ import {
   DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
   DEFAULT_SHIFT_SWAP_POLICY,
+  MAX_ATTENDANCE_RADIUS_METERS,
+  MIN_ATTENDANCE_RADIUS_METERS,
   DEFAULT_SHIFT_TOLERANCE,
   DEFAULT_WORK_DAYS_TARGET,
   NO_SCHEDULE_ATTENDANCE_NOTICE,
@@ -105,6 +108,7 @@ import {
   defaultShiftForDivision,
   effectiveShiftForDate,
   evaluateAttendanceAvailability,
+  evaluateEmployeeDeletion,
   evaluateEmployeeLoginAccess,
   findActiveAttendanceForDate,
   findApprovedLeaveOnDate,
@@ -117,6 +121,7 @@ import {
   isShiftAllowedForDivision,
   isSixteenDigits,
   isValidEmailAddress,
+  mergePayrollSettings,
   normalizeAttendanceLocation,
   normalizeCustomShiftTemplates,
   normalizeShiftConfigSetting,
@@ -132,6 +137,7 @@ import {
   sanitizeString,
   schedulesMirroringProfileShift,
   shiftTemplateForDivision,
+  validateAttendanceCoordinates,
   validateAttendanceRadius,
   shiftTemplateName,
   validateClockIn,
@@ -504,6 +510,11 @@ interface HrisContextValue {
    * belum di-deploy, sehingga yang berlaku hanya blokir Firestore + gerbang sesi aplikasi.
    */
   toggleEmployeeActive: (uid: string, active: boolean) => AsyncResult<{ authLocked: boolean }>;
+  /**
+   * Menghapus user secara permanen: mencabut akun Firebase Auth via Cloud Function
+   * `deleteEmployee` (jika terpasang) serta membersihkan dokumen & relasi di Firestore.
+   */
+  deleteEmployee: (uid: string) => AsyncResult<{ authDeleted: boolean }>;
   /** Menghapus seluruh data operasional & karyawan non-admin dari Firestore + perangkat, menyisakan Admin saja. */
   resetAllDataKeepAdminOnly: () => Promise<{ ok: boolean; deletedDocs: number; error?: string }>;
 }
@@ -689,7 +700,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   );
 
   const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(() =>
-    loadStoredRecord<PayrollSettings>(LOCAL_PAYROLL_SETTINGS_KEY, DEFAULT_PAYROLL_SETTINGS)
+    mergePayrollSettings(
+      loadStoredRecord<PayrollSettings>(LOCAL_PAYROLL_SETTINGS_KEY, DEFAULT_PAYROLL_SETTINGS)
+    )
   );
 
   const [userPayrollConfigs, setUserPayrollConfigs] = useState<Record<string, UserPayrollConfig>>(
@@ -803,10 +816,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     ) => {
       if (!isFirebaseSynced) return;
       try {
+        const cleanJson = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
         await setDoc(doc(db, 'appSettings', 'payroll_config'), {
-          payrollSettings: nextSettings,
-          payslipComponents: nextComponents,
-          userPayrollConfigs: nextUserConfigs,
+          payrollSettings: cleanJson(mergePayrollSettings(nextSettings)),
+          payslipComponents: cleanJson(nextComponents),
+          userPayrollConfigs: cleanJson(nextUserConfigs),
           updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100),
           updatedAt: serverTimestamp(),
         });
@@ -1389,7 +1403,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             userPayrollConfigs?: Record<string, UserPayrollConfig>;
           };
           if (data.payrollSettings && typeof data.payrollSettings === 'object') {
-            const mergedSettings = { ...DEFAULT_PAYROLL_SETTINGS, ...data.payrollSettings };
+            const mergedSettings = mergePayrollSettings(data.payrollSettings);
             setPayrollSettings(mergedSettings);
             saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, mergedSettings);
           }
@@ -2399,16 +2413,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!gate.ok) {
       return { ok: false, error: gate.error };
     }
-    const computedDistance = calculateDistanceMeters(
-      payload.lat,
-      payload.lng,
-      attendanceLocation.lat,
-      attendanceLocation.lng
-    );
-    const radiusCheck = validateAttendanceRadius(computedDistance, attendanceLocation);
-    if (!radiusCheck.ok) {
-      return { ok: false, error: radiusCheck.error };
+    const coordCheck = validateAttendanceCoordinates(payload.lat, payload.lng, attendanceLocation);
+    if (!coordCheck.ok) {
+      return { ok: false, error: coordCheck.error };
     }
+    const computedDistance = coordCheck.distanceMeters;
     const lateMinutes = calculateLateMinutes(nowWib.timeFull, todayShift, todayRule);
     const id = `att_${currentUser.uid.slice(0, 12)}_${nowWib.isoDate.replace(/-/g, '')}`;
     const record: AttendanceRecord = {
@@ -2530,15 +2539,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!outGate.ok) {
       return { ok: false, error: outGate.error };
     }
-    const computedOutDistance = calculateDistanceMeters(
-      payload.lat,
-      payload.lng,
-      attendanceLocation.lat,
-      attendanceLocation.lng
-    );
-    const outRadiusCheck = validateAttendanceRadius(computedOutDistance, attendanceLocation);
-    if (!outRadiusCheck.ok) {
-      return { ok: false, error: outRadiusCheck.error };
+    const outCoordCheck = validateAttendanceCoordinates(payload.lat, payload.lng, attendanceLocation);
+    if (!outCoordCheck.ok) {
+      return { ok: false, error: outCoordCheck.error };
     }
 
     const workMinutes = calculateWorkMinutes(
@@ -3766,6 +3769,218 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     return { ok: true, authLocked };
   };
 
+  // Menghapus User / Karyawan oleh Admin HRD
+  const deleteEmployee: HrisContextValue['deleteEmployee'] = async (uid) => {
+    const target = employees.find((e) => e.uid === uid);
+    const decision = evaluateEmployeeDeletion({
+      actorUid: currentUser?.uid ?? firebaseUser?.uid ?? '',
+      actorRole: currentUser?.role,
+      target,
+      bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+    });
+    if (!decision.allowed) {
+      return { ok: false, error: decision.message };
+    }
+    if (!target) {
+      return { ok: false, error: 'User tidak ditemukan pada direktori.' };
+    }
+
+    if (isDriveStorageConfigured()) {
+      const driveCandidates = [
+        target.photoUrl,
+        employeeDocuments[uid]?.ktp,
+        employeeDocuments[uid]?.kk,
+        ...attendance
+          .filter((a) => a.uid === uid)
+          .flatMap((a) => [a.clockInPhotoUrl, a.clockOutPhotoUrl]),
+      ];
+      for (const raw of driveCandidates) {
+        const fileId = extractDriveFileId(raw);
+        if (fileId) void deleteFromGoogleDrive(fileId);
+      }
+    }
+
+    let authDeleted = false;
+    if (isFirebaseSynced) {
+      try {
+        authDeleted = await deleteEmployeeAccount(uid);
+      } catch (err) {
+        const code = firebaseErrorCode(err);
+        if (code === 'functions/permission-denied') {
+          return { ok: false, error: 'Hanya HRD terverifikasi yang dapat menghapus user.' };
+        }
+        if (code === 'functions/failed-precondition') {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'User ini tidak bisa dihapus.',
+          };
+        }
+        return { ok: false, error: mapFirebaseAuthError(err) };
+      }
+
+      if (!authDeleted) {
+        const subordinates = employees.filter((e) => e.supervisorUid === uid);
+        for (const sub of subordinates) {
+          await updateDoc(doc(db, 'employees', sub.uid), {
+            supervisorUid: '',
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
+        const supSchedules = schedules.filter((s) => s.supervisorUid === uid);
+        for (const sch of supSchedules) {
+          await updateDoc(doc(db, 'schedules', sch.id), {
+            supervisorUid: '',
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
+        const clearPendingSupervisor = async (colName: string, ids: string[]) => {
+          await Promise.allSettled(
+            ids.map((id) =>
+              updateDoc(doc(db, colName, id), {
+                supervisorUid: '',
+                updatedAt: serverTimestamp(),
+              })
+            )
+          );
+        };
+        await clearPendingSupervisor(
+          'leaves',
+          leaves.filter((l) => l.supervisorUid === uid && l.status === 'Menunggu').map((l) => l.id)
+        );
+        await clearPendingSupervisor(
+          'overtimes',
+          overtimes.filter((o) => o.supervisorUid === uid && o.status === 'Menunggu').map((o) => o.id)
+        );
+        await clearPendingSupervisor(
+          'shiftSwaps',
+          shiftSwaps.filter((s) => s.supervisorUid === uid && s.status === 'Menunggu').map((s) => s.id)
+        );
+        await clearPendingSupervisor(
+          'exitClearances',
+          exitClearances
+            .filter((e) => e.supervisorUid === uid && e.status === 'Menunggu')
+            .map((e) => e.id)
+        );
+
+        const deleteIds = async (colName: string, ids: string[]) => {
+          if (ids.length === 0) return;
+          await Promise.allSettled(ids.map((id) => deleteDoc(doc(db, colName, id))));
+        };
+        await deleteIds('employeeDocuments', [`${uid}_ktp`, `${uid}_kk`]);
+        if (employeeContracts[uid]) {
+          await deleteDoc(doc(db, 'employeeContracts', uid)).catch(() => undefined);
+        }
+        await deleteIds(
+          'schedules',
+          schedules.filter((s) => s.uid === uid).map((s) => s.id)
+        );
+        await deleteIds(
+          'attendance',
+          attendance.filter((a) => a.uid === uid).map((a) => a.id)
+        );
+        await deleteIds(
+          'leaves',
+          leaves.filter((l) => l.uid === uid).map((l) => l.id)
+        );
+        await deleteIds(
+          'overtimes',
+          overtimes.filter((o) => o.uid === uid).map((o) => o.id)
+        );
+        await deleteIds(
+          'shiftSwaps',
+          shiftSwaps.filter((s) => s.uid === uid || s.targetUid === uid).map((s) => s.id)
+        );
+        await deleteIds(
+          'exitClearances',
+          exitClearances.filter((e) => e.uid === uid).map((e) => e.id)
+        );
+        if (target.role === 'hrd') {
+          await deleteDoc(doc(db, 'admins', uid)).catch(() => undefined);
+        }
+        try {
+          await deleteDoc(doc(db, 'employees', uid));
+        } catch (err) {
+          console.warn(`Gagal menghapus dokumen employees/${uid}:`, err);
+          return {
+            ok: false,
+            error:
+              firebaseErrorCode(err) === 'permission-denied'
+                ? 'Izin Firestore menolak penghapusan user. Deploy ulang firestore.rules atau Cloud Function deleteEmployee.'
+                : 'Gagal menghapus dokumen user di Firestore. Periksa koneksi lalu coba lagi.',
+          };
+        }
+      }
+    }
+
+    setEmployees((prev) =>
+      prev
+        .filter((e) => e.uid !== uid)
+        .map((e) => (e.supervisorUid === uid ? { ...e, supervisorUid: '' } : e))
+    );
+    setEmployeePersonal((prev) => {
+      if (!(uid in prev)) return prev;
+      const next = { ...prev };
+      delete next[uid];
+      return next;
+    });
+    setEmployeeDocuments((prev) => {
+      if (!(uid in prev)) return prev;
+      const next = { ...prev };
+      delete next[uid];
+      return next;
+    });
+    setEmployeeContracts((prev) => {
+      if (!(uid in prev)) return prev;
+      const next = { ...prev };
+      delete next[uid];
+      saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, next);
+      return next;
+    });
+    setSchedules((prev) =>
+      prev
+        .filter((s) => s.uid !== uid)
+        .map((s) => (s.supervisorUid === uid ? { ...s, supervisorUid: '' } : s))
+    );
+    setAttendance((prev) => prev.filter((a) => a.uid !== uid));
+    setLeaves((prev) => prev.filter((l) => l.uid !== uid));
+    setOvertimes((prev) => prev.filter((o) => o.uid !== uid));
+    setShiftSwaps((prev) => prev.filter((s) => s.uid !== uid && s.targetUid !== uid));
+    setExitClearances((prev) => prev.filter((e) => e.uid !== uid));
+
+    const nextComponents = payslipComponents.filter(
+      (c) => !(c.scope === 'employee' && c.employeeUid === uid)
+    );
+    const hasPayrollConfig = uid in userPayrollConfigs;
+    const payrollChanged = nextComponents.length !== payslipComponents.length || hasPayrollConfig;
+    if (payrollChanged) {
+      const nextConfigs = { ...userPayrollConfigs };
+      delete nextConfigs[uid];
+      setPayslipComponents(nextComponents);
+      setUserPayrollConfigs(nextConfigs);
+      saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, nextComponents);
+      saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, nextConfigs);
+      if (isFirebaseSynced && !authDeleted) {
+        void syncPayrollConfigToFirestore(
+          payrollSettings,
+          nextComponents,
+          nextConfigs,
+          currentUser?.name
+        );
+      }
+    }
+
+    const nextTodos = todos.filter((t) => t.assignedToUid !== uid);
+    if (nextTodos.length !== todos.length) {
+      setTodos(nextTodos);
+      saveStoredJson(LOCAL_TODOS_KEY, nextTodos);
+      if (isFirebaseSynced && !authDeleted) {
+        void syncTodosToFirestore(nextTodos, currentUser?.name);
+      }
+    }
+
+    return { ok: true, authDeleted };
+  };
+
   // Tambah Divisi Baru oleh HRD
   const addDivision: HrisContextValue['addDivision'] = async (name) => {
     if (currentUser && currentUser.role !== 'hrd') {
@@ -3947,8 +4162,15 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!Number.isFinite(input.lng) || input.lng < -180 || input.lng > 180) {
       return { ok: false, error: 'Longitude harus di antara -180 dan 180.' };
     }
-    if (!Number.isFinite(input.radiusMeters) || input.radiusMeters < 10 || input.radiusMeters > 50_000) {
-      return { ok: false, error: 'Radius presensi harus antara 10 sampai 50.000 meter.' };
+    if (
+      !Number.isFinite(input.radiusMeters) ||
+      input.radiusMeters < MIN_ATTENDANCE_RADIUS_METERS ||
+      input.radiusMeters > MAX_ATTENDANCE_RADIUS_METERS
+    ) {
+      return {
+        ok: false,
+        error: `Radius presensi harus antara ${MIN_ATTENDANCE_RADIUS_METERS} sampai ${MAX_ATTENDANCE_RADIUS_METERS} meter.`,
+      };
     }
 
     const nowWib = getWibComponents(new Date());
@@ -4422,7 +4644,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updatePayrollSettings: HrisContextValue['updatePayrollSettings'] = async (patch) => {
-    const next: PayrollSettings = { ...payrollSettings, ...patch };
+    const mergedInvoice = patch.invoiceSettings
+      ? { ...(payrollSettings.invoiceSettings ?? {}), ...patch.invoiceSettings }
+      : payrollSettings.invoiceSettings;
+    const next: PayrollSettings = mergePayrollSettings({
+      ...payrollSettings,
+      ...patch,
+      ...(mergedInvoice ? { invoiceSettings: mergedInvoice } : {}),
+    });
     const bounded: Array<[keyof PayrollSettings, number, number, string]> = [
       ['bpjsKesehatanRate', 0, 1, 'Fraksi BPJS Kesehatan harus antara 0 dan 1 (0-100%).'],
       ['bpjsKetenagakerjaanRate', 0, 1, 'Fraksi BPJS Ketenagakerjaan harus antara 0 dan 1 (0-100%).'],
@@ -4439,6 +4668,27 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (next.overtimeRateMode !== 'perJam' && next.overtimeRateMode !== 'perSesi') {
       return { ok: false, error: 'Mode lembur tidak dikenal.' };
     }
+    if (next.cutoffStartDay !== undefined && (next.cutoffStartDay < 1 || next.cutoffStartDay > 28)) {
+      return { ok: false, error: 'Tanggal mulai cut-off harus antara tanggal 1 dan 28.' };
+    }
+    if (next.defaultWorkDaysTarget !== undefined && (next.defaultWorkDaysTarget < 1 || next.defaultWorkDaysTarget > 31)) {
+      return { ok: false, error: 'Target hari kerja standar harus antara 1 dan 31.' };
+    }
+    if (next.holidaysCount !== undefined && (next.holidaysCount < 0 || next.holidaysCount > 15)) {
+      return { ok: false, error: 'Jumlah hari libur nasional harus antara 0 dan 15.' };
+    }
+    if (next.invoiceSettings) {
+      const inv = next.invoiceSettings;
+      if (inv.managementFeeRate < 0 || inv.managementFeeRate > 1) {
+        return { ok: false, error: 'Management Fee harus antara 0% dan 100%.' };
+      }
+      if (inv.ppnRate < 0 || inv.ppnRate > 1 || inv.pph23Rate < 0 || inv.pph23Rate > 1) {
+        return { ok: false, error: 'Tarif PPN dan PPh 23 harus antara 0% dan 100%.' };
+      }
+      if (inv.employerBpjsKesRate < 0 || inv.employerBpjsKesRate > 1 || inv.employerBpjsTkRate < 0 || inv.employerBpjsTkRate > 1) {
+        return { ok: false, error: 'Tarif BPJS Perusahaan harus antara 0% dan 100%.' };
+      }
+    }
     setPayrollSettings(next);
     saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, next);
     void syncPayrollConfigToFirestore(next, payslipComponents, userPayrollConfigs, currentUser?.name);
@@ -4449,25 +4699,29 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     uid,
     patch
   ) => {
-    const prev = userPayrollConfigs[uid] ?? { workDaysTarget: DEFAULT_WORK_DAYS_TARGET };
+    const prev = userPayrollConfigs[uid] ?? { workDaysTarget: 0 };
+    const rawTarget = patch.workDaysTarget ?? prev.workDaysTarget ?? 0;
+    const parsedTarget = Math.round(Number(rawTarget));
+    const workDaysTarget =
+      Number.isFinite(parsedTarget) && parsedTarget >= 0 && parsedTarget <= 31 ? parsedTarget : 0;
     const next: UserPayrollConfig = {
       ...prev,
       ...patch,
-      workDaysTarget: Math.min(
-        31,
-        Math.max(1, Math.round(Number(patch.workDaysTarget ?? prev.workDaysTarget ?? DEFAULT_WORK_DAYS_TARGET)))
-      ),
+      workDaysTarget,
       updatedAt: `${getWibComponents(new Date()).isoDate} ${getWibComponents(new Date()).timeShort} WIB`,
     };
-    if (!Number.isFinite(next.workDaysTarget) || next.workDaysTarget < 1 || next.workDaysTarget > 31) {
-      return { ok: false, error: 'Target hari kerja harus antara 1 sampai 31 hari.' };
-    }
     const boundedRates: Array<[number | undefined, number, number, string]> = [
       [next.bpjsKesehatanRate, 0, 1, 'BPJS Kesehatan harus 0–100%.'],
       [next.bpjsKetenagakerjaanRate, 0, 1, 'BPJS Ketenagakerjaan harus 0–100%.'],
       [next.lateDeductionPerMinute, 0, 1_000_000, 'Potongan telat per menit tidak valid.'],
       [next.overtimeHourlyMultiplier, 0, 10, 'Pengali lembur per jam harus 0–10.'],
       [next.overtimeSessionRate, 0, 10_000_000, 'Tarif lembur per sesi tidak valid.'],
+      [next.bosAddition, 0, 500_000_000, 'Tambahan BOS tidak valid.'],
+      [next.bosDeduction, 0, 500_000_000, 'Potongan BOS tidak valid.'],
+      [next.bpjsCustomBase, 0, 500_000_000, 'Dasar pelaporan BPJS tidak valid.'],
+      [next.bpjsBpuAmount, 0, 10_000_000, 'Premi BPU tidak valid.'],
+      [next.employerBpjsKesRate, 0, 1, 'Tarif BPJS Kesehatan Perusahaan harus 0–100%.'],
+      [next.employerBpjsTkRate, 0, 1, 'Tarif BPJS TK Perusahaan harus 0–100%.'],
     ];
     for (const [val, min, max, msg] of boundedRates) {
       if (val !== undefined && (!Number.isFinite(val) || val < min || val > max)) {
@@ -5474,6 +5728,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     validateAttendance,
     updateLeaveQuota,
     toggleEmployeeActive,
+    deleteEmployee,
   };
 
   return <HrisContext.Provider value={value}>{children}</HrisContext.Provider>;

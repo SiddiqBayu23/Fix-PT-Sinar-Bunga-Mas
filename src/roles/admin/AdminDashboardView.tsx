@@ -13,10 +13,12 @@ import {
   FileBadge2,
   FileSpreadsheet,
   MapPin,
+  Receipt,
   Search,
   ShieldCheck,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
@@ -205,6 +207,20 @@ export function AdminDashboardView({
       icon: <Camera className="w-5 h-5 text-emerald-700" />,
       accent: 'bg-emerald-50/70 border-emerald-200/80',
       onClick: () => onOpenHrdSubTab('absensi'),
+    },
+    {
+      label: 'Slip Gaji',
+      sub: `${formatRupiah(totalPayrollThisMonth)}`,
+      icon: <Wallet className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-slate-50 border-slate-200/80',
+      onClick: () => onOpenHrdSubTab('payroll'),
+    },
+    {
+      label: 'Invoice Klien',
+      sub: 'Tagihan & Mgmt Fee (Admin)',
+      icon: <Receipt className="w-5 h-5 text-[#9B710D]" />,
+      accent: 'bg-[#FFF8E6] border-[#F3D88B]',
+      onClick: () => onOpenHrdSubTab('invoice'),
     },
     {
       label: 'Export Semua',

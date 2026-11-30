@@ -9,7 +9,9 @@ import {
   SHIFT_TEMPLATES,
   allShiftTemplates,
   addMonthsToIsoDate,
+  buildOutsourcingPayrollPreset,
   buildShiftTemplate,
+  calculateClientInvoice,
   calculateDistanceMeters,
   calculateInclusiveDays,
   calculateLateMinutes,
@@ -17,6 +19,7 @@ import {
   calculateOvertimePayForRequest,
   calculatePayslip,
   calculateWorkMinutes,
+  countSixDayWorkWeekDays,
   effectiveShiftForDate,
   evaluateAttendanceAvailability,
   findScheduleConflict,
@@ -28,10 +31,12 @@ import {
   getWibComponents,
   isValidEmailAddress,
   isValidNpwpDigits,
+  mergePayrollSettings,
   requiredReportFormats,
   registerHiddenShiftTemplates,
   registerShiftTemplates,
   resolveDivisionShiftRule,
+  resolvePayrollPeriodRange,
   resolveShiftTolerance,
   shiftsConflictOnDates,
   resolvePayslipComponentAmount,
@@ -51,9 +56,12 @@ import {
   normalizeShiftConfigSetting,
   normalizeShiftSwapPolicy,
   isDivisionShiftSwapAllowed,
+  parseGoogleMapsCoordinateInput,
+  validateAttendanceCoordinates,
   validateAttendanceRadius,
   contractRemainingDays,
   evaluateEmployeeLoginAccess,
+  evaluateEmployeeDeletion,
   UNREGISTERED_ACCOUNT_NOTICE,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
@@ -920,7 +928,9 @@ test('normalizeAttendanceLocation and validateAttendanceRadius enforce bounds an
   const fallback = normalizeAttendanceLocation({ lat: 999, lng: -999, radiusMeters: 999999 });
   assert.equal(fallback.lat, DEFAULT_ATTENDANCE_LOCATION.lat);
   assert.equal(fallback.lng, DEFAULT_ATTENDANCE_LOCATION.lng);
-  assert.equal(fallback.radiusMeters, 50_000);
+  assert.equal(fallback.radiusMeters, 300);
+  assert.equal(normalizeAttendanceLocation({ radiusMeters: 500 }).radiusMeters, 300);
+  assert.ok(DEFAULT_ATTENDANCE_LOCATION.radiusMeters <= 300);
 
   assert.equal(validateAttendanceRadius(150, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, true);
   assert.equal(validateAttendanceRadius(250, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, false);
@@ -928,6 +938,55 @@ test('normalizeAttendanceLocation and validateAttendanceRadius enforce bounds an
     validateAttendanceRadius(2500, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200, enforceRadius: false }).ok,
     true
   );
+
+  // Validasi koordinat GPS penuh (tolak NaN, luar batas bumi, (0,0), dan jarak di luar radius)
+  assert.equal(
+    validateAttendanceCoordinates(
+      DEFAULT_ATTENDANCE_LOCATION.lat,
+      DEFAULT_ATTENDANCE_LOCATION.lng,
+      DEFAULT_ATTENDANCE_LOCATION
+    ).ok,
+    true
+  );
+  assert.equal(validateAttendanceCoordinates(0, 0, DEFAULT_ATTENDANCE_LOCATION).ok, false);
+  assert.equal(validateAttendanceCoordinates(95, 106, DEFAULT_ATTENDANCE_LOCATION).ok, false);
+  assert.equal(validateAttendanceCoordinates(-7.0, 110.4, DEFAULT_ATTENDANCE_LOCATION).ok, false);
+
+  // Parser URL dan koordinat Google Maps
+  const fromPlaceUrl = parseGoogleMapsCoordinateInput(
+    'https://www.google.com/maps/place/Kantor+Semarang/@-6.9825,110.4091,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d-6.982512!4d110.409188'
+  );
+  assert.deepEqual(fromPlaceUrl, {
+    lat: -6.982512,
+    lng: 110.409188,
+    extractedName: 'Kantor Semarang',
+  });
+
+  const fromAtUrl = parseGoogleMapsCoordinateInput(
+    'https://www.google.com/maps/@-6.208763,106.845599,18z'
+  );
+  assert.deepEqual(fromAtUrl, {
+    lat: -6.208763,
+    lng: 106.845599,
+    extractedName: undefined,
+  });
+
+  const fromQueryUrl = parseGoogleMapsCoordinateInput(
+    'https://www.google.com/maps?q=-6.991234,110.422345'
+  );
+  assert.deepEqual(fromQueryUrl, {
+    lat: -6.991234,
+    lng: 110.422345,
+    extractedName: undefined,
+  });
+
+  const fromRawPair = parseGoogleMapsCoordinateInput(' -6.208763, 106.845599 ');
+  assert.deepEqual(fromRawPair, {
+    lat: -6.208763,
+    lng: 106.845599,
+  });
+
+  assert.equal(parseGoogleMapsCoordinateInput('bukan-koordinat'), null);
 });
 
 test('evaluateEmployeeLoginAccess rejects unregistered users (including verified Google users) and deactivated accounts', () => {
@@ -1144,4 +1203,237 @@ test('normalizeShiftConfigSetting strips undefined and preserves tolerances clea
   assert.equal(normalized.divisionShiftRules[0].shiftTolerances?.REGULER?.earlyInMinutes, 10);
   assert.equal('updatedAt' in normalized.divisionShiftRules[0], false);
   assert.deepEqual(normalized.hiddenShiftCodes, ['PAGI']);
+});
+
+test('evaluateEmployeeDeletion mengizinkan HRD menghapus user lain dan melindungi diri sendiri serta bootstrap admin', () => {
+  const bootstrapEmail = 'fikriramadhan998@gmail.com';
+
+  assert.deepEqual(
+    evaluateEmployeeDeletion({
+      actorUid: 'hrd_1',
+      actorRole: 'hrd',
+      target: { uid: 'emp_1', email: 'budi@sbm.co.id' },
+      bootstrapAdminEmail: bootstrapEmail,
+    }),
+    { allowed: true }
+  );
+
+  const nonHrd = evaluateEmployeeDeletion({
+    actorUid: 'sup_1',
+    actorRole: 'supervisor',
+    target: { uid: 'emp_1', email: 'budi@sbm.co.id' },
+    bootstrapAdminEmail: bootstrapEmail,
+  });
+  assert.equal(nonHrd.allowed, false);
+  if (!nonHrd.allowed) assert.equal(nonHrd.reason, 'forbidden');
+
+  const missing = evaluateEmployeeDeletion({
+    actorUid: 'hrd_1',
+    actorRole: 'hrd',
+    target: null,
+    bootstrapAdminEmail: bootstrapEmail,
+  });
+  assert.equal(missing.allowed, false);
+  if (!missing.allowed) assert.equal(missing.reason, 'not_found');
+
+  const selfDel = evaluateEmployeeDeletion({
+    actorUid: 'hrd_1',
+    actorRole: 'hrd',
+    target: { uid: 'hrd_1', email: 'hrd@sbm.co.id' },
+    bootstrapAdminEmail: bootstrapEmail,
+  });
+  assert.equal(selfDel.allowed, false);
+  if (!selfDel.allowed) assert.equal(selfDel.reason, 'self');
+
+  const bootstrapDel = evaluateEmployeeDeletion({
+    actorUid: 'hrd_1',
+    actorRole: 'hrd',
+    target: { uid: 'boot_1', email: 'FIKRIRAMADHAN998@GMAIL.COM' },
+    bootstrapAdminEmail: bootstrapEmail,
+  });
+  assert.equal(bootstrapDel.allowed, false);
+  if (!bootstrapDel.allowed) assert.equal(bootstrapDel.reason, 'bootstrap');
+});
+
+test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and Nexa Titan invoice match Excel guide', () => {
+  const nexaSettings = mergePayrollSettings({
+    ...DEFAULT_PAYROLL_SETTINGS,
+    ...buildOutsourcingPayrollPreset(),
+  });
+
+  // 1. Cut-off September 2026: 18 Agt 2026 - 17 Sep 2026 = 27 hari kerja (6 HK, Minggu libur)
+  const sepRange = resolvePayrollPeriodRange('2026-09', 'September 2026', nexaSettings);
+  assert.equal(sepRange.startDate, '2026-08-18');
+  assert.equal(sepRange.endDate, '2026-09-17');
+  assert.equal(sepRange.standardSixDayWorkDays, 27);
+  assert.equal(countSixDayWorkWeekDays('2026-07-18', '2026-08-17'), 26);
+
+  const spvSalatiga: Employee = {
+    ...sampleEmployee,
+    uid: 'uid_spv_achmed',
+    nik: 'SPV-SLTG-01',
+    name: 'Achmed Ghofir Mubarrok',
+    position: 'SPV Salatiga',
+    division: 'Sales',
+    role: 'supervisor',
+    baseSalary: 3254827,
+    mealTransportAllowance: 500000,
+    positionAllowance: 100173,
+  };
+  const dseSemarang: Employee = {
+    ...sampleEmployee,
+    uid: 'uid_dse_anindha',
+    nik: 'DSE-SRG-05',
+    name: 'Anindha Putri Hadi',
+    position: 'DSE - SRG 1',
+    division: 'Sales',
+    role: 'employee',
+    baseSalary: 2400000,
+    mealTransportAllowance: 0,
+    positionAllowance: 0,
+  };
+  const holdEmployee: Employee = {
+    ...dseSemarang,
+    uid: 'uid_hold',
+    nik: 'DSE-HOLD-01',
+    name: 'Resign Hold Staff',
+  };
+
+  // SPV hadir 29 hari di rentang cut-off (18 Agt - 17 Sep) + 1 hari ditolak HRD + 1 hari di luar cut-off
+  const makeAtt = (uid: string, date: string, validation?: 'Valid' | 'Ditolak'): AttendanceRecord => ({
+    id: `att_${uid}_${date}`,
+    uid,
+    nik: 'X',
+    employeeName: 'X',
+    division: 'Sales',
+    date,
+    shiftCode: 'REGULER',
+    clockInTime: '08:00:00',
+    clockInPhotoVerified: true,
+    clockInLat: 0,
+    clockInLng: 0,
+    clockInAddress: 'Lapangan',
+    clockInDistanceMeters: 0,
+    lateMinutes: 0,
+    clockOutTime: '17:00:00',
+    clockOutPhotoVerified: true,
+    clockOutLat: 0,
+    clockOutLng: 0,
+    clockOutAddress: 'Lapangan',
+    workMinutes: 540,
+    status: 'Selesai',
+    adminValidationStatus: validation,
+  });
+
+  // Generate 29 tanggal dari 2026-08-18 s.d. 2026-09-15
+  const spvAttendance: AttendanceRecord[] = Array.from({ length: 29 }, (_, idx) => {
+    const d = new Date(Date.parse('2026-08-18T00:00:00Z') + idx * 86_400_000);
+    return makeAtt(spvSalatiga.uid, d.toISOString().slice(0, 10), 'Valid');
+  });
+  // Tambah 1 absen yang ditolak HRD dan 1 absen setelah cut-off (18 Sep) -> harus diabaikan
+  spvAttendance.push(makeAtt(spvSalatiga.uid, '2026-09-16', 'Ditolak'));
+  spvAttendance.push(makeAtt(spvSalatiga.uid, '2026-09-18', 'Valid'));
+
+  // DSE hadir 11 hari (7-17 Sep 2026)
+  const dseAttendance: AttendanceRecord[] = Array.from({ length: 11 }, (_, idx) => {
+    const d = new Date(Date.parse('2026-09-07T00:00:00Z') + idx * 86_400_000);
+    return makeAtt(dseSemarang.uid, d.toISOString().slice(0, 10), 'Valid');
+  });
+
+  const allAttendance = [...spvAttendance, ...dseAttendance, makeAtt(holdEmployee.uid, '2026-09-10', 'Valid')];
+
+  const userConfigs = {
+    [spvSalatiga.uid]: {
+      workDaysTarget: 0, // ikut standar 6 HK = 27
+      bpjsKesehatanRate: 0.01,
+      bpjsKetenagakerjaanRate: 0.03,
+      employerBpjsActive: true,
+      bpjsBaseMode: 'baseSalary' as const,
+      workBranch: 'Salatiga',
+    },
+    [dseSemarang.uid]: {
+      workDaysTarget: 0, // ikut standar 6 HK = 27
+      bpjsKesehatanRate: 0,
+      bpjsKetenagakerjaanRate: 0,
+      employerBpjsActive: false,
+      bpjsBpuAmount: 16800,
+      workBranch: 'Semarang',
+    },
+    [holdEmployee.uid]: {
+      workDaysTarget: 0,
+      payoutStatus: 'resign_hold' as const,
+    },
+  };
+
+  // Slip SPV: 29 HK capped at 27 => 100% bruto = 3.855.000; BPJS Kes 1% = 32.548; BPJS TK 3% = 97.645
+  const spvSlip = calculatePayslip(
+    spvSalatiga,
+    '2026-09',
+    'September 2026',
+    allAttendance,
+    [],
+    [],
+    nexaSettings,
+    userConfigs[spvSalatiga.uid]
+  );
+  assert.equal(spvSlip.attendanceDays, 29);
+  assert.equal(spvSlip.workDaysTarget, 27);
+  assert.equal(spvSlip.earnedBasePay, 3254827);
+  assert.equal(spvSlip.earnedMealAllowance, 500000);
+  assert.equal(spvSlip.earnedPositionAllowance, 100173);
+  assert.equal(spvSlip.grossPay, 3855000);
+  assert.equal(spvSlip.bpjsKesehatan, 32548);
+  assert.equal(spvSlip.bpjsKetenagakerjaan, 97645);
+  assert.equal(spvSlip.netPay, 3855000 - 32548 - 97645);
+
+  // Slip DSE: 11/27 * 2.400.000 = 977.778, tanpa potongan BPJS
+  const dseSlip = calculatePayslip(
+    dseSemarang,
+    '2026-09',
+    'September 2026',
+    allAttendance,
+    [],
+    [],
+    nexaSettings,
+    userConfigs[dseSemarang.uid]
+  );
+  assert.equal(dseSlip.attendanceDays, 11);
+  assert.equal(dseSlip.grossPay, Math.round((2400000 * 11) / 27));
+  assert.equal(dseSlip.totalDeductions, 0);
+  assert.equal(dseSlip.netPay, dseSlip.grossPay);
+
+  // Slip Hold: Rp 0
+  const holdSlip = calculatePayslip(
+    holdEmployee,
+    '2026-09',
+    'September 2026',
+    allAttendance,
+    [],
+    [],
+    nexaSettings,
+    userConfigs[holdEmployee.uid]
+  );
+  assert.equal(holdSlip.netPay, 0);
+
+  // Invoice Klien: Hold tidak masuk tagihan, BPU terpisah (includeBpuInMainInvoice = false)
+  const inv = calculateClientInvoice({
+    employees: [spvSalatiga, dseSemarang, holdEmployee],
+    periodKey: '2026-09',
+    periodLabel: 'September 2026',
+    attendance: allAttendance,
+    overtimes: [],
+    payrollSettings: nexaSettings,
+    userPayrollConfigs: userConfigs,
+  });
+  assert.equal(inv.lines.length, 2);
+  assert.equal(inv.excludedEmployees.length, 1);
+  assert.equal(inv.totalEmployerBpjsKes, Math.round(3254827 * 0.04));
+  assert.equal(inv.totalEmployerBpjsTk, Math.round(3254827 * 0.0624));
+  assert.equal(inv.totalBpuSeparate, 16800);
+  assert.equal(inv.totalBpuInInvoice, 0);
+  assert.equal(inv.managementFee, Math.round(inv.totalBiayaTenagaKerja * 0.08));
+  assert.equal(inv.dppNilaiLain, Math.round((inv.managementFee * 11) / 12));
+  assert.equal(inv.ppnAmount, Math.round(inv.dppNilaiLain * 0.12));
+  assert.equal(inv.pph23Amount, Math.round(inv.managementFee * 0.02));
+  assert.equal(inv.grandTotal, inv.subtotalTagihan + inv.ppnAmount - inv.pph23Amount);
 });

@@ -13,7 +13,13 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
-import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../../firebase';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  EMPLOYEE_DOC_MAX_CHARS,
+  compressImageForFirestore,
+} from '../../firebase';
+import { DeleteEmployeeModal } from './DeleteEmployeeModal';
+
 import {
   EDUCATION_LEVELS,
   GENDERS,
@@ -34,6 +40,7 @@ import {
 } from '../../types/hris';
 import {
   calculateAge,
+  evaluateEmployeeDeletion,
   formatRupiah,
   formatThousands,
   isSixteenDigits,
@@ -207,6 +214,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     deleteEmployeeDocument,
     updateLeaveQuota,
     toggleEmployeeActive,
+    deleteEmployee,
     resetUserPassword,
     wibNow,
   } = useHris();
@@ -220,6 +228,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
   const [busyImage, setBusyImage] = useState<'photo' | EmployeeDocumentKind | null>(null);
   const [applying, setApplying] = useState<ApplyTag>(null);
   const [resetting, setResetting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const setValue = (key: keyof DetailForm, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -234,6 +245,12 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     (emp) => emp.role === 'supervisor' && emp.division === employee.division && emp.uid !== employee.uid
   );
   const isSelf = currentUser?.uid === employee.uid;
+  const deleteDecision = evaluateEmployeeDeletion({
+    actorUid: currentUser?.uid ?? '',
+    actorRole: currentUser?.role,
+    target: employee,
+    bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+  });
 
   /** Perubahan kepegawaian tersimpan langsung; kontrol dinonaktifkan selama operasi berjalan. */
   const applyNow = async (tag: ApplyTag, task: () => Promise<void>) => {
@@ -358,6 +375,28 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast(res.ok ? `Tautan reset kata sandi dikirim ke ${employee.email}.` : res.error);
     } finally {
       setResetting(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await deleteEmployee(employee.uid);
+      if (!res.ok) {
+        setDeleteError(res.error);
+        return;
+      }
+      setConfirmDeleteOpen(false);
+      onBack();
+      onShowToast(
+        res.authDeleted
+          ? `User ${employee.name} (${employee.nik}) dihapus permanen dari sistem & Firebase Auth.`
+          : `Data ${employee.name} (${employee.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Firebase Auth membutuhkan Cloud Function deleteEmployee.`
+      );
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -654,6 +693,19 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
             >
               {employee.active ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
               <span>{employee.active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmDeleteOpen(true);
+              }}
+              disabled={!deleteDecision.allowed || applying !== null || deleting}
+              title={!deleteDecision.allowed ? deleteDecision.message : `Hapus permanen user ${employee.name}`}
+              className="h-10 px-3 rounded-xl border border-rose-300/60 bg-rose-600/25 hover:bg-rose-600/40 text-xs font-bold text-rose-50 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus User</span>
             </button>
             <button
               type="button"
@@ -1185,6 +1237,18 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </button>
         </div>
       </div>
+      <DeleteEmployeeModal
+        employee={confirmDeleteOpen ? employee : null}
+        busy={deleting}
+        error={deleteError}
+        onCancel={() => {
+          if (!deleting) {
+            setConfirmDeleteOpen(false);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </div>
   );
 }

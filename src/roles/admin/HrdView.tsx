@@ -15,8 +15,10 @@ import {
   IdCard,
   MapPin,
   Paperclip,
+  Receipt,
   Search,
   ShieldAlert,
+  Trash2,
   ShieldCheck,
   UserPlus,
   Users,
@@ -29,19 +31,23 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { AttendanceLocationMap } from '../../shared/AttendanceLocationMap';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
+import { BOOTSTRAP_ADMIN_EMAIL } from '../../firebase';
 import { ROLE_LABELS } from '../../types/hris';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
   checkLeaveBackupCoverage,
   formatDuration,
+  evaluateEmployeeDeletion,
   formatRupiah,
   isIsoDateWithinRange,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 import { AttendanceLocationSettingsPanel } from './AttendanceLocationSettingsPanel';
 import { AdminContractPanel } from './AdminContractPanel';
+import { AdminInvoicePanel } from './AdminInvoicePanel';
 import { AdminPayrollPanel } from './AdminPayrollPanel';
 import { EmployeeDetailPage } from './EmployeeDetailPage';
+import { DeleteEmployeeModal } from './DeleteEmployeeModal';
 import { ExportAllPanel } from './ExportAllPanel';
 import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
@@ -55,6 +61,7 @@ export type HrdSubTab =
   | 'absensi'
   | 'jadwal'
   | 'payroll'
+  | 'invoice'
   | 'lokasi'
   | 'kontrak'
   | 'divisi'
@@ -100,6 +107,7 @@ export function HrdView({
     reviewShiftSwap,
     reviewExitClearance,
     isFirebaseSynced,
+    deleteEmployee,
     shiftTemplateFor,
   } = useHris();
 
@@ -133,6 +141,9 @@ export function HrdView({
   const [attendanceValidationFilter, setAttendanceValidationFilter] = useState<
     'ALL' | 'Menunggu' | 'Valid' | 'Ditolak'
   >('ALL');
+  const [deleteTarget, setDeleteTarget] = useState<(typeof employees)[number] | null>(null);
+  const [deletingEmployee, setDeletingEmployee] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Tombol akses cepat karyawan mengisi kolom pencarian tabel data karyawan.
   useEffect(() => {
@@ -203,6 +214,28 @@ export function HrdView({
       EXCEL_MIME
     );
     showToast(`File Excel rekap absensi (${attendance.length} baris) berhasil diunduh.`);
+  };
+
+  const handleConfirmDeleteEmployee = async () => {
+    if (!deleteTarget || deletingEmployee) return;
+    setDeletingEmployee(true);
+    setDeleteError(null);
+    const target = deleteTarget;
+    try {
+      const res = await deleteEmployee(target.uid);
+      if (!res.ok) {
+        setDeleteError(res.error);
+        return;
+      }
+      setDeleteTarget(null);
+      showToast(
+        res.authDeleted
+          ? `User ${target.name} (${target.nik}) dihapus permanen dari sistem & Firebase Auth.`
+          : `Data ${target.name} (${target.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Firebase Auth membutuhkan Cloud Function deleteEmployee.`
+      );
+    } finally {
+      setDeletingEmployee(false);
+    }
   };
 
   const detailEmployee = detailUid ? employees.find((emp) => emp.uid === detailUid) ?? null : null;
@@ -311,6 +344,11 @@ export function HrdView({
               id: 'payroll',
               label: 'Slip Gaji',
               icon: <Wallet className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'invoice',
+              label: 'Invoice Klien',
+              icon: <Receipt className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'kontrak',
@@ -867,16 +905,42 @@ export function HrdView({
                       </div>
                     </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail?.(emp.uid)}
-                        title={`Buka data pribadi, KTP/KK, bank, dan jabatan ${emp.name}`}
-                        aria-label={`Detail karyawan ${emp.name}`}
-                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg text-[11px] font-extrabold bg-[#0B2453] text-white hover:bg-[#163A7A] transition-all cursor-pointer"
-                      >
-                        <IdCard className="w-3 h-3" />
-                        Detail
-                      </button>
+                      {(() => {
+                        const del = evaluateEmployeeDeletion({
+                          actorUid: currentUser.uid,
+                          actorRole: currentUser.role,
+                          target: emp,
+                          bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+                        });
+                        return (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenDetail?.(emp.uid)}
+                              title={`Buka data pribadi, KTP/KK, bank, dan jabatan ${emp.name}`}
+                              aria-label={`Detail karyawan ${emp.name}`}
+                              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg text-[11px] font-extrabold bg-[#0B2453] text-white hover:bg-[#163A7A] transition-all cursor-pointer"
+                            >
+                              <IdCard className="w-3 h-3" />
+                              Detail
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!del.allowed || deletingEmployee}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(emp);
+                              }}
+                              title={!del.allowed ? del.message : `Hapus permanen user ${emp.name}`}
+                              aria-label={`Hapus user ${emp.name}`}
+                              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Hapus
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -1200,6 +1264,9 @@ export function HrdView({
       {/* SUBTAB 5: SLIP GAJI PER KARYAWAN */}
       {subTab === 'payroll' && <AdminPayrollPanel onShowToast={showToast} />}
 
+      {/* SUBTAB 5b: INVOICE TAGIHAN KLIEN (KHUSUS ADMIN) */}
+      {subTab === 'invoice' && <AdminInvoicePanel onShowToast={showToast} />}
+
       {/* SUBTAB 6: KELOLA KONTRAK PKO / PKWT PER KARYAWAN */}
       {subTab === 'kontrak' && <AdminContractPanel onShowToast={showToast} />}
 
@@ -1342,6 +1409,18 @@ export function HrdView({
           </div>
         </div>
       )}
+      <DeleteEmployeeModal
+        employee={deleteTarget}
+        busy={deletingEmployee}
+        error={deleteError}
+        onCancel={() => {
+          if (!deletingEmployee) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmDeleteEmployee()}
+      />
     </div>
   );
 }

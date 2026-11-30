@@ -470,6 +470,10 @@ export interface ScheduleEntry {
 export interface PayslipBreakdown {
   periodLabel: string;
   periodKey: string; // YYYY-MM
+  /** Rentang tanggal aktual perhitungan slip (mis. "18 Agu 2026 – 17 Sep 2026"). */
+  periodRangeLabel?: string;
+  periodStartDate?: string;
+  periodEndDate?: string;
   /** Target gaji pokok bulanan (untuk workDaysTarget hari kerja). */
   baseSalary: number;
   positionAllowance: number;
@@ -496,6 +500,12 @@ export interface PayslipBreakdown {
   totalDeductions: number;
   netPay: number;
   attendanceDays: number;
+  /** Status pencairan karyawan outsourcing (aktif, resign dicairkan, hold, batal join). */
+  payoutStatus?: EmployeePayoutStatus;
+  /** Penyesuaian BOS manual (refund/kurang bayar + atau potongan cancel activation -). */
+  bosAddition?: number;
+  bosDeduction?: number;
+  bosNote?: string;
   /** Rincian penerimaan (gaji kehadiran, tunjangan, lembur, komponen tambahan). */
   earnings: PayslipLineItem[];
   /** Rincian potongan (BPJS, keterlambatan, komponen pengurang). */
@@ -537,11 +547,72 @@ export interface PayslipComponent {
 
 export type OvertimeRateMode = 'perJam' | 'perSesi';
 
+export type PayrollPeriodMode = 'calendar' | 'cutoff';
+export type WorkDaysTargetMode = 'fixed' | 'sixDaySchedule';
+export type Pph23Basis = 'managementFee' | 'subtotal';
+export type EmployeePayoutStatus = 'active' | 'resign_paid' | 'resign_hold' | 'batal_join';
+
+/** Master acuan tarif gaji per posisi & wilayah (setara sheet "Acuan Gaji"). */
+export interface SalaryAcuanTemplate {
+  id: string;
+  name: string;
+  branch: string;
+  baseSalary: number;
+  mealAllowance: number;
+  positionAllowance: number;
+  /** Dasar pelaporan BPJS / UMK daerah (opsional bila berbeda dari gapok). */
+  bpjsBaseAmount: number;
+  /** Potongan BPJS karyawan (fraksi, mis. 0.01 = 1%, 0.03 = 3%). */
+  employeeBpjsKesRate: number;
+  employeeBpjsTkRate: number;
+  /** Apakah porsi BPJS perusahaan (4% Kes + 6,24% TK) aktif di invoice. */
+  employerBpjsActive: boolean;
+  /** Premi BPU bulanan (mis. 16800 untuk DSE). */
+  bpjsBpuAmount: number;
+}
+
+/** Pengaturan tagihan invoice outsourcing ke klien (hanya untuk Admin). */
+export interface InvoiceSettings {
+  vendorName: string;
+  vendorAddress: string;
+  vendorEmail: string;
+  vendorPhone: string;
+  vendorNpwp: string;
+  vendorSignatoryName: string;
+  vendorSignatoryTitle: string;
+  clientName: string;
+  clientAttn: string;
+  clientAddress: string;
+  clientNpwp: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  termOfPayment: string;
+  jobNumber: string;
+  /** Persentase Management Fee sebagai fraksi (default 0.08 = 8%). */
+  managementFeeRate: number;
+  /** Gunakan DPP Nilai Lain (11/12 dari Management Fee) untuk PPN 12%. */
+  useDppNilaiLain: boolean;
+  dppRatioNumerator: number;
+  dppRatioDenominator: number;
+  /** Tarif PPN sebagai fraksi (default 0.12 = 12%). */
+  ppnRate: number;
+  /** Tarif PPh 23 sebagai fraksi (default 0.02 = 2%). */
+  pph23Rate: number;
+  /** Basis PPh 23: dari Management Fee atau dari Subtotal Tagihan. */
+  pph23Basis: Pph23Basis;
+  /** Porsi BPJS Kesehatan Perusahaan (default 0.04 = 4%). */
+  employerBpjsKesRate: number;
+  /** Porsi BPJS Ketenagakerjaan Perusahaan (default 0.0624 = 6.24%). */
+  employerBpjsTkRate: number;
+  /** Apakah BPU (mis. 16.800/orang) digabung ke invoice utama atau dipisah ke rekap Saltab BPJS. */
+  includeBpuInMainInvoice: boolean;
+}
+
 /** Pengaturan payroll global yang dapat diubah Admin HRD. */
 export interface PayrollSettings {
   /** Potongan BPJS Kesehatan sebagai fraksi gaji pokok (0 = nonaktif). */
   bpjsKesehatanRate: number;
-  /** Potongan BPJS Ketenagakerjaan (JHT) sebagai fraksi gaji pokok. */
+  /** Potongan BPJS Ketenagakerjaan (JHT+JP) sebagai fraksi gaji pokok. */
   bpjsKetenagakerjaanRate: number;
   /** Denda keterlambatan per menit (Rp). */
   lateDeductionPerMinute: number;
@@ -551,12 +622,34 @@ export interface PayrollSettings {
   overtimeHourlyMultiplier: number;
   /** Nominal insentif per sesi lembur saat mode 'perSesi'. */
   overtimeSessionRate: number;
+  /** Mode periode slip: 'calendar' (tgl 1-akhir bulan) atau 'cutoff' (mis. tgl 18-17). */
+  periodMode?: PayrollPeriodMode;
+  /** Tanggal mulai cut-off di bulan sebelumnya (1..28, mis. 18 => tgl 18 bln lalu - tgl 17 bln ini). */
+  cutoffStartDay?: number;
+  /** Cara menentukan target hari kerja standar periode: tetap atau otomatis 6 HK (Senin-Sabtu). */
+  workDaysTargetMode?: WorkDaysTargetMode;
+  /** Target hari kerja default saat mode 'fixed' (bawaan 26). */
+  defaultWorkDaysTarget?: number;
+  /** Jumlah hari libur nasional yang mengurangi hari kerja standar pada periode ini. */
+  holidaysCount?: number;
+  /** Batasi gaji kehadiran maksimal 100% jika hari hadir melebihi target (MIN(HK, Target)). */
+  capAtTargetDays?: boolean;
+  /** Abaikan absensi yang status validasi HRD-nya 'Ditolak'. */
+  excludeRejectedAttendance?: boolean;
+  /** Hanya hitung absensi yang sudah divalidasi 'Valid' oleh HRD. */
+  requireValidatedAttendance?: boolean;
+  /** Hanya hitung hadir apabila sudah melakukan absen pulang (clockOutTime terisi). */
+  requireClockOutForPay?: boolean;
+  /** Pengaturan Invoice Outsourcing (khusus Admin). */
+  invoiceSettings?: InvoiceSettings;
+  /** Daftar template Acuan Gaji per jabatan & wilayah (dapat dikelola Admin). */
+  salaryTemplates?: SalaryAcuanTemplate[];
   updatedAt?: string;
 }
 
 /** Pengaturan payroll khusus per karyawan (menimpa pengaturan global bila diisi). */
 export interface UserPayrollConfig {
-  /** Target hari kerja sebulan (bawaan 26). Gaji per absen = baseSalary / workDaysTarget. */
+  /** Target hari kerja sebulan (bawaan 26, atau kosong/0 mengikuti standar periode). */
   workDaysTarget: number;
   bpjsKesehatanRate?: number;
   bpjsKetenagakerjaanRate?: number;
@@ -564,7 +657,89 @@ export interface UserPayrollConfig {
   overtimeRateMode?: OvertimeRateMode;
   overtimeHourlyMultiplier?: number;
   overtimeSessionRate?: number;
+  /** Status pencairan outsourcing (Aktif, Resign Dicairkan, Hold, Batal Join). */
+  payoutStatus?: EmployeePayoutStatus;
+  /** Tanggal resign YYYY-MM-DD (jika sudah resign). */
+  resignDate?: string;
+  /** Cabang / wilayah penempatan (mis. Semarang, Salatiga, Tegal, Pekalongan, Pati). */
+  workBranch?: string;
+  /** Tambahan komponen BOS karena refund/kurang bayar (+). */
+  bosAddition?: number;
+  /** Potongan BOS manual (-), mis. cancel activation pelanggan. */
+  bosDeduction?: number;
+  /** Catatan penyesuaian BOS / status resign. */
+  bosNote?: string;
+  /** Apakah karyawan masuk daftar tagihan Invoice Klien (bawaan true jika aktif/resign dicairkan). */
+  includeInInvoice?: boolean;
+  /** Aktifkan iuran BPJS porsi Perusahaan (4% Kes + 6,24% TK) pada tagihan Invoice. */
+  employerBpjsActive?: boolean;
+  /** Basis perhitungan BPJS: 'baseSalary' (Gapok) atau 'custom' (Dasar Pelaporan/UMK). */
+  bpjsBaseMode?: 'baseSalary' | 'custom';
+  /** Nominal Dasar Pelaporan BPJS / UMK khusus bila bpjsBaseMode === 'custom'. */
+  bpjsCustomBase?: number;
+  /** Override tarif BPJS Kesehatan Perusahaan (fraksi, opsional). */
+  employerBpjsKesRate?: number;
+  /** Override tarif BPJS TK Perusahaan (fraksi, opsional). */
+  employerBpjsTkRate?: number;
+  /** Premi BPJS BPU per bulan (mis. Rp 16.800 untuk DSE). */
+  bpjsBpuAmount?: number;
+  /** Nomor PO pada rekap tagihan INV PAYROLL. */
+  poNumber?: string;
   updatedAt?: string;
+}
+
+export interface InvoiceLineItem {
+  employee: Employee;
+  slip: PayslipBreakdown;
+  payoutStatus: EmployeePayoutStatus;
+  resignDate: string;
+  workBranch: string;
+  poNumber: string;
+  /** Biaya operasional bruto (gaji hadir + tunjangan + lembur + tambahan BOS - potongan BOS). */
+  operationalCost: number;
+  employerBpjsActive: boolean;
+  bpjsBaseAmount: number;
+  employerBpjsKes: number;
+  employerBpjsTk: number;
+  bpjsBpu: number;
+  /** Total biaya tenaga kerja yang ditagihkan (Biaya Operasional + BPJS Perusahaan + BPU jika digabung). */
+  totalEmployeeCost: number;
+  managementFee: number;
+  totalBeforeTax: number;
+  /** Estimasi tagihan per baris jika pajak dihitung proporsional (seperti Template Saltab BOS). */
+  ppnAllocated: number;
+  pph23Allocated: number;
+  totalLineInvoice: number;
+}
+
+export interface InvoiceSummary {
+  periodKey: string;
+  periodLabel: string;
+  periodRangeLabel: string;
+  startDate: string;
+  endDate: string;
+  standardWorkDays: number;
+  settings: InvoiceSettings;
+  lines: InvoiceLineItem[];
+  excludedEmployees: Array<{
+    employee: Employee;
+    payoutStatus: EmployeePayoutStatus;
+    reason: string;
+  }>;
+  totalOperationalCost: number;
+  totalEmployerBpjsKes: number;
+  totalEmployerBpjsTk: number;
+  totalBpuInInvoice: number;
+  totalBpuSeparate: number;
+  totalBiayaTenagaKerja: number;
+  managementFee: number;
+  subtotalTagihan: number;
+  dppNilaiLain: number;
+  ppnAmount: number;
+  pph23Amount: number;
+  grandTotal: number;
+  /** Total gaji bersih (Take Home Pay) yang ditransfer ke rekening karyawan. */
+  totalEmployeeNetPay: number;
 }
 
 /** Pengaturan titik pusat dan radius geofence presensi GPS yang dikelola Admin HRD. */

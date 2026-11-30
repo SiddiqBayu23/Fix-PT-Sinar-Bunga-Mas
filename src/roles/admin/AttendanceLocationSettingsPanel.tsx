@@ -2,29 +2,26 @@ import React, { useEffect, useState } from 'react';
 import {
   Crosshair,
   ExternalLink,
+  Link2,
   MapPin,
   RotateCcw,
   Save,
-  Search,
   ShieldCheck,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { AttendanceLocationMap } from '../../shared/AttendanceLocationMap';
-import { DEFAULT_ATTENDANCE_LOCATION } from '../../utils/hrisLogic';
+import {
+  DEFAULT_ATTENDANCE_LOCATION,
+  MAX_ATTENDANCE_RADIUS_METERS,
+  MIN_ATTENDANCE_RADIUS_METERS,
+  parseGoogleMapsCoordinateInput,
+} from '../../utils/hrisLogic';
 
 interface AttendanceLocationSettingsPanelProps {
   onShowToast: (message: string) => void;
 }
 
-interface SearchPlaceResult {
-  place_id: number;
-  display_name: string;
-  lat: string;
-  lon: string;
-}
-
-const RADIUS_PRESETS = [50, 100, 200, 500, 1000, 2000];
-
+const RADIUS_PRESETS = [25, 50, 100, 150, 200, 250, 300];
 export function AttendanceLocationSettingsPanel({
   onShowToast,
 }: AttendanceLocationSettingsPanelProps) {
@@ -37,9 +34,7 @@ export function AttendanceLocationSettingsPanel({
   const [enforceRadius, setEnforceRadius] = useState(attendanceLocation.enforceRadius);
   const [saving, setSaving] = useState(false);
   const [locating, setLocating] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [searchResults, setSearchResults] = useState<SearchPlaceResult[]>([]);
+  const [gmapsInput, setGmapsInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,9 +58,11 @@ export function AttendanceLocationSettingsPanel({
       ? parsedLng
       : attendanceLocation.lng;
   const safeRadius =
-    Number.isFinite(parsedRadius) && parsedRadius >= 10 && parsedRadius <= 50_000
+    Number.isFinite(parsedRadius) &&
+    parsedRadius >= MIN_ATTENDANCE_RADIUS_METERS &&
+    parsedRadius <= MAX_ATTENDANCE_RADIUS_METERS
       ? Math.round(parsedRadius)
-      : attendanceLocation.radiusMeters;
+      : Math.min(MAX_ATTENDANCE_RADIUS_METERS, attendanceLocation.radiusMeters);
 
   const handleUseMyGps = () => {
     if (!navigator.geolocation) {
@@ -85,32 +82,36 @@ export function AttendanceLocationSettingsPanel({
         setLocating(false);
         onShowToast('Gagal membaca GPS perangkat. Pastikan izin lokasi diaktifkan.');
       },
-      { enableHighAccuracy: true, timeout: 6000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   };
 
-  const handleSearchPlace = async (e: React.FormEvent) => {
+  const handleApplyGoogleMapsInput = (e: React.FormEvent) => {
     e.preventDefault();
-    const q = searchQuery.trim();
-    if (q.length < 3 || searching) return;
-    setSearching(true);
+    const raw = gmapsInput.trim();
+    if (!raw) return;
     setErrorMsg(null);
-    try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=id&q=${encodeURIComponent(
-        q
-      )}`;
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      if (!res.ok) throw new Error('Pencarian alamat gagal.');
-      const data = (await res.json()) as SearchPlaceResult[];
-      setSearchResults(Array.isArray(data) ? data : []);
-      if (!data || data.length === 0) {
-        onShowToast('Alamat tidak ditemukan. Coba kata kunci lebih spesifik atau klik langsung di peta.');
-      }
-    } catch {
-      onShowToast('Gagal mencari alamat (periksa koneksi internet). Anda tetap bisa klik langsung di peta.');
-    } finally {
-      setSearching(false);
+
+    const parsed = parseGoogleMapsCoordinateInput(raw);
+    if (!parsed) {
+      setErrorMsg(
+        'Link atau koordinat Google Maps tidak dikenali. Salin URL panjang dari bilah alamat Google Maps (yang memuat @lat,lng atau !3d...!4d...) atau ketik langsung format "-6.208763, 106.845599".'
+      );
+      return;
     }
+
+    setLatStr(String(parsed.lat));
+    setLngStr(String(parsed.lng));
+    if (
+      parsed.extractedName &&
+      (!name.trim() || name === DEFAULT_ATTENDANCE_LOCATION.name)
+    ) {
+      setName(parsed.extractedName);
+    }
+    setGmapsInput('');
+    onShowToast(
+      `Titik Google Maps diterapkan (${parsed.lat}, ${parsed.lng}). Klik Simpan Pengaturan Lokasi untuk menyimpan.`
+    );
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -132,8 +133,14 @@ export function AttendanceLocationSettingsPanel({
       setErrorMsg('Longitude harus angka valid antara -180 sampai 180.');
       return;
     }
-    if (!Number.isFinite(radiusMeters) || radiusMeters < 10 || radiusMeters > 50_000) {
-      setErrorMsg('Radius harus antara 10 sampai 50.000 meter.');
+    if (
+      !Number.isFinite(radiusMeters) ||
+      radiusMeters < MIN_ATTENDANCE_RADIUS_METERS ||
+      radiusMeters > MAX_ATTENDANCE_RADIUS_METERS
+    ) {
+      setErrorMsg(
+        `Radius harus antara ${MIN_ATTENDANCE_RADIUS_METERS} sampai ${MAX_ATTENDANCE_RADIUS_METERS} meter.`
+      );
       return;
     }
 
@@ -213,52 +220,33 @@ export function AttendanceLocationSettingsPanel({
           </div>
         </div>
 
-        {/* Pencarian Alamat */}
-        <form onSubmit={(e) => void handleSearchPlace(e)} className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari alamat atau nama gedung / jalan (mis. Sudirman Jakarta)..."
-              aria-label="Cari alamat titik lokasi presensi"
-              className="w-full h-10 rounded-xl border border-slate-200 pl-9 pr-3 text-xs sm:text-sm focus:border-[#0B2453] focus:outline-none"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={searching || searchQuery.trim().length < 3}
-            className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-          >
-            {searching ? 'Mencari...' : 'Cari di Peta'}
-          </button>
-        </form>
-
-        {searchResults.length > 0 && (
-          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-2 space-y-1">
-            <div className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500 px-2 py-0.5">
-              Pilih Hasil Pencarian
+        {/* Tempel Link atau Koordinat Google Maps */}
+        <form onSubmit={handleApplyGoogleMapsInput} className="space-y-1.5">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={gmapsInput}
+                onChange={(e) => setGmapsInput(e.target.value)}
+                placeholder="Tempel link URL Google Maps atau koordinat (mis. -6.208763, 106.845599)..."
+                aria-label="Tempel link atau koordinat Google Maps"
+                className="w-full h-10 rounded-xl border border-slate-200 pl-9 pr-3 text-xs sm:text-sm focus:border-[#0B2453] focus:outline-none"
+              />
             </div>
-            {searchResults.map((place) => (
-              <button
-                key={place.place_id}
-                type="button"
-                onClick={() => {
-                  setLatStr(String(Number(Number(place.lat).toFixed(6))));
-                  setLngStr(String(Number(Number(place.lon).toFixed(6))));
-                  if (!name.trim() || name === DEFAULT_ATTENDANCE_LOCATION.name) {
-                    setName(place.display_name.split(',').slice(0, 2).join(',').trim());
-                  }
-                  setSearchResults([]);
-                }}
-                className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white text-xs text-slate-700 hover:text-[#0B2453] font-semibold transition-colors cursor-pointer"
-              >
-                {place.display_name}
-              </button>
-            ))}
+            <button
+              type="submit"
+              disabled={gmapsInput.trim().length < 3}
+              className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              Terapkan dari Google Maps
+            </button>
           </div>
-        )}
+          <p className="text-[11px] text-slate-500">
+            Tips: Klik kanan titik kantor di <strong>Google Maps</strong> untuk menyalin koordinat
+            angka, tempel URL Google Maps di atas, atau klik langsung pada peta Google Maps di bawah.
+          </p>
+        </form>
 
         {/* Interactive Map */}
         <AttendanceLocationMap
@@ -340,16 +328,16 @@ export function AttendanceLocationSettingsPanel({
                   Radius Toleransi Presensi (Meter)
                 </label>
                 <p className="text-[11px] text-slate-500">
-                  Jarak maksimal karyawan dari titik pusat saat melakukan absen masuk &amp; pulang (10 – 50.000 m).
+                  Jarak maksimal karyawan dari titik pusat saat melakukan absen masuk &amp; pulang ({MIN_ATTENDANCE_RADIUS_METERS} – {MAX_ATTENDANCE_RADIUS_METERS} m).
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <input
                   id="loc-radius"
                   type="number"
-                  min={10}
-                  max={50000}
-                  step={10}
+                  min={MIN_ATTENDANCE_RADIUS_METERS}
+                  max={MAX_ATTENDANCE_RADIUS_METERS}
+                  step={5}
                   required
                   value={radiusStr}
                   onChange={(e) => setRadiusStr(e.target.value)}
@@ -362,10 +350,10 @@ export function AttendanceLocationSettingsPanel({
             <input
               type="range"
               aria-label="Geser radius meter"
-              min={10}
-              max={2000}
-              step={10}
-              value={Math.min(2000, Math.max(10, safeRadius))}
+              min={MIN_ATTENDANCE_RADIUS_METERS}
+              max={MAX_ATTENDANCE_RADIUS_METERS}
+              step={5}
+              value={Math.min(MAX_ATTENDANCE_RADIUS_METERS, Math.max(MIN_ATTENDANCE_RADIUS_METERS, safeRadius))}
               onChange={(e) => setRadiusStr(e.target.value)}
               className="w-full accent-[#0B2453] cursor-pointer"
             />
@@ -382,7 +370,7 @@ export function AttendanceLocationSettingsPanel({
                       : 'bg-white text-slate-700 border-slate-200 hover:border-[#C69214]'
                   }`}
                 >
-                  {preset >= 1000 ? `${preset / 1000} km (${preset} m)` : `${preset} m`}
+                  {preset} m
                 </button>
               ))}
             </div>
