@@ -160,13 +160,21 @@ service cloud.firestore {
 
     function isValidEmployeeDocument(data) {
       return data.keys().hasAll(['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'kind', 'dataUrl',
+          'validationStatus', 'validationNotes', 'validatedBy', 'validatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         data.kind in ['ktp', 'kk'] &&
         data.dataUrl is string &&
         data.dataUrl.size() <= 700000 &&
         (data.dataUrl.matches('^data:image/jpeg;base64,') ||
           data.dataUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/')) &&
+        isOptionalEnum(data.get('validationStatus', ''), ['', 'Menunggu', 'Valid', 'Ditolak']) &&
+        isOptionalString(data.get('validationNotes', ''), 300) &&
+        isOptionalString(data.get('validatedBy', ''), 100) &&
+        (data.get('validatedAt', '') is timestamp || isOptionalString(data.get('validatedAt', ''), 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -231,7 +239,7 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'uid', 'updatedAt',
           'ktpNumber', 'kkNumber', 'fullNameKtp', 'birthPlace', 'birthDate', 'ktpAddress',
-          'gender', 'motherName', 'workRegion', 'maritalStatus', 'childrenCount',
+          'gender', 'motherName', 'workRegion', 'projectName', 'maritalStatus', 'childrenCount',
           'bankName', 'bankAccountNumber', 'bankAccountName', 'emergencyContactName',
           'emergencyContactPhone', 'lastEducation', 'ptkpStatus', 'npwpNumber'
         ]) &&
@@ -246,6 +254,7 @@ service cloud.firestore {
         isOptionalEnum(data.get('gender', ''), ['', 'Laki-laki', 'Perempuan']) &&
         isOptionalString(data.get('motherName', ''), 100) &&
         isOptionalString(data.get('workRegion', ''), 80) &&
+        isOptionalString(data.get('projectName', ''), 100) &&
         isOptionalEnum(data.get('maritalStatus', ''),
           ['', 'Belum Menikah', 'Menikah', 'Cerai Hidup', 'Cerai Mati']) &&
         data.get('childrenCount', 0) is int &&
@@ -499,7 +508,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
         data.lat is number && data.lat >= -90 && data.lat <= 90 &&
         data.lng is number && data.lng >= -180 && data.lng <= 180 &&
-        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 300 &&
+        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 1000 &&
         data.enforceRadius is bool &&
         isOptionalString(data.get('updatedBy', ''), 100) &&
         data.updatedAt is timestamp;
@@ -756,8 +765,15 @@ service cloud.firestore {
           incoming().createdAt == request.time ||
           incoming().createdAt == existing().createdAt
         ) &&
-        (isAdmin() || isActiveEmployee()) &&
-        (isAdmin() || isOwner(incoming().uid));
+        (
+          isAdmin() ||
+          (isActiveEmployee() &&
+            isOwner(incoming().uid) &&
+            incoming().get('validationStatus', 'Menunggu') == 'Menunggu' &&
+            incoming().get('validationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '')
+        );
 
       allow delete: if isValidId(documentId) &&
         (isAdmin() || isActiveEmployee()) &&
@@ -789,7 +805,7 @@ service cloud.firestore {
     // =========================================================================
     match /attendance/{attendanceId} {
       allow get: if isValidId(attendanceId) &&
-        (isOwner(existing().uid) || isAdmin());
+        (isOwner(existing().uid) || isAdmin() || routedToSupervisor(existing()));
       allow list: if isVerified() &&
         (resource.data.uid == request.auth.uid ||
           resource.data.supervisorUid == request.auth.uid ||
@@ -810,6 +826,12 @@ service cloud.firestore {
           // Employee: supervisorUid harus sama dengan atasan pada profil kepegawaiannya sendiri.
           (incoming().uid == request.auth.uid && isActiveEmployee() &&
             incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '')) ||
+          // Supervisor: membantu absen masuk bawahan langsungnya (foto wajib terlampir).
+          (isActiveEmployee() &&
+            incoming().uid != request.auth.uid &&
+            incoming().get('supervisorUid', '') == request.auth.uid &&
+            employeeExists(incoming().uid) &&
+            get(/databases/$(database)/documents/employees/$(incoming().uid)).data.get('supervisorUid', '') == request.auth.uid) ||
           (isAdmin() && employeeExists(incoming().uid))
         );
 
@@ -837,6 +859,18 @@ service cloud.firestore {
           (
             isActiveEmployee() &&
             isOwner(existing().uid) &&
+            existing().clockOutTime == '' &&
+            incoming().clockOutTime != '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clockOutTime', 'clockOutPhotoVerified', 'clockOutPhotoUrl', 'clockOutLat', 'clockOutLng',
+              'clockOutAddress', 'workMinutes', 'status', 'updatedAt'
+            ])
+          ) ||
+          // Tier 3: Supervisor Clock-Out assist for subordinate (Terminal lock: only if clockOutTime == '')
+          (
+            isActiveEmployee() &&
+            routedToSupervisor(existing()) &&
+            existing().uid != request.auth.uid &&
             existing().clockOutTime == '' &&
             incoming().clockOutTime != '' &&
             incoming().diff(existing()).affectedKeys().hasOnly([

@@ -75,6 +75,7 @@ interface NewEmployeeForm {
   motherName: string;
   lastEducation: EducationLevel | '';
   workRegion: string;
+  projectName: string;
   ptkpStatus: PtkpStatus | '';
   npwpNumber: string;
   phone: string;
@@ -196,6 +197,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
     motherName: '',
     lastEducation: '',
     workRegion: '',
+    projectName: '',
     ptkpStatus: '',
     npwpNumber: '',
     phone: '',
@@ -320,79 +322,52 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
     if (!isValidIsoDateString(form.joinDate)) {
       next.joinDate = 'Tanggal bergabung wajib diisi.';
     }
-    if (!isValidIsoDateString(form.contractEnd)) {
-      next.contractEnd = 'Tanggal berakhir kontrak wajib diisi.';
-    } else if (isValidIsoDateString(form.joinDate) && form.contractEnd < form.joinDate) {
-      next.contractEnd = 'Tanggal berakhir kontrak tidak boleh sebelum tanggal bergabung.';
+    if (form.contractType !== 'PKWTT') {
+      if (!isValidIsoDateString(form.contractEnd)) {
+        next.contractEnd = 'Tanggal berakhir kontrak wajib diisi.';
+      } else if (isValidIsoDateString(form.joinDate) && form.contractEnd < form.joinDate) {
+        next.contractEnd = 'Tanggal berakhir kontrak tidak boleh sebelum tanggal bergabung.';
+      }
     }
 
-    reqText('fullNameKtp', 'Nama lengkap sesuai KTP');
-    if (!isSixteenDigits(sanitizeSixteenDigits(form.ktpNumber))) {
-      next.ktpNumber = 'NIK KTP wajib tepat 16 digit angka.';
+    const cleanFullNameKtp = form.fullNameKtp.trim();
+    if (cleanFullNameKtp && cleanFullNameKtp.length < 2) {
+      next.fullNameKtp = 'Nama lengkap sesuai KTP minimal 2 karakter jika diisi.';
     }
-    if (!isSixteenDigits(sanitizeSixteenDigits(form.kkNumber))) {
-      next.kkNumber = 'Nomor KK wajib tepat 16 digit angka.';
+    const cleanKtp = sanitizeSixteenDigits(form.ktpNumber);
+    if (form.ktpNumber.trim() && !isSixteenDigits(cleanKtp)) {
+      next.ktpNumber = 'NIK KTP wajib tepat 16 digit angka jika diisi.';
     }
-    reqText('birthPlace', 'Tempat lahir');
-    if (!isValidIsoDateString(form.birthDate)) {
-      next.birthDate = 'Tanggal lahir wajib diisi.';
-    } else if (form.birthDate > wibNow.isoDate) {
-      next.birthDate = 'Tanggal lahir tidak boleh di masa depan.';
+    const cleanKk = sanitizeSixteenDigits(form.kkNumber);
+    if (form.kkNumber.trim() && !isSixteenDigits(cleanKk)) {
+      next.kkNumber = 'Nomor KK wajib tepat 16 digit angka jika diisi.';
     }
-    if (!form.gender) {
-      next.gender = 'Jenis kelamin wajib dipilih.';
+    if (form.birthDate) {
+      if (!isValidIsoDateString(form.birthDate)) {
+        next.birthDate = 'Format tanggal lahir tidak valid.';
+      } else if (form.birthDate > wibNow.isoDate) {
+        next.birthDate = 'Tanggal lahir tidak boleh di masa depan.';
+      }
     }
-    reqText('motherName', 'Nama ibu kandung');
-    if (!form.lastEducation) {
-      next.lastEducation = 'Pendidikan terakhir wajib dipilih.';
-    }
-    reqText('workRegion', 'Wilayah penempatan');
-    if (!form.ptkpStatus) {
-      next.ptkpStatus = 'Status PTKP wajib dipilih.';
-    }
-    if (!isValidNpwpDigits(sanitizeNpwpDigits(form.npwpNumber))) {
-      next.npwpNumber = 'NPWP wajib 15 atau 16 digit angka.';
+    if (form.npwpNumber.trim() && !isValidNpwpDigits(sanitizeNpwpDigits(form.npwpNumber))) {
+      next.npwpNumber = 'NPWP wajib 15 atau 16 digit angka jika diisi.';
     }
 
-    if (form.phone.trim().length < 6) {
-      next.phone = 'Nomor HP / WhatsApp wajib diisi (minimal 6 karakter).';
+    const cleanKtpAddr = form.ktpAddress.trim();
+    if (cleanKtpAddr && cleanKtpAddr.length < 5) {
+      next.ktpAddress = 'Alamat sesuai KTP minimal 5 karakter jika diisi.';
     }
-    reqText('address', 'Alamat domisili saat ini', 5);
-    reqText('ktpAddress', 'Alamat lengkap sesuai KTP', 5);
 
-    if (!form.maritalStatus) {
-      next.maritalStatus = 'Status pernikahan wajib dipilih.';
-    }
     const childrenRaw = form.childrenCount.trim();
-    const childrenNum = Number(childrenRaw);
-    if (
-      childrenRaw === '' ||
-      !Number.isInteger(childrenNum) ||
-      childrenNum < 0 ||
-      childrenNum > 20
-    ) {
-      next.childrenCount = 'Jumlah anak wajib diisi (0 sampai 20).';
+    if (childrenRaw !== '') {
+      const childrenNum = Number(childrenRaw);
+      if (!Number.isInteger(childrenNum) || childrenNum < 0 || childrenNum > 20) {
+        next.childrenCount = 'Jumlah anak harus antara 0 sampai 20.';
+      }
     }
 
-    reqText('bankName', 'Nama bank');
-    if (form.bankAccountNumber.replace(/[^0-9]/g, '').length < 5) {
-      next.bankAccountNumber = 'Nomor rekening wajib diisi (minimal 5 digit angka).';
-    }
-    reqText('bankAccountName', 'Nama pemilik rekening');
-
-    reqText('emergencyContactName', 'Nama kontak darurat');
-    if (form.emergencyContactPhone.trim().length < 6) {
-      next.emergencyContactPhone = 'Nomor telepon darurat wajib diisi (minimal 6 karakter).';
-    }
-
-    if (!form.baseSalary.replace(/[^0-9]/g, '')) {
-      next.baseSalary = 'Gaji pokok wajib diisi.';
-    }
-    if (form.positionAllowance.replace(/[^0-9]/g, '') === '') {
-      next.positionAllowance = 'Tunjangan jabatan wajib diisi (isi 0 bila tidak ada).';
-    }
-    if (form.mealTransportAllowance.replace(/[^0-9]/g, '') === '') {
-      next.mealTransportAllowance = 'Tunjangan makan & transport wajib diisi (isi 0 bila tidak ada).';
+    if (form.bankAccountNumber.trim() && form.bankAccountNumber.replace(/[^0-9]/g, '').length < 5) {
+      next.bankAccountNumber = 'Nomor rekening minimal 5 digit angka jika diisi.';
     }
 
     return next;
@@ -431,7 +406,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
         supervisorUid: form.role === 'employee' ? form.supervisorUid : '',
         contractType: form.contractType,
         joinDate: form.joinDate,
-        contractEnd: form.contractEnd,
+        contractEnd: form.contractType === 'PKWTT' ? '2099-12-31' : form.contractEnd,
         phone: form.phone.trim(),
         address: form.address.trim(),
         baseSalary: parseMoney(form.baseSalary, 500_000_000),
@@ -447,11 +422,12 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
         motherName: form.motherName.trim(),
         lastEducation: form.lastEducation,
         workRegion: form.workRegion.trim(),
+        projectName: form.projectName.trim(),
         ptkpStatus: form.ptkpStatus,
         npwpNumber: sanitizeNpwpDigits(form.npwpNumber),
         ktpAddress: form.ktpAddress.trim(),
         maritalStatus: form.maritalStatus,
-        childrenCount: Math.trunc(Number(form.childrenCount)),
+        childrenCount: form.childrenCount.trim() ? Math.trunc(Number(form.childrenCount)) : 0,
         bankName: form.bankName.trim(),
         bankAccountNumber: form.bankAccountNumber.replace(/[^0-9]/g, '').slice(0, 30),
         bankAccountName: form.bankAccountName.trim(),
@@ -488,6 +464,14 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
       }
 
       onCreated(res.employee);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFormError(
+        message && !message.startsWith('{')
+          ? message
+          : 'Gagal menyimpan data karyawan ke server. Periksa koneksi atau aturan akses lalu coba lagi.'
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setSaving(false);
     }
@@ -772,25 +756,31 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   className={errors.joinDate ? inputErrorClass : inputClass}
                 />
               </Field>
-              <Field id="new-contract-end" label="Tanggal Berakhir Kontrak" error={errors.contractEnd}>
-                <input
-                  id="new-contract-end"
-                  type="date"
-                  required
-                  value={form.contractEnd}
-                  onChange={(e) => setValue('contractEnd', e.target.value)}
-                  className={errors.contractEnd ? inputErrorClass : inputClass}
-                />
-              </Field>
+              {form.contractType === 'PKWTT' ? (
+                <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
+                  Karyawan Tetap (<strong>PKWTT</strong>) tidak memerlukan tanggal berakhir kontrak.
+                </div>
+              ) : (
+                <Field id="new-contract-end" label="Tanggal Berakhir Kontrak" error={errors.contractEnd}>
+                  <input
+                    id="new-contract-end"
+                    type="date"
+                    required
+                    value={form.contractEnd}
+                    onChange={(e) => setValue('contractEnd', e.target.value)}
+                    className={errors.contractEnd ? inputErrorClass : inputClass}
+                  />
+                </Field>
+              )}
             </div>
           </Section>
 
-          <Section title="Identitas Lengkap Sesuai KTP &amp; Pajak" hint="Wajib diisi semua">
+          <Section title="Identitas Lengkap Sesuai KTP &amp; Pajak" hint="Opsional — dapat dilengkapi nanti">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="sm:col-span-2">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label htmlFor="new-fullname-ktp" className="text-xs font-bold text-slate-700">
-                    Nama Lengkap Sesuai KTP<span className="text-rose-600 ml-0.5">*</span>
+                    Nama Lengkap Sesuai KTP (Opsional)
                   </label>
                   {form.name.trim() && form.fullNameKtp !== form.name && (
                     <button
@@ -805,12 +795,11 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                 <input
                   id="new-fullname-ktp"
                   type="text"
-                  required
                   maxLength={100}
                   value={form.fullNameKtp}
                   onChange={(e) => setValue('fullNameKtp', e.target.value)}
                   className={errors.fullNameKtp ? inputErrorClass : inputClass}
-                  placeholder="Nama persis seperti tercetak di KTP"
+                  placeholder="Opsional — dapat dilengkapi karyawan"
                 />
                 {errors.fullNameKtp && (
                   <p className="mt-1 text-[11px] font-semibold text-rose-600">
@@ -819,42 +808,46 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                 )}
               </div>
 
-              <Field id="new-ktp" label="NIK KTP" hint="Tepat 16 digit angka." error={errors.ktpNumber}>
+              <Field
+                id="new-ktp"
+                label="NIK KTP (Opsional)"
+                required={false}
+                hint="16 digit angka jika sudah tersedia."
+                error={errors.ktpNumber}
+              >
                 <input
                   id="new-ktp"
                   type="text"
                   inputMode="numeric"
-                  required
                   maxLength={16}
                   value={form.ktpNumber}
                   onChange={(e) => setValue('ktpNumber', e.target.value.replace(/[^0-9]/g, ''))}
                   className={errors.ktpNumber ? inputErrorClass : inputClass}
-                  placeholder="16 digit NIK KTP"
+                  placeholder="Opsional — 16 digit NIK KTP"
                 />
               </Field>
               <Field
                 id="new-kk"
-                label="Nomor Kartu Keluarga (KK)"
-                hint="Tepat 16 digit angka."
+                label="Nomor Kartu Keluarga / KK (Opsional)"
+                required={false}
+                hint="16 digit angka jika sudah tersedia."
                 error={errors.kkNumber}
               >
                 <input
                   id="new-kk"
                   type="text"
                   inputMode="numeric"
-                  required
                   maxLength={16}
                   value={form.kkNumber}
                   onChange={(e) => setValue('kkNumber', e.target.value.replace(/[^0-9]/g, ''))}
                   className={errors.kkNumber ? inputErrorClass : inputClass}
-                  placeholder="16 digit Nomor KK"
+                  placeholder="Opsional — 16 digit Nomor KK"
                 />
               </Field>
-              <Field id="new-birthplace" label="Tempat Lahir" error={errors.birthPlace}>
+              <Field id="new-birthplace" label="Tempat Lahir (Opsional)" required={false} error={errors.birthPlace}>
                 <input
                   id="new-birthplace"
                   type="text"
-                  required
                   maxLength={80}
                   value={form.birthPlace}
                   onChange={(e) => setValue('birthPlace', e.target.value)}
@@ -864,24 +857,23 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               </Field>
               <Field
                 id="new-birthdate"
-                label="Tanggal Lahir"
+                label="Tanggal Lahir (Opsional)"
+                required={false}
                 hint={age === null ? 'Usia dihitung otomatis.' : `Usia: ${age} tahun.`}
                 error={errors.birthDate}
               >
                 <input
                   id="new-birthdate"
                   type="date"
-                  required
                   max={wibNow.isoDate}
                   value={form.birthDate}
                   onChange={(e) => setValue('birthDate', e.target.value)}
                   className={errors.birthDate ? inputErrorClass : inputClass}
                 />
               </Field>
-              <Field id="new-gender" label="Jenis Kelamin" error={errors.gender}>
+              <Field id="new-gender" label="Jenis Kelamin (Opsional)" required={false} error={errors.gender}>
                 <select
                   id="new-gender"
-                  required
                   value={form.gender}
                   onChange={(e) => setValue('gender', e.target.value as EmployeeGender | '')}
                   className={errors.gender ? selectErrorClass : selectClass}
@@ -894,11 +886,10 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   ))}
                 </select>
               </Field>
-              <Field id="new-mother" label="Nama Ibu Kandung" error={errors.motherName}>
+              <Field id="new-mother" label="Nama Ibu Kandung (Opsional)" required={false} error={errors.motherName}>
                 <input
                   id="new-mother"
                   type="text"
-                  required
                   maxLength={100}
                   value={form.motherName}
                   onChange={(e) => setValue('motherName', e.target.value)}
@@ -906,10 +897,9 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   placeholder="Nama lengkap ibu kandung"
                 />
               </Field>
-              <Field id="new-education" label="Pendidikan Terakhir" error={errors.lastEducation}>
+              <Field id="new-education" label="Pendidikan Terakhir (Opsional)" required={false} error={errors.lastEducation}>
                 <select
                   id="new-education"
-                  required
                   value={form.lastEducation}
                   onChange={(e) =>
                     setValue('lastEducation', e.target.value as EducationLevel | '')
@@ -924,11 +914,10 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   ))}
                 </select>
               </Field>
-              <Field id="new-region" label="Wilayah Penempatan" error={errors.workRegion}>
+              <Field id="new-region" label="Wilayah Penempatan (Opsional)" required={false} error={errors.workRegion}>
                 <input
                   id="new-region"
                   type="text"
-                  required
                   maxLength={80}
                   value={form.workRegion}
                   onChange={(e) => setValue('workRegion', e.target.value)}
@@ -937,14 +926,30 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                 />
               </Field>
               <Field
+                id="new-project"
+                label="Nama Project (Opsional)"
+                required={false}
+                hint="Nama project / lokasi klien penempatan."
+              >
+                <input
+                  id="new-project"
+                  type="text"
+                  maxLength={100}
+                  value={form.projectName}
+                  onChange={(e) => setValue('projectName', e.target.value)}
+                  className={inputClass}
+                  placeholder="mis. Project Nexa Titan"
+                />
+              </Field>
+              <Field
                 id="new-ptkp"
-                label="Status PTKP"
+                label="Status PTKP (Opsional)"
+                required={false}
                 hint="Status pajak Penghasilan Tidak Kena Pajak."
                 error={errors.ptkpStatus}
               >
                 <select
                   id="new-ptkp"
-                  required
                   value={form.ptkpStatus}
                   onChange={(e) => setValue('ptkpStatus', e.target.value as PtkpStatus | '')}
                   className={errors.ptkpStatus ? selectErrorClass : selectClass}
@@ -959,7 +964,8 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               </Field>
               <Field
                 id="new-npwp"
-                label="NPWP"
+                label="NPWP (Opsional)"
+                required={false}
                 hint="15 digit NPWP lama atau 16 digit NPWP/NIK baru."
                 error={errors.npwpNumber}
               >
@@ -967,7 +973,6 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   id="new-npwp"
                   type="text"
                   inputMode="numeric"
-                  required
                   maxLength={16}
                   value={form.npwpNumber}
                   onChange={(e) => setValue('npwpNumber', e.target.value.replace(/[^0-9]/g, ''))}
@@ -978,13 +983,12 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Kontak &amp; Domisili" hint="Wajib diisi semua">
+          <Section title="Kontak &amp; Domisili" hint="Opsional — dapat dilengkapi nanti">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field id="new-phone" label="Nomor HP / WhatsApp" error={errors.phone}>
+              <Field id="new-phone" label="Nomor HP / WhatsApp (Opsional)" required={false} error={errors.phone}>
                 <input
                   id="new-phone"
                   type="tel"
-                  required
                   maxLength={30}
                   value={form.phone}
                   onChange={(e) => setValue('phone', e.target.value)}
@@ -992,11 +996,10 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   placeholder="mis. 081234567890"
                 />
               </Field>
-              <Field id="new-domicile" label="Alamat Domisili Saat Ini" error={errors.address}>
+              <Field id="new-domicile" label="Alamat Domisili Saat Ini (Opsional)" required={false} error={errors.address}>
                 <textarea
                   id="new-domicile"
                   rows={3}
-                  required
                   maxLength={240}
                   value={form.address}
                   onChange={(e) => setValue('address', e.target.value)}
@@ -1011,7 +1014,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               <div className="sm:col-span-2">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label htmlFor="new-ktpaddress" className="text-xs font-bold text-slate-700">
-                    Alamat Lengkap Sesuai KTP<span className="text-rose-600 ml-0.5">*</span>
+                    Alamat Lengkap Sesuai KTP (Opsional)
                   </label>
                   {form.address.trim() && form.ktpAddress !== form.address && (
                     <button
@@ -1026,7 +1029,6 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                 <textarea
                   id="new-ktpaddress"
                   rows={3}
-                  required
                   maxLength={240}
                   value={form.ktpAddress}
                   onChange={(e) => setValue('ktpAddress', e.target.value)}
@@ -1035,7 +1037,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                       ? 'border-rose-400 bg-rose-50/40 focus:border-rose-600'
                       : 'border-slate-300 focus:border-[#0B2453]'
                   }`}
-                  placeholder="Alamat lengkap sesuai yang tertera di KTP"
+                  placeholder="Opsional — dapat dilengkapi karyawan"
                 />
                 {errors.ktpAddress && (
                   <p className="mt-1 text-[11px] font-semibold text-rose-600">
@@ -1046,12 +1048,11 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Keluarga" hint="Wajib diisi semua">
+          <Section title="Keluarga" hint="Opsional — dapat dilengkapi nanti">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field id="new-marital" label="Status Pernikahan" error={errors.maritalStatus}>
+              <Field id="new-marital" label="Status Pernikahan (Opsional)" required={false} error={errors.maritalStatus}>
                 <select
                   id="new-marital"
-                  required
                   value={form.maritalStatus}
                   onChange={(e) =>
                     setValue('maritalStatus', e.target.value as MaritalStatus | '')
@@ -1068,14 +1069,14 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               </Field>
               <Field
                 id="new-children"
-                label="Jumlah Anak"
+                label="Jumlah Anak (Opsional)"
+                required={false}
                 hint="Isi 0 jika belum memiliki anak (0 sampai 20)."
                 error={errors.childrenCount}
               >
                 <input
                   id="new-children"
                   type="number"
-                  required
                   min={0}
                   max={20}
                   step={1}
@@ -1087,13 +1088,12 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Rekening Bank" hint="Wajib untuk transfer gaji">
+          <Section title="Rekening Bank" hint="Opsional — dapat dilengkapi nanti">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field id="new-bank" label="Nama Bank" error={errors.bankName}>
+              <Field id="new-bank" label="Nama Bank (Opsional)" required={false} error={errors.bankName}>
                 <input
                   id="new-bank"
                   type="text"
-                  required
                   maxLength={60}
                   list="new-bank-options"
                   value={form.bankName}
@@ -1107,12 +1107,11 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   ))}
                 </datalist>
               </Field>
-              <Field id="new-account" label="Nomor Rekening" error={errors.bankAccountNumber}>
+              <Field id="new-account" label="Nomor Rekening (Opsional)" required={false} error={errors.bankAccountNumber}>
                 <input
                   id="new-account"
                   type="text"
                   inputMode="numeric"
-                  required
                   maxLength={30}
                   value={form.bankAccountNumber}
                   onChange={(e) =>
@@ -1124,13 +1123,13 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               </Field>
               <Field
                 id="new-account-name"
-                label="Atas Nama Rekening"
+                label="Atas Nama Rekening (Opsional)"
+                required={false}
                 error={errors.bankAccountName}
               >
                 <input
                   id="new-account-name"
                   type="text"
-                  required
                   maxLength={100}
                   value={form.bankAccountName}
                   onChange={(e) => setValue('bankAccountName', e.target.value)}
@@ -1141,17 +1140,17 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Kontak Darurat" hint="Wajib diisi semua">
+          <Section title="Kontak Darurat" hint="Opsional — dapat dilengkapi nanti">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
                 id="new-emergency-name"
-                label="Nama Kontak Darurat"
+                label="Nama Kontak Darurat (Opsional)"
+                required={false}
                 error={errors.emergencyContactName}
               >
                 <input
                   id="new-emergency-name"
                   type="text"
-                  required
                   maxLength={100}
                   value={form.emergencyContactName}
                   onChange={(e) => setValue('emergencyContactName', e.target.value)}
@@ -1161,13 +1160,13 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               </Field>
               <Field
                 id="new-emergency-phone"
-                label="Nomor Telepon Darurat"
+                label="Nomor Telepon Darurat (Opsional)"
+                required={false}
                 error={errors.emergencyContactPhone}
               >
                 <input
                   id="new-emergency-phone"
                   type="tel"
-                  required
                   maxLength={30}
                   value={form.emergencyContactPhone}
                   onChange={(e) => setValue('emergencyContactPhone', e.target.value)}
@@ -1178,11 +1177,12 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, wajib terisi">
+          <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, opsional">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Field
                 id="new-base-salary"
                 label="Gaji Pokok (Rp)"
+                required={false}
                 hint={formatRupiah(Number(form.baseSalary.replace(/[^0-9]/g, '') || 0))}
                 error={errors.baseSalary}
               >
@@ -1190,7 +1190,6 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   id="new-base-salary"
                   type="text"
                   inputMode="numeric"
-                  required
                   value={formatThousands(form.baseSalary)}
                   onChange={(e) => setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))}
                   className={`${errors.baseSalary ? inputErrorClass : inputClass} font-mono font-bold`}
@@ -1199,6 +1198,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               <Field
                 id="new-position-allowance"
                 label="Tunjangan Jabatan (Rp)"
+                required={false}
                 hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
                 error={errors.positionAllowance}
               >
@@ -1206,7 +1206,6 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   id="new-position-allowance"
                   type="text"
                   inputMode="numeric"
-                  required
                   value={formatThousands(form.positionAllowance)}
                   onChange={(e) =>
                     setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
@@ -1217,6 +1216,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               <Field
                 id="new-meal-allowance"
                 label="Tunjangan Makan &amp; Transport (Rp)"
+                required={false}
                 hint={formatRupiah(
                   Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
                 )}
@@ -1226,7 +1226,6 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   id="new-meal-allowance"
                   type="text"
                   inputMode="numeric"
-                  required
                   value={formatThousands(form.mealTransportAllowance)}
                   onChange={(e) =>
                     setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
@@ -1266,8 +1265,9 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             <p className="text-[11px] leading-relaxed text-slate-500 rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-start gap-2">
               <IdCard className="w-4 h-4 shrink-0 mt-0.5 text-slate-400" />
               <span>
-                Upload foto profil, scan KTP, dan scan KK bersifat opsional saat input karyawan baru
-                dan dapat dilengkapi kapan saja lewat halaman Detail Karyawan.
+                Upload foto profil, scan KTP, dan scan KK tidak wajib diisi oleh admin saat input
+                karyawan baru. Masing-masing karyawan wajib mengunggah KTP &amp; KK melalui menu
+                Pengaturan dan menunggu validasi Admin HRD sebelum dapat melakukan presensi.
               </span>
             </p>
           </Section>

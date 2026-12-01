@@ -11,11 +11,13 @@ import {
   ShieldAlert,
   ShieldCheck,
   Timer,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
+import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import type { ApprovalStatus } from '../../types/hris';
 import { checkLeaveBackupCoverage, formatRupiah, isIsoDateWithinRange } from '../../utils/hrisLogic';
@@ -28,7 +30,7 @@ interface SupervisorPanelViewProps {
    * memantau/memutuskan antrean tiap supervisor). Default: pengguna yang login.
    */
   supervisorUid?: string;
-  defaultSubTab?: 'persetujuan' | 'jadwal';
+  defaultSubTab?: 'persetujuan' | 'jadwal' | 'bantu-presensi';
 }
 
 interface SupervisedItem {
@@ -107,7 +109,7 @@ export function SupervisorPanelView({
   const isOwnPanel = Boolean(currentUser) && meUid === currentUser?.uid;
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<'persetujuan' | 'jadwal'>(defaultSubTab);
+  const [subTab, setSubTab] = useState<'persetujuan' | 'jadwal' | 'bantu-presensi'>(defaultSubTab);
   const [leaveBackupChoice, setLeaveBackupChoice] = useState<Record<string, string>>({});
   const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
 
@@ -269,12 +271,12 @@ export function SupervisorPanelView({
         </div>
       </section>
 
-      {/* Sub-tab Switcher: Persetujuan Tim vs Jadwal & Shift Divisi */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      {/* Sub-tab Switcher: Persetujuan Tim vs Jadwal & Shift Divisi vs Bantu Presensi */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
         <button
           type="button"
           onClick={() => setSubTab('persetujuan')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors ${
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
             subTab === 'persetujuan'
               ? 'bg-[#0B2453] text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
@@ -292,7 +294,7 @@ export function SupervisorPanelView({
         <button
           type="button"
           onClick={() => setSubTab('jadwal')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors ${
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
             subTab === 'jadwal'
               ? 'bg-[#0B2453] text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
@@ -301,10 +303,27 @@ export function SupervisorPanelView({
           <CalendarDays className="w-4 h-4" />
           <span>Jadwal &amp; Shift Divisi</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('bantu-presensi')}
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            subTab === 'bantu-presensi'
+              ? 'bg-[#0B2453] text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <UserCheck className="w-4 h-4" />
+          <span>Bantu Presensi Staf</span>
+        </button>
       </div>
 
       {subTab === 'jadwal' && (
         <ScheduleCalendarView forcedDivision={panelOwner.division} onShowToast={notify} />
+      )}
+
+      {subTab === 'bantu-presensi' && (
+        <AssistedAttendancePanel supervisorUid={meUid} onShowToast={notify} />
       )}
 
       {subTab === 'persetujuan' && (

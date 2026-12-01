@@ -52,6 +52,8 @@ export function SettingsView() {
     setTheme,
     updateEmployeeProfile,
     employeeDocuments,
+    employeeDocumentMeta,
+    currentUserDocumentVerification,
     saveEmployeeDocument,
     deleteEmployeeDocument,
     resetAllDataKeepAdminOnly,
@@ -77,6 +79,7 @@ export function SettingsView() {
     gender: EmployeeGender | '';
     motherName: string;
     workRegion: string;
+    projectName: string;
     maritalStatus: MaritalStatus | '';
     childrenCount: number;
     bankName: string;
@@ -97,6 +100,7 @@ export function SettingsView() {
     gender: '',
     motherName: '',
     workRegion: '',
+    projectName: '',
     maritalStatus: '',
     childrenCount: 0,
     bankName: '',
@@ -122,7 +126,7 @@ export function SettingsView() {
       fullNameKtp: user.fullNameKtp ?? '', birthPlace: user.birthPlace ?? '',
       birthDate: user.birthDate ?? '', ktpAddress: user.ktpAddress ?? '',
       gender: user.gender ?? '', motherName: user.motherName ?? '',
-      workRegion: user.workRegion ?? '', maritalStatus: user.maritalStatus ?? '',
+      workRegion: user.workRegion ?? '', projectName: user.projectName ?? '', maritalStatus: user.maritalStatus ?? '',
       childrenCount: user.childrenCount ?? 0, bankName: user.bankName ?? '',
       bankAccountNumber: user.bankAccountNumber ?? '', bankAccountName: user.bankAccountName ?? '',
       emergencyContactName: user.emergencyContactName ?? '',
@@ -499,6 +503,7 @@ export function SettingsView() {
           <fieldset className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <legend className="px-1 text-xs font-extrabold text-[#0B2453]">Kerja &amp; Rekening</legend>
             {profileInput('workRegion', 'Wilayah Kerja')}
+            {profileInput('projectName', 'Nama Project')}
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status Pernikahan</span><select disabled={!isEditing} value={profile.maritalStatus} onChange={(event) => updateProfileField('maritalStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{MARITAL_STATUSES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pendidikan Terakhir</span><select disabled={!isEditing} value={profile.lastEducation} onChange={(event) => updateProfileField('lastEducation', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{EDUCATION_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status PTKP</span><select disabled={!isEditing} value={profile.ptkpStatus} onChange={(event) => updateProfileField('ptkpStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{PTKP_STATUSES.map((code) => <option key={code} value={code}>{PTKP_LABELS[code]}</option>)}</select></label>
@@ -511,21 +516,68 @@ export function SettingsView() {
       </section>
 
       <section className="space-y-4 rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6">
-        <div className="flex items-center gap-2.5">
-          <ImagePlus className="w-5 h-5 text-[#C69214]" />
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#0B2453]">Dokumen Identitas</h2>
-            <p className="text-xs text-slate-500 mt-1">Unggah scan atau foto KTP dan Kartu Keluarga milik Anda.</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ImagePlus className="w-5 h-5 text-[#C69214]" />
+            <div>
+              <h2 className="text-base sm:text-lg font-extrabold text-[#0B2453]">Dokumen Identitas (KTP &amp; KK)</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Unggah scan/foto KTP dan Kartu Keluarga milik Anda untuk divalidasi Admin HRD sebagai syarat presensi.
+              </p>
+            </div>
           </div>
+          {currentUserDocumentVerification && (
+            <span
+              className={`text-[11px] font-extrabold px-3 py-1 rounded-full border ${
+                currentUserDocumentVerification.isCompleteAndValidated
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {currentUserDocumentVerification.isCompleteAndValidated
+                ? 'Dokumen Lengkap & Tervalidasi'
+                : 'Belum Lengkap / Menunggu Validasi'}
+            </span>
+          )}
         </div>
+        {currentUserDocumentVerification && !currentUserDocumentVerification.isCompleteAndValidated && (
+          <div
+            role="status"
+            className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1"
+          >
+            <div className="font-extrabold">Syarat Presensi Belum Terpenuhi</div>
+            <p className="text-[11px] leading-relaxed">
+              Anda belum dapat melakukan presensi masuk sebelum mengunggah KTP &amp; KK dan divalidasi oleh Admin HRD.
+              {!isEditing && ' Klik "Aktifkan Edit" di bagian atas halaman untuk mengunggah atau mengganti dokumen.'}
+            </p>
+          </div>
+        )}
         <p className="text-[11px] text-slate-500">JPG, PNG, atau WebP; maksimal 10 MB. Dokumen dikompres sebelum disimpan dan hanya dapat diakses oleh Anda serta Admin HRD.</p>
         {documentError && <p role="alert" className="text-xs font-semibold text-rose-600">{documentError}</p>}
         {documentNotice && <p role="status" className="text-xs font-semibold text-emerald-600">{documentNotice}</p>}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {(['ktp', 'kk'] as const).map((kind) => {
             const dataUrl = employeeDocuments[currentUser.uid]?.[kind];
+            const meta = employeeDocumentMeta[currentUser.uid]?.[kind];
+            const status = !dataUrl ? 'Belum Diunggah' : (meta?.validationStatus ?? 'Menunggu');
             const title = kind === 'ktp' ? 'Kartu Tanda Penduduk (KTP)' : 'Kartu Keluarga (KK)';
             const busy = busyDocument === kind;
+            const badgeClass =
+              status === 'Valid'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : status === 'Ditolak'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : status === 'Menunggu'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200';
+            const badgeLabel =
+              status === 'Valid'
+                ? 'Tervalidasi'
+                : status === 'Ditolak'
+                  ? 'Ditolak Admin'
+                  : status === 'Menunggu'
+                    ? 'Menunggu Validasi'
+                    : 'Belum Diunggah';
             return (
               <article key={kind} className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 transition-shadow hover:shadow-sm">
                 {dataUrl ? (
@@ -537,7 +589,23 @@ export function SettingsView() {
                   </div>
                 )}
                 <div className="p-3 space-y-2">
-                  <h3 className="text-xs font-extrabold text-[#0B2453]">{title}</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold text-[#0B2453]">{title}</h3>
+                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${badgeClass}`}>
+                      {badgeLabel}
+                    </span>
+                  </div>
+                  {status === 'Ditolak' && (
+                    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                      <span className="font-extrabold">Catatan Admin: </span>
+                      <span>{meta?.validationNotes?.trim() || 'Foto dokumen tidak sesuai/kurang jelas. Silakan unggah ulang.'}</span>
+                    </div>
+                  )}
+                  {status === 'Valid' && meta?.validatedBy && (
+                    <p className="text-[10px] text-emerald-700 font-semibold">
+                      Divalidasi oleh {meta.validatedBy}{meta.validatedAt ? ` • ${meta.validatedAt}` : ''}
+                    </p>
+                  )}
                   <input ref={documentInputRefs[kind]} type="file" accept="image/*" className="hidden"
                     onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void handleDocumentSelected(kind, file); }} />
                   <div className="flex gap-2">
@@ -545,7 +613,7 @@ export function SettingsView() {
                       title={!isEditing ? 'Aktifkan mode edit untuk mengunggah dokumen' : undefined}
                       className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                      {busy ? 'Memproses…' : dataUrl ? 'Ganti' : 'Unggah'}
+                      {busy ? 'Memproses…' : dataUrl ? 'Ganti / Unggah Ulang' : 'Unggah'}
                     </button>
                     {dataUrl && !busy && <button type="button" disabled={!isEditing} title={!isEditing ? 'Aktifkan mode edit untuk menghapus dokumen' : undefined} onClick={() => void handleDocumentDelete(kind)} className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-600 text-[11px] font-bold inline-flex items-center gap-1 hover:border-rose-300 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"><Trash2 className="w-3.5 h-3.5" />Hapus</button>}
                   </div>

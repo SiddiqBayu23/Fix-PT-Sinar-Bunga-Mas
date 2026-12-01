@@ -316,9 +316,9 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
 
       {/* TAB 1: RINGKASAN INVOICE RESMI (INV IMUN) */}
       {subTab === 'ringkasan' && (
-        <section className="rounded-3xl bg-white p-6 sm:p-8 shadow-xs border border-slate-200/80 space-y-6">
+        <section className="rounded-3xl bg-white p-6 sm:p-8 shadow-xs border border-slate-200/80 space-y-6 print:rounded-none print:border-0 print:shadow-none print:p-0">
           {/* Header Surat Invoice */}
-          <div className="flex flex-col md:flex-row justify-between gap-6 border-b-2 border-[#0B2453] pb-5">
+          <div className="flex flex-col md:flex-row print:flex-row justify-between gap-6 border-b-2 border-[#0B2453] pb-5">
             <div className="space-y-1 text-xs text-slate-600 max-w-md">
               <div className="text-lg font-extrabold text-[#0B2453]">{s.vendorName}</div>
               <p>{s.vendorAddress}</p>
@@ -328,9 +328,9 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
               <p className="font-mono font-semibold text-slate-700">NPWP/ID: {s.vendorNpwp}</p>
             </div>
 
-            <div className="space-y-2 md:text-right">
+            <div className="space-y-2 md:text-right print:text-right shrink-0">
               <div className="text-2xl font-extrabold tracking-widest text-[#0B2453]">INVOICE</div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs md:text-right">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs md:text-right print:text-right">
                 <span className="text-slate-500 font-semibold">Nomor Invoice</span>
                 <span className="font-mono font-bold text-[#0B2453]">{s.invoiceNumber || '-'}</span>
                 <span className="text-slate-500 font-semibold">Tanggal Invoice</span>
@@ -355,7 +355,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
           </div>
 
           {/* Tabel Deskripsi Tagihan */}
-          <div className="overflow-x-auto rounded-2xl border border-slate-200">
+          <div className="overflow-x-auto print:overflow-visible rounded-2xl border border-slate-200">
             <table className="w-full text-left text-xs sm:text-sm">
               <thead>
                 <tr className="bg-[#0B2453] text-white">
@@ -448,7 +448,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
           )}
 
           {/* Blok Tanda Tangan */}
-          <div className="pt-6 flex justify-end">
+          <div className="pt-6 flex justify-end break-inside-avoid">
             <div className="text-center space-y-14 min-w-[200px]">
               <div className="text-xs text-slate-600">
                 <div>Hormat Kami,</div>
@@ -480,7 +480,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                 aria-label="Filter cabang invoice"
                 value={branchFilter}
                 onChange={(e) => setBranchFilter(e.target.value)}
-                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#0B2453]"
+                className="no-print h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#0B2453]"
               >
                 <option value="ALL">Semua Cabang ({invoiceSummary.lines.length})</option>
                 {branches.map((b) => (

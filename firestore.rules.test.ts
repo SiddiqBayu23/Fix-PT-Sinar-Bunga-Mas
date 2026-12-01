@@ -102,13 +102,13 @@ test('3-role supervisor routing: validasi atasan, tier review, dan batas payroll
     `Empat koleksi pengajuan wajib memvalidasi supervisorUid saat create/update (ditemukan ${assignmentChecks.length})`
   );
 
-  // Tier update supervisor (4 koleksi) + jalur get (4 koleksi) yang dirutekan ke dirinya.
+  // Tier update supervisor (4 koleksi pengajuan + attendance) + jalur get (5 koleksi) yang dirutekan ke dirinya.
   const updateTiers = rulesText.match(/routedToSupervisor\(existing\(\)\)\s*&&/g) ?? [];
-  assert.equal(updateTiers.length, 4);
-  // Jalur baca: 4 allow get via routedToSupervisor() + 7 allow list via field supervisorUid
+  assert.equal(updateTiers.length, 5);
+  // Jalur baca: 5 allow get via routedToSupervisor() + 7 allow list via field supervisorUid
   // (employees, attendance, 4 koleksi pengajuan, dan schedules).
   const getPaths = rulesText.match(/routedToSupervisor\(existing\(\)\)\s*\);/g) ?? [];
-  assert.equal(getPaths.length, 4);
+  assert.equal(getPaths.length, 5);
   const listPaths = rulesText.match(/resource\.data\.supervisorUid == request\.auth\.uid/g) ?? [];
   assert.equal(listPaths.length, 7);
   // Absen masuk memaku supervisorUid ke atasan pada profil karyawan sendiri.
@@ -221,6 +221,7 @@ test('Data pribadi karyawan tinggal di /employeeProfiles dan dapat ditulis pemil
     'gender',
     'motherName',
     'workRegion',
+    'projectName',
     'maritalStatus',
     'childrenCount',
     'bankName',
@@ -320,7 +321,8 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   );
   assert.match(source, /documentId == incoming\(\)\.uid \+ '_' \+ incoming\(\)\.kind/);
   assert.match(source, /incoming\(\)\.updatedAt == request\.time/);
-  assert.match(source, /\(isAdmin\(\) \|\| isOwner\(incoming\(\)\.uid\)\)/);
+  assert.match(source, /isOwner\(incoming\(\)\.uid\)/);
+  assert.match(source, /incoming\(\)\.get\('validationStatus', 'Menunggu'\) == 'Menunggu'/);
   assert.match(source, /allow delete: if isValidId\(documentId\) &&\s*\(isAdmin\(\) \|\| isActiveEmployee\(\)\) &&\s*\(isAdmin\(\) \|\| isOwner\(existing\(\)\.uid\)\);/);
 
   const validator = rulesText.match(/function isValidEmployeeDocument\(data\) \{([\s\S]*?)\n    \}/);
@@ -328,7 +330,10 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   assert.match(validator![1], /dataUrl\.size\(\) <= 700000/);
   assert.match(validator![1], /dataUrl\.matches\('\^data:image\/jpeg;base64,'\)/);
   assert.match(validator![1], /data\.kind in \['ktp', 'kk'\]/);
-  assert.match(validator![1], /hasOnly\(\['uid', 'kind', 'dataUrl', 'createdAt', 'updatedAt'\]\)/);
+  assert.match(validator![1], /'validationStatus'/);
+  assert.match(validator![1], /'validationNotes'/);
+  assert.match(validator![1], /'validatedBy'/);
+  assert.match(validator![1], /'validatedAt'/);
 });
 
 test('Kontrak perjanjian PKO/PKWT (/employeeContracts): hanya HRD yang menulis, pemilik atau HRD membaca', () => {
@@ -376,7 +381,7 @@ test('Pengaturan lokasi & radius presensi (/appSettings): semua user terverifika
   assert.match(source, /allow get: if isVerified\(\);/);
   assert.match(source, /isAdmin\(\) &&\s*settingId == 'attendance_location'/);
   assert.match(source, /isValidAttendanceLocationSetting\(incoming\(\)\)/);
-  assert.match(rulesText, /data\.radiusMeters <= 300/);
+  assert.match(rulesText, /data\.radiusMeters <= 1000/);
 });
 
 test('Kebijakan tukar shift per divisi (/appSettings/shift_swap_policy): semua user baca, hanya HRD menulis', () => {
@@ -428,4 +433,11 @@ test('Penghapusan user (/employees & /admins): Admin HRD boleh menghapus user la
   assert.match(adminDelete![0], /\bisAdmin\(\)/);
   assert.match(adminDelete![0], /adminId != request\.auth\.uid/);
   assert.match(adminDelete![0], /existing\(\)\.email != 'fikriramadhan998@gmail\.com'/);
+});
+
+test('Bantu presensi (/attendance): Admin HRD dan Supervisor (untuk bawahan langsung) dapat mencatat absen masuk & pulang', () => {
+  const attBlock = rulesText.match(/match \/attendance\/\{attendanceId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(attBlock, 'match block /attendance tidak ditemukan');
+  assert.match(attBlock![1], /routedToSupervisor\(existing\(\)\)/);
+  assert.match(attBlock![1], /incoming\(\)\.get\('supervisorUid', ''\) == request\.auth\.uid/);
 });

@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   FileBadge2,
+  FileCheck2,
   FileSpreadsheet,
   IdCard,
   MapPin,
@@ -20,6 +21,7 @@ import {
   ShieldAlert,
   Trash2,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
   Wallet,
@@ -29,6 +31,7 @@ import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { AttendanceLocationMap } from '../../shared/AttendanceLocationMap';
+import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../../firebase';
@@ -54,11 +57,14 @@ import { JadwalShiftPanel } from './JadwalShiftPanel';
 import { NewEmployeePage } from './NewEmployeePage';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
 import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
+import { DocumentValidationPanel } from './DocumentValidationPanel';
 export type HrdSubTab =
   | 'persetujuan'
   | 'karyawan'
   | 'input-karyawan'
+  | 'validasi-dokumen'
   | 'absensi'
+  | 'bantu-presensi'
   | 'jadwal'
   | 'payroll'
   | 'invoice'
@@ -99,6 +105,8 @@ export function HrdView({
     schedules,
     localPhotos,
     divisions,
+    employeeDocuments,
+    employeeDocumentMeta,
     validateAttendance,
     wibNow,
     canReview,
@@ -193,6 +201,18 @@ export function HrdView({
   const pendingExits = exitClearances.filter((e) => e.status === 'Menunggu');
   const totalPending =
     pendingLeaves.length + pendingOvertimes.length + pendingSwaps.length + pendingExits.length;
+  const pendingDocValidationCount = useMemo(
+    () =>
+      employees.filter((emp) => {
+        if (!emp.active) return false;
+        const docs = employeeDocuments[emp.uid] ?? {};
+        const meta = employeeDocumentMeta[emp.uid] ?? {};
+        const ktpWaiting = Boolean(docs.ktp) && (meta.ktp?.validationStatus ?? 'Menunggu') === 'Menunggu';
+        const kkWaiting = Boolean(docs.kk) && (meta.kk?.validationStatus ?? 'Menunggu') === 'Menunggu';
+        return ktpWaiting || kkWaiting;
+      }).length,
+    [employees, employeeDocuments, employeeDocumentMeta]
+  );
   const presentToday = attendance.filter((a) => a.date === wibNow.isoDate).length;
 
   /** Izin/cuti disetujui yang mencakup hari ini: karyawannya tidak bisa absen. */
@@ -304,7 +324,7 @@ export function HrdView({
       {/* HRD Sub-Tab Navigation */}
       <div
         ref={subNavRef}
-        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5"
+        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 flex overflow-x-auto sm:grid sm:grid-cols-3 lg:grid-cols-4 gap-1.5"
       >
         {subNavPill && (
           <span
@@ -331,9 +351,19 @@ export function HrdView({
               icon: <Users className="w-4 h-4 shrink-0" />,
             },
             {
+              id: 'validasi-dokumen',
+              label: `Validasi KTP/KK (${pendingDocValidationCount})`,
+              icon: <FileCheck2 className="w-4 h-4 shrink-0" />,
+            },
+            {
               id: 'absensi',
               label: 'Validasi Absensi',
               icon: <Camera className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'bantu-presensi',
+              label: 'Bantu Presensi',
+              icon: <UserCheck className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'jadwal',
@@ -1284,6 +1314,14 @@ export function HrdView({
       {/* SUBTAB 5b: PENGATURAN LOKASI & RADIUS PRESENSI */}
       {subTab === 'lokasi' && <AttendanceLocationSettingsPanel onShowToast={showToast} />}
 
+      {/* SUBTAB: VALIDASI DOKUMEN KTP & KK */}
+      {subTab === 'validasi-dokumen' && (
+        <DocumentValidationPanel
+          onOpenDetail={(uid) => onOpenDetail?.(uid)}
+          onShowToast={showToast}
+        />
+      )}
+
       {/* SUBTAB 5: PANEL SUPERVISOR */}
       {subTab === 'supervisor' && (
         <section className="space-y-4">
@@ -1334,6 +1372,8 @@ export function HrdView({
       )}
 
       {/* SUBTAB 6: EXPORT SEMUA */}
+      {subTab === 'bantu-presensi' && <AssistedAttendancePanel onShowToast={showToast} />}
+
       {subTab === 'export' && <ExportAllPanel scope="all" onExportDone={showToast} />}
 
 

@@ -20,15 +20,17 @@ import {
 
 interface PresensiViewProps {
   onOpenAttendance: (mode: 'in' | 'out') => void;
+  onNavigateToSettings?: () => void;
 }
 
-export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
+export function PresensiView({ onOpenAttendance, onNavigateToSettings }: PresensiViewProps) {
   const {
     currentUser,
     attendance,
     localPhotos,
     wibNow,
     currentLeaveToday,
+    currentUserDocumentVerification,
     todayAttendanceAvailability,
     attendanceLocation,
   } = useHris();
@@ -131,7 +133,29 @@ export function PresensiView({ onOpenAttendance }: PresensiViewProps) {
               Presensi wajib menyertakan <strong>foto selfie live</strong> dan <strong>titik koordinat GPS</strong> yang terverifikasi dalam radius lokasi kerja.
             </div>
 
-            {currentLeaveToday ? (
+            {currentUserDocumentVerification && !currentUserDocumentVerification.isCompleteAndValidated ? (
+              <div
+                role="alert"
+                className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-left text-xs text-rose-800 space-y-2"
+              >
+                <div className="font-extrabold inline-flex items-center gap-1.5 text-rose-800">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Presensi Diblokir — Dokumen KTP/KK Belum Lengkap / Divalidasi</span>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  {currentUserDocumentVerification.missingOrInvalidReasons.join(' ')}
+                </p>
+                {onNavigateToSettings && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToSettings}
+                    className="h-8 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Buka Pengaturan untuk Unggah KTP/KK
+                  </button>
+                )}
+              </div>
+            ) : currentLeaveToday ? (
               <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3.5 text-left text-xs text-amber-900 space-y-1">
                 <div className="font-extrabold inline-flex items-center gap-1.5">
                   <AlertCircle className="w-4 h-4" />

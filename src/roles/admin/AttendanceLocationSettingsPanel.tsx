@@ -21,7 +21,7 @@ interface AttendanceLocationSettingsPanelProps {
   onShowToast: (message: string) => void;
 }
 
-const RADIUS_PRESETS = [25, 50, 100, 150, 200, 250, 300];
+const RADIUS_PRESETS = [25, 50, 100, 150, 200, 250, 300, 500, 1000];
 export function AttendanceLocationSettingsPanel({
   onShowToast,
 }: AttendanceLocationSettingsPanelProps) {
@@ -370,7 +370,7 @@ export function AttendanceLocationSettingsPanel({
                       : 'bg-white text-slate-700 border-slate-200 hover:border-[#C69214]'
                   }`}
                 >
-                  {preset} m
+                  {preset >= 1000 ? `${preset / 1000} km` : `${preset} m`}
                 </button>
               ))}
             </div>

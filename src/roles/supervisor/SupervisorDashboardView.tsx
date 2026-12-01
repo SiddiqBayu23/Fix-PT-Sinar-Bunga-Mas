@@ -16,6 +16,7 @@ import { useHris } from '../../context/HrisContext';
 import type { MainTab, ShiftCode, SubmissionSubTab } from '../../types/hris';
 import { checkScheduleGaps } from '../../utils/hrisLogic';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
+import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
 import { TodoListWidget } from '../../shared/TodoListWidget';
 
 interface SupervisorDashboardViewProps {
@@ -168,6 +169,14 @@ export function SupervisorDashboardView({
 
   return (
     <div className="space-y-4">
+      <HomeNotificationPanel
+        onNavigateToSettings={() => onNavigateTab('pengaturan')}
+        onOpenAttendance={onOpenAttendance}
+        onNavigateToContract={() => onNavigateTab('dokumen')}
+        onNavigateToShiftSwap={() => onNavigateSubmission('shift')}
+        onNavigateToLeaves={() => onNavigateSubmission('izin')}
+        onOpenSupervisorPanel={onOpenPanel}
+      />
       <section className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-3">

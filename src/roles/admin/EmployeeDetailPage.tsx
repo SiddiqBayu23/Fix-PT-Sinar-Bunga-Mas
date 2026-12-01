@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   IdCard,
   ImagePlus,
   KeyRound,
@@ -10,6 +11,7 @@ import {
   UserCheck,
   UserX,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
@@ -69,6 +71,7 @@ interface DetailForm {
   gender: string;
   motherName: string;
   workRegion: string;
+  projectName: string;
   maritalStatus: string;
   childrenCount: string;
   bankName: string;
@@ -101,6 +104,7 @@ function initialForm(employee: Employee): DetailForm {
     gender: employee.gender ?? '',
     motherName: employee.motherName ?? '',
     workRegion: employee.workRegion ?? '',
+    projectName: employee.projectName ?? '',
     maritalStatus: employee.maritalStatus ?? '',
     childrenCount: String(employee.childrenCount ?? 0),
     bankName: employee.bankName ?? '',
@@ -209,8 +213,10 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     divisions,
     divisionShiftRules,
     employeeDocuments,
+    employeeDocumentMeta,
     updateEmployeeProfile,
     saveEmployeeDocument,
+    validateEmployeeDocument,
     deleteEmployeeDocument,
     updateLeaveQuota,
     toggleEmployeeActive,
@@ -231,6 +237,19 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [validatingDoc, setValidatingDoc] = useState<EmployeeDocumentKind | null>(null);
+  const [docNotes, setDocNotes] = useState<Record<EmployeeDocumentKind, string>>({
+    ktp: '',
+    kk: '',
+  });
+
+  useEffect(() => {
+    const meta = employeeDocumentMeta[employee.uid] ?? {};
+    setDocNotes({
+      ktp: meta.ktp?.validationNotes ?? '',
+      kk: meta.kk?.validationNotes ?? '',
+    });
+  }, [employee.uid, employeeDocumentMeta]);
 
   const setValue = (key: keyof DetailForm, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -491,6 +510,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     if (form.gender !== (employee.gender ?? '')) next.gender = form.gender as EmployeeGender | '';
     if (text(form.motherName) !== (employee.motherName ?? '')) next.motherName = text(form.motherName);
     if (text(form.workRegion) !== (employee.workRegion ?? '')) next.workRegion = text(form.workRegion);
+    if (text(form.projectName) !== (employee.projectName ?? '')) next.projectName = text(form.projectName);
     if (form.maritalStatus !== (employee.maritalStatus ?? '')) {
       next.maritalStatus = form.maritalStatus as MaritalStatus | '';
     }
@@ -607,6 +627,82 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
             <span>Belum ada gambar</span>
           </div>
         )}
+        {(target === 'ktp' || target === 'kk') && current && (() => {
+          const meta = employeeDocumentMeta[employee.uid]?.[target];
+          const status = meta?.validationStatus ?? 'Menunggu';
+          const isBusy = validatingDoc === target;
+          return (
+            <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-600">Status Validasi</span>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                    status === 'Valid'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : status === 'Ditolak'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {status === 'Valid' ? 'Valid' : status === 'Ditolak' ? 'Ditolak' : 'Menunggu Validasi'}
+                </span>
+              </div>
+              <input
+                type="text"
+                maxLength={300}
+                value={docNotes[target]}
+                onChange={(e) => setDocNotes((prev) => ({ ...prev, [target]: e.target.value }))}
+                placeholder="Catatan jika foto tidak benar / ditolak (mis. foto buram)"
+                className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] focus:border-[#0B2453] focus:outline-none"
+              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    setValidatingDoc(target);
+                    try {
+                      await validateEmployeeDocument(employee.uid, target, 'Valid', '');
+                      onShowToast(`${title} divalidasi (Benar).`);
+                    } catch (err) {
+                      onShowToast(friendlyError(err, 'Gagal memvalidasi dokumen.'));
+                    } finally {
+                      setValidatingDoc(null);
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Valid</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    const note = docNotes[target].trim();
+                    if (!note) {
+                      onShowToast('Isi catatan alasan penolakan terlebih dahulu (mis. foto buram/terpotong).');
+                      return;
+                    }
+                    setValidatingDoc(target);
+                    try {
+                      await validateEmployeeDocument(employee.uid, target, 'Ditolak', note);
+                      onShowToast(`${title} ditolak dengan catatan.`);
+                    } catch (err) {
+                      onShowToast(friendlyError(err, 'Gagal menolak dokumen.'));
+                    } finally {
+                      setValidatingDoc(null);
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Tolak + Catatan</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -840,6 +936,17 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   onChange={(e) => setValue('workRegion', e.target.value)}
                   className={inputClass}
                   placeholder="mis. Jakarta Selatan"
+                />
+              </Field>
+              <Field id="detail-project" label="Nama Project" hint="Nama project / lokasi klien penempatan.">
+                <input
+                  id="detail-project"
+                  type="text"
+                  maxLength={100}
+                  value={form.projectName}
+                  onChange={(e) => setValue('projectName', e.target.value)}
+                  className={inputClass}
+                  placeholder="mis. Project Nexa Titan"
                 />
               </Field>
               <Field id="detail-ptkp" label="Status PTKP" hint="Status pajak Penghasilan Tidak Kena Pajak.">

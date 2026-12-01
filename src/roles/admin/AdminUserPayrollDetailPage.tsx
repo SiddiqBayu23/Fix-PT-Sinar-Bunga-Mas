@@ -120,6 +120,9 @@ export function AdminUserPayrollDetailPage({
   const [bpjsTkPercent, setBpjsTkPercent] = useState(
     String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
   );
+  const [pph21Percent, setPph21Percent] = useState(
+    String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100)
+  );
   const [latePerMinuteInput, setLatePerMinuteInput] = useState(
     String(savedEffectiveSettings.lateDeductionPerMinute)
   );
@@ -169,6 +172,7 @@ export function AdminUserPayrollDetailPage({
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
     );
+    setPph21Percent(String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100));
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
@@ -201,10 +205,15 @@ export function AdminUserPayrollDetailPage({
   const draftMealAllowance = parseDigits(mealAllowanceInput, 100_000_000);
   const rawWorkDaysOverride = Math.min(31, Math.max(0, parseDigits(workDaysInput, 31)));
 
+  const draftBpjsCustomBase = parseDigits(bpjsCustomBaseInput, 500_000_000);
+  const effectiveBpjsBase =
+    bpjsBaseMode === 'custom' && draftBpjsCustomBase > 0 ? draftBpjsCustomBase : draftBaseSalary;
+
   const draftUserConfig: UserPayrollConfig = {
     workDaysTarget: rawWorkDaysOverride,
     bpjsKesehatanRate: parseDecimal(bpjsKesPercent, 0, 100, 0) / 100,
     bpjsKetenagakerjaanRate: parseDecimal(bpjsTkPercent, 0, 100, 0) / 100,
+    pph21Rate: parseDecimal(pph21Percent, 0, 100, 0) / 100,
     lateDeductionPerMinute: parseDigits(latePerMinuteInput, 1_000_000),
     overtimeRateMode: overtimeMode,
     overtimeHourlyMultiplier: parseDecimal(overtimeMultiplierInput, 0, 10, 1.5),
@@ -219,7 +228,7 @@ export function AdminUserPayrollDetailPage({
     includeInInvoice,
     employerBpjsActive,
     bpjsBaseMode,
-    bpjsCustomBase: parseDigits(bpjsCustomBaseInput, 500_000_000),
+    bpjsCustomBase: draftBpjsCustomBase,
     bpjsBpuAmount: parseDigits(bpjsBpuInput, 10_000_000),
   };
 
@@ -258,6 +267,7 @@ export function AdminUserPayrollDetailPage({
       rawWorkDaysOverride,
       bpjsKesPercent,
       bpjsTkPercent,
+      pph21Percent,
       latePerMinuteInput,
       overtimeMode,
       overtimeMultiplierInput,
@@ -305,6 +315,9 @@ export function AdminUserPayrollDetailPage({
     Math.abs(
       (draftUserConfig.bpjsKetenagakerjaanRate ?? 0) -
         savedEffectiveSettings.bpjsKetenagakerjaanRate
+    ) > 0.0001 ||
+    Math.abs(
+      (draftUserConfig.pph21Rate ?? 0) - (savedEffectiveSettings.pph21Rate ?? 0)
     ) > 0.0001 ||
     draftUserConfig.lateDeductionPerMinute !== savedEffectiveSettings.lateDeductionPerMinute ||
     draftUserConfig.overtimeRateMode !== savedEffectiveSettings.overtimeRateMode ||
@@ -414,6 +427,7 @@ export function AdminUserPayrollDetailPage({
     rawWorkDaysOverride,
     bpjsKesPercent,
     bpjsTkPercent,
+    pph21Percent,
     overtimeMode,
     overtimeMultiplierInput,
     overtimeSessionRateInput,
@@ -477,6 +491,7 @@ export function AdminUserPayrollDetailPage({
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
     );
+    setPph21Percent(String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100));
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
@@ -819,13 +834,39 @@ export function AdminUserPayrollDetailPage({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <label className="block space-y-1 sm:col-span-2 lg:col-span-3">
+                <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                  <span>Gaji Dasar Potongan BPJS (Rp)</span>
+                  <span className="font-mono text-[#0B2453]">
+                    Aktif: {formatRupiah(effectiveBpjsBase)}
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Gaji dasar potongan BPJS"
+                  placeholder={`Ikut Target Gaji Bulanan (${formatRupiah(draftBaseSalary)})`}
+                  value={bpjsBaseMode === 'custom' && draftBpjsCustomBase > 0 ? formatThousands(bpjsCustomBaseInput) : ''}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/[^0-9]/g, '');
+                    setBpjsCustomBaseInput(digits);
+                    const val = parseDigits(digits, 500_000_000);
+                    setBpjsBaseMode(val > 0 ? 'custom' : 'baseSalary');
+                  }}
+                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
+                />
+                <span className="text-[10px] text-slate-500 block">
+                  Nominal gaji yang dijadikan dasar potongan BPJS Kesehatan &amp; BPJS TK. Kosongkan atau isi 0 untuk mengikuti Target Gaji Bulanan ({formatRupiah(draftBaseSalary)}).
+                </span>
+              </label>
+
               <label className="block space-y-1">
                 <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
                   <span>BPJS Kesehatan (%)</span>
                   <span className="font-mono text-rose-700">
                     {formatRupiah(
-                      Math.round(draftBaseSalary * (draftUserConfig.bpjsKesehatanRate ?? 0))
+                      Math.round(effectiveBpjsBase * (draftUserConfig.bpjsKesehatanRate ?? 0))
                     )}
                   </span>
                 </span>
@@ -845,7 +886,7 @@ export function AdminUserPayrollDetailPage({
                   <span>BPJS TK / JHT (%)</span>
                   <span className="font-mono text-rose-700">
                     {formatRupiah(
-                      Math.round(draftBaseSalary * (draftUserConfig.bpjsKetenagakerjaanRate ?? 0))
+                      Math.round(effectiveBpjsBase * (draftUserConfig.bpjsKetenagakerjaanRate ?? 0))
                     )}
                   </span>
                 </span>
@@ -856,6 +897,26 @@ export function AdminUserPayrollDetailPage({
                   step={0.1}
                   value={bpjsTkPercent}
                   onChange={(e) => setBpjsTkPercent(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                  <span>PPh 21 (%)</span>
+                  <span className="font-mono text-rose-700">
+                    {formatRupiah(
+                      Math.round(slip.grossPay * (draftUserConfig.pph21Rate ?? 0))
+                    )}
+                  </span>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={pph21Percent}
+                  onChange={(e) => setPph21Percent(e.target.value)}
                   className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
                 />
               </label>
@@ -928,152 +989,6 @@ export function AdminUserPayrollDetailPage({
                 <div className="text-sm font-extrabold font-mono text-emerald-700 mt-0.5">
                   {formatRupiah(hourlyOvertimePay)}
                 </div>
-              </div>
-            </div>
-
-            {/* Outsourcing: Status Payout, Penyesuaian BOS, & BPJS Perusahaan untuk Invoice */}
-            <div className="rounded-2xl bg-[#F8FAFD] border border-slate-200/80 p-4 space-y-3">
-              <div className="text-xs font-extrabold uppercase tracking-wide text-[#0B2453]">
-                Pengaturan Outsourcing (Status Resign/Hold, Penyesuaian BOS &amp; Tagihan Invoice)
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Status Pencairan</span>
-                  <select
-                    value={payoutStatus}
-                    onChange={(e) => setPayoutStatus(e.target.value as EmployeePayoutStatus)}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453]"
-                  >
-                    <option value="active">Aktif (Dibayarkan)</option>
-                    <option value="resign_paid">Resign — Dicairkan</option>
-                    <option value="resign_hold">Resign — Hold (Ditahan)</option>
-                    <option value="batal_join">Batal Join (Rp 0)</option>
-                  </select>
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Cabang / Wilayah</span>
-                  <input
-                    type="text"
-                    placeholder="mis. Semarang / Pati"
-                    value={workBranch}
-                    onChange={(e) => setWorkBranch(e.target.value)}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Tanggal Resign</span>
-                  <input
-                    type="date"
-                    value={resignDate}
-                    onChange={(e) => setResignDate(e.target.value)}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Nomor PO (Invoice)</span>
-                  <input
-                    type="text"
-                    placeholder="Opsional"
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-emerald-700">Tambahan BOS / Refund (+)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(bosAdditionInput)}
-                    onChange={(e) => setBosAdditionInput(e.target.value.replace(/[^0-9]/g, ''))}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-rose-700">Potongan BOS (−)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(bosDeductionInput)}
-                    onChange={(e) => setBosDeductionInput(e.target.value.replace(/[^0-9]/g, ''))}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Catatan Penyesuaian</span>
-                  <input
-                    type="text"
-                    placeholder="mis. Refund / Cancel activation"
-                    value={bosNote}
-                    onChange={(e) => setBosNote(e.target.value)}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-                <label className="flex items-center gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 cursor-pointer text-xs">
-                  <input
-                    type="checkbox"
-                    checked={employerBpjsActive}
-                    onChange={(e) => setEmployerBpjsActive(e.target.checked)}
-                    className="w-4 h-4 accent-[#0B2453]"
-                  />
-                  <span className="font-bold text-[#0B2453]">BPJS Perush. (4% + 6,24%)</span>
-                </label>
-
-                <label className="flex items-center gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 cursor-pointer text-xs">
-                  <input
-                    type="checkbox"
-                    checked={includeInInvoice}
-                    onChange={(e) => setIncludeInInvoice(e.target.checked)}
-                    className="w-4 h-4 accent-[#0B2453]"
-                  />
-                  <span className="font-bold text-[#0B2453]">Masuk Tagihan Invoice</span>
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-bold text-slate-600">Dasar BPJS</span>
-                  <select
-                    value={bpjsBaseMode}
-                    onChange={(e) => setBpjsBaseMode(e.target.value as 'baseSalary' | 'custom')}
-                    className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
-                  >
-                    <option value="baseSalary">Gapok Karyawan</option>
-                    <option value="custom">UMK / Acuan Khusus</option>
-                  </select>
-                </label>
-
-                {bpjsBaseMode === 'custom' ? (
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-bold text-slate-600">Nominal Acuan BPJS (Rp)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatThousands(bpjsCustomBaseInput)}
-                      onChange={(e) => setBpjsCustomBaseInput(e.target.value.replace(/[^0-9]/g, ''))}
-                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
-                    />
-                  </label>
-                ) : (
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-bold text-slate-600">Premi BPU DSE (Rp/bln)</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatThousands(bpjsBpuInput)}
-                      onChange={(e) => setBpjsBpuInput(e.target.value.replace(/[^0-9]/g, ''))}
-                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
-                    />
-                  </label>
-                )}
               </div>
             </div>
 

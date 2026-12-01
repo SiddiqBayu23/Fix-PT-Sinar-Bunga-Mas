@@ -22,6 +22,7 @@ import {
   countSixDayWorkWeekDays,
   effectiveShiftForDate,
   evaluateAttendanceAvailability,
+  evaluateEmployeeDocumentVerification,
   findScheduleConflict,
   formatReportTypesLabel,
   formatRupiah,
@@ -928,9 +929,10 @@ test('normalizeAttendanceLocation and validateAttendanceRadius enforce bounds an
   const fallback = normalizeAttendanceLocation({ lat: 999, lng: -999, radiusMeters: 999999 });
   assert.equal(fallback.lat, DEFAULT_ATTENDANCE_LOCATION.lat);
   assert.equal(fallback.lng, DEFAULT_ATTENDANCE_LOCATION.lng);
-  assert.equal(fallback.radiusMeters, 300);
-  assert.equal(normalizeAttendanceLocation({ radiusMeters: 500 }).radiusMeters, 300);
-  assert.ok(DEFAULT_ATTENDANCE_LOCATION.radiusMeters <= 300);
+  assert.equal(fallback.radiusMeters, 1000);
+  assert.equal(normalizeAttendanceLocation({ radiusMeters: 500 }).radiusMeters, 500);
+  assert.equal(normalizeAttendanceLocation({ radiusMeters: 1000 }).radiusMeters, 1000);
+  assert.ok(DEFAULT_ATTENDANCE_LOCATION.radiusMeters <= 1000);
 
   assert.equal(validateAttendanceRadius(150, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, true);
   assert.equal(validateAttendanceRadius(250, { ...DEFAULT_ATTENDANCE_LOCATION, radiusMeters: 200 }).ok, false);
@@ -1432,8 +1434,111 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
   assert.equal(inv.totalBpuSeparate, 16800);
   assert.equal(inv.totalBpuInInvoice, 0);
   assert.equal(inv.managementFee, Math.round(inv.totalBiayaTenagaKerja * 0.08));
+
+  // PPh 21 pada slip gaji (5% dari total penerimaan bruto)
+  const pphSlip = calculatePayslip(
+    dseSemarang,
+    '2026-09',
+    'September 2026',
+    allAttendance,
+    [],
+    [],
+    nexaSettings,
+    { ...userConfigs[dseSemarang.uid], pph21Rate: 0.05 }
+  );
+  const expectedPph = Math.round(pphSlip.grossPay * 0.05);
+  assert.equal(pphSlip.pph21, expectedPph);
+  assert.equal(
+    pphSlip.deductions.some((d) => d.code === 'PPH21' && d.amount === expectedPph),
+    true
+  );
+  assert.equal(pphSlip.netPay, pphSlip.grossPay - expectedPph);
   assert.equal(inv.dppNilaiLain, Math.round((inv.managementFee * 11) / 12));
   assert.equal(inv.ppnAmount, Math.round(inv.dppNilaiLain * 0.12));
   assert.equal(inv.pph23Amount, Math.round(inv.managementFee * 0.02));
   assert.equal(inv.grandTotal, inv.subtotalTagihan + inv.ppnAmount - inv.pph23Amount);
+});
+
+test('evaluateEmployeeDocumentVerification and evaluateAttendanceAvailability block presensi until KTP and KK are uploaded and validated', () => {
+  const schedule = [
+    {
+      id: 'sch_u1_20260910',
+      uid: 'u1',
+      nik: 'SBM-001',
+      date: '2026-09-10',
+      shiftCode: 'REGULER' as const,
+      location: 'Kantor',
+      notes: '',
+      patrolCompleted: false,
+    },
+  ];
+
+  // 1. Belum upload KTP & KK
+  const emptyDocs = evaluateEmployeeDocumentVerification({ documents: {}, meta: {} });
+  assert.equal(emptyDocs.isCompleteAndValidated, false);
+  assert.equal(emptyDocs.ktpStatus, 'Belum Diunggah');
+  assert.equal(emptyDocs.kkStatus, 'Belum Diunggah');
+  assert.equal(emptyDocs.missingOrInvalidReasons.length, 2);
+
+  const blockedEmpty = evaluateAttendanceAvailability({
+    uid: 'u1',
+    division: 'Operasional',
+    isoDate: '2026-09-10',
+    timeFull: '08:00:00',
+    schedules: schedule,
+    documentVerification: emptyDocs,
+  });
+  assert.equal(blockedEmpty.canClockIn, false);
+  assert.match(blockedEmpty.clockInBlockReason ?? '', /KTP belum diunggah/i);
+
+  // 2. Sudah upload tapi masih Menunggu validasi admin
+  const pendingDocs = evaluateEmployeeDocumentVerification({
+    documents: { ktp: 'data:image/jpeg;base64,abc', kk: 'data:image/jpeg;base64,def' },
+    meta: {
+      ktp: { validationStatus: 'Menunggu' },
+      kk: { validationStatus: 'Menunggu' },
+    },
+  });
+  assert.equal(pendingDocs.isCompleteAndValidated, false);
+  const blockedPending = evaluateAttendanceAvailability({
+    uid: 'u1',
+    division: 'Operasional',
+    isoDate: '2026-09-10',
+    timeFull: '08:00:00',
+    schedules: schedule,
+    documentVerification: pendingDocs,
+  });
+  assert.equal(blockedPending.canClockIn, false);
+  assert.match(blockedPending.clockInBlockReason ?? '', /menunggu validasi/i);
+
+  // 3. KTP Ditolak dengan catatan admin
+  const rejectedDocs = evaluateEmployeeDocumentVerification({
+    documents: { ktp: 'data:image/jpeg;base64,abc', kk: 'data:image/jpeg;base64,def' },
+    meta: {
+      ktp: { validationStatus: 'Ditolak', validationNotes: 'Foto buram dan terpotong' },
+      kk: { validationStatus: 'Valid' },
+    },
+  });
+  assert.equal(rejectedDocs.isCompleteAndValidated, false);
+  assert.match(rejectedDocs.blockReason ?? '', /Foto buram dan terpotong/);
+
+  // 4. KTP & KK sudah Valid -> boleh presensi masuk
+  const validDocs = evaluateEmployeeDocumentVerification({
+    documents: { ktp: 'data:image/jpeg;base64,abc', kk: 'data:image/jpeg;base64,def' },
+    meta: {
+      ktp: { validationStatus: 'Valid' },
+      kk: { validationStatus: 'Valid' },
+    },
+  });
+  assert.equal(validDocs.isCompleteAndValidated, true);
+  assert.equal(validDocs.blockReason, null);
+  const allowed = evaluateAttendanceAvailability({
+    uid: 'u1',
+    division: 'Operasional',
+    isoDate: '2026-09-10',
+    timeFull: '08:00:00',
+    schedules: schedule,
+    documentVerification: validDocs,
+  });
+  assert.equal(allowed.canClockIn, true);
 });

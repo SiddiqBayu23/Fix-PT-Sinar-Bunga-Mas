@@ -293,7 +293,10 @@ function HrisShell() {
           ))}
 
         {safeActiveTab === 'presensi' && (
-          <PresensiView onOpenAttendance={openAttendanceModal} />
+          <PresensiView
+            onOpenAttendance={openAttendanceModal}
+            onNavigateToSettings={() => handleSelectTab('pengaturan')}
+          />
         )}
 
         {safeActiveTab === 'schedule' && (

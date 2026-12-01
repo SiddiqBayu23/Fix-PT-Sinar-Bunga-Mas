@@ -32,6 +32,7 @@ import {
   formatRupiah,
 } from '../../utils/hrisLogic';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
+import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
 import { TodoListWidget } from '../../shared/TodoListWidget';
 
 interface DashboardHomeProps {
@@ -187,6 +188,13 @@ export function DashboardHome({
 
   return (
     <div className="space-y-5">
+      <HomeNotificationPanel
+        onNavigateToSettings={() => onNavigateTab('pengaturan')}
+        onOpenAttendance={onOpenAttendance}
+        onNavigateToContract={() => onNavigateDocument('pkwt')}
+        onNavigateToShiftSwap={() => onNavigateSubmission('shift')}
+        onNavigateToLeaves={() => onNavigateSubmission('izin')}
+      />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
       {/* Left Column on Desktop (Full Width on Mobile): Live Clock + Riwayat Absensi */}
       <div className="lg:col-span-7 space-y-4 lg:space-y-5">

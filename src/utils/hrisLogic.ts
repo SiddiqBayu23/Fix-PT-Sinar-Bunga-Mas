@@ -4,7 +4,10 @@ import type {
   BuiltinShiftCode,
   Division,
   DivisionShiftRule,
+  DocumentValidationStatus,
   Employee,
+  EmployeeDocumentKind,
+  EmployeeDocumentValidationMeta,
   EmployeePayoutStatus,
   InvoiceLineItem,
   InvoiceSettings,
@@ -31,7 +34,7 @@ import type {
 } from '../types/hris';
 
 export const MIN_ATTENDANCE_RADIUS_METERS = 10;
-export const MAX_ATTENDANCE_RADIUS_METERS = 300;
+export const MAX_ATTENDANCE_RADIUS_METERS = 1000;
 
 export const OFFICE_COORDS = {
   lat: -6.208763,
@@ -1544,6 +1547,7 @@ export function buildRecentPayslipPeriods(
 export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   bpjsKesehatanRate: 0.01,
   bpjsKetenagakerjaanRate: 0.02,
+  pph21Rate: 0,
   lateDeductionPerMinute: 1000,
   overtimeRateMode: 'perJam',
   overtimeHourlyMultiplier: 1.5,
@@ -1717,6 +1721,7 @@ export function resolveEffectivePayrollSettings(
       bpjsKesehatanRate: userConfig?.bpjsKesehatanRate ?? globalSettings.bpjsKesehatanRate,
       bpjsKetenagakerjaanRate:
         userConfig?.bpjsKetenagakerjaanRate ?? globalSettings.bpjsKetenagakerjaanRate,
+      pph21Rate: userConfig?.pph21Rate ?? globalSettings.pph21Rate ?? 0,
       lateDeductionPerMinute:
         userConfig?.lateDeductionPerMinute ?? globalSettings.lateDeductionPerMinute,
       overtimeRateMode: userConfig?.overtimeRateMode ?? globalSettings.overtimeRateMode,
@@ -1988,6 +1993,10 @@ export function calculatePayslip(
   }
   earnings.push(...extraEarnings);
 
+  const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
+  const pph21Rate = effectiveSettings.pph21Rate ?? 0;
+  const pph21 = hasActivity ? Math.round(grossPay * pph21Rate) : 0;
+
   const deductions: PayslipLineItem[] = [];
   if (bpjsKesehatan > 0) {
     deductions.push({
@@ -2005,6 +2014,12 @@ export function calculatePayslip(
       kind: 'deduction',
     });
   }
+  deductions.push({
+    code: 'PPH21',
+    label: `PPh 21 (${formatRatePercent(pph21Rate)})`,
+    amount: pph21,
+    kind: 'deduction',
+  });
   if (lateDeduction > 0) {
     deductions.push({
       code: 'LATE',
@@ -2023,7 +2038,6 @@ export function calculatePayslip(
   }
   deductions.push(...extraDeductions);
 
-  const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
   const totalDeductions = deductions.reduce((sum, line) => sum + line.amount, 0);
   const netPay = Math.max(0, grossPay - totalDeductions);
 
@@ -2047,6 +2061,7 @@ export function calculatePayslip(
     grossPay,
     bpjsKesehatan,
     bpjsKetenagakerjaan,
+    pph21,
     lateMinutesTotal,
     lateDeduction,
     totalDeductions,
@@ -2854,6 +2869,83 @@ export interface AttendanceWindowInfo {
   lateOutMinutes: number;
 }
 
+export type DocumentKindVerificationStatus = DocumentValidationStatus | 'Belum Diunggah';
+
+export interface DocumentVerificationSummary {
+  ktpUploaded: boolean;
+  kkUploaded: boolean;
+  ktpStatus: DocumentKindVerificationStatus;
+  kkStatus: DocumentKindVerificationStatus;
+  ktpNotes: string;
+  kkNotes: string;
+  isCompleteAndValidated: boolean;
+  missingOrInvalidReasons: string[];
+  blockReason: string | null;
+}
+
+/**
+ * Mengevaluasi kelengkapan dan status validasi Admin HRD atas scan KTP dan KK karyawan.
+ * Karyawan wajib mengunggah KTP dan KK serta divalidasi 'Valid' oleh Admin HRD sebelum
+ * dapat melakukan presensi masuk.
+ */
+export function evaluateEmployeeDocumentVerification(params: {
+  documents?: Partial<Record<EmployeeDocumentKind, string>>;
+  meta?: Partial<Record<EmployeeDocumentKind, EmployeeDocumentValidationMeta>>;
+}): DocumentVerificationSummary {
+  const { documents = {}, meta = {} } = params;
+  const ktpUploaded = Boolean(documents.ktp?.trim());
+  const kkUploaded = Boolean(documents.kk?.trim());
+
+  const ktpStatus: DocumentKindVerificationStatus = !ktpUploaded
+    ? 'Belum Diunggah'
+    : (meta.ktp?.validationStatus ?? 'Menunggu');
+  const kkStatus: DocumentKindVerificationStatus = !kkUploaded
+    ? 'Belum Diunggah'
+    : (meta.kk?.validationStatus ?? 'Menunggu');
+
+  const ktpNotes = (meta.ktp?.validationNotes ?? '').trim();
+  const kkNotes = (meta.kk?.validationNotes ?? '').trim();
+
+  const missingOrInvalidReasons: string[] = [];
+  if (!ktpUploaded) {
+    missingOrInvalidReasons.push('Scan/foto KTP belum diunggah.');
+  } else if (ktpStatus === 'Ditolak') {
+    missingOrInvalidReasons.push(
+      `Foto KTP ditolak Admin HRD${ktpNotes ? `: ${ktpNotes}` : '. Unggah ulang foto KTP yang jelas & benar.'}`
+    );
+  } else if (ktpStatus !== 'Valid') {
+    missingOrInvalidReasons.push('Scan/foto KTP sedang menunggu validasi Admin HRD.');
+  }
+
+  if (!kkUploaded) {
+    missingOrInvalidReasons.push('Scan/foto Kartu Keluarga (KK) belum diunggah.');
+  } else if (kkStatus === 'Ditolak') {
+    missingOrInvalidReasons.push(
+      `Foto KK ditolak Admin HRD${kkNotes ? `: ${kkNotes}` : '. Unggah ulang foto KK yang jelas & benar.'}`
+    );
+  } else if (kkStatus !== 'Valid') {
+    missingOrInvalidReasons.push('Scan/foto Kartu Keluarga (KK) sedang menunggu validasi Admin HRD.');
+  }
+
+  const isCompleteAndValidated =
+    ktpUploaded && kkUploaded && ktpStatus === 'Valid' && kkStatus === 'Valid';
+  const blockReason = isCompleteAndValidated
+    ? null
+    : `Presensi belum dibuka karena data dokumen belum lengkap/divalidasi: ${missingOrInvalidReasons.join(' ')}`;
+
+  return {
+    ktpUploaded,
+    kkUploaded,
+    ktpStatus,
+    kkStatus,
+    ktpNotes,
+    kkNotes,
+    isCompleteAndValidated,
+    missingOrInvalidReasons,
+    blockReason,
+  };
+}
+
 export interface AttendanceAvailability {
   todaySchedule: ScheduleEntry | null;
   hasSchedule: boolean;
@@ -2874,9 +2966,10 @@ export interface AttendanceAvailability {
 /**
  * Mengevaluasi kelayakan presensi (Absen Masuk & Absen Pulang) untuk semua peran
  * (karyawan, supervisor, maupun admin HRD):
- * 1. Wajib memiliki jadwal masuk kerja pada tanggal bersangkutan (diinput Admin/Supervisor).
- * 2. Tidak sedang menjalani izin/cuti disetujui dan akun berstatus aktif.
- * 3. Waktu saat ini berada di dalam rentang batas waktu masuk/pulang sesuai pengaturan divisi/shift.
+ * 1. Dokumen KTP & KK wajib diunggah dan berstatus Valid oleh Admin HRD (jika dicek).
+ * 2. Wajib memiliki jadwal masuk kerja pada tanggal bersangkutan (diinput Admin/Supervisor).
+ * 3. Tidak sedang menjalani izin/cuti disetujui dan akun berstatus aktif.
+ * 4. Waktu saat ini berada di dalam rentang batas waktu masuk/pulang sesuai pengaturan divisi/shift.
  */
 export function evaluateAttendanceAvailability(params: {
   uid: string;
@@ -2888,6 +2981,7 @@ export function evaluateAttendanceAvailability(params: {
   todayAttendance?: AttendanceRecord | null;
   approvedLeave?: LeaveRequest | null;
   active?: boolean;
+  documentVerification?: DocumentVerificationSummary | null;
 }): AttendanceAvailability {
   const {
     uid,
@@ -2899,6 +2993,7 @@ export function evaluateAttendanceAvailability(params: {
     todayAttendance = null,
     approvedLeave = null,
     active = true,
+    documentVerification = null,
   } = params;
 
   const rawTodaySchedule =
@@ -2949,16 +3044,25 @@ export function evaluateAttendanceAvailability(params: {
     };
   }
 
+  const docsBlocked = Boolean(documentVerification && !documentVerification.isCompleteAndValidated);
+
   const clockInGate: ClockGateResult = !active
     ? { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' }
-    : approvedLeave
+    : docsBlocked
       ? {
           ok: false,
-          error: `Anda tercatat ${approvedLeave.type} disetujui (${approvedLeave.startDate} s/d ${approvedLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+          error:
+            documentVerification?.blockReason ??
+            'Scan KTP & KK wajib diunggah dan divalidasi Admin HRD sebelum presensi.',
         }
-      : !shiftCode
-        ? { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE }
-        : validateClockIn(timeFull, shiftCode, rule);
+      : approvedLeave
+        ? {
+            ok: false,
+            error: `Anda tercatat ${approvedLeave.type} disetujui (${approvedLeave.startDate} s/d ${approvedLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+          }
+        : !shiftCode
+          ? { ok: false, error: NO_SCHEDULE_ATTENDANCE_NOTICE }
+          : validateClockIn(timeFull, shiftCode, rule);
 
   const outShiftCode = shiftCode ?? todayAttendance?.shiftCode ?? null;
   const outRule = todayAttendance?.division
@@ -2979,7 +3083,7 @@ export function evaluateAttendanceAvailability(params: {
           : validateClockOut(timeFull, outShiftCode, outRule);
 
   const canClockIn =
-    active && !approvedLeave && hasSchedule && !hasClockedIn && clockInGate.ok;
+    active && !docsBlocked && !approvedLeave && hasSchedule && !hasClockedIn && clockInGate.ok;
   const canClockOut =
     active && !approvedLeave && hasSchedule && hasClockedIn && !hasClockedOut && clockOutGate.ok;
 

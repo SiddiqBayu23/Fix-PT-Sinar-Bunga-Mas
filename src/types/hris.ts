@@ -175,6 +175,8 @@ export interface EmployeePersonalData {
   motherName?: string;
   /** Wilayah penempatan kerja, mis. "Jakarta Selatan". */
   workRegion?: string;
+  /** Nama project penempatan karyawan, mis. "Project Nexa Titan". */
+  projectName?: string;
   maritalStatus?: MaritalStatus | '';
   /** Jumlah anak yang dimiliki. */
   childrenCount?: number;
@@ -224,8 +226,18 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'leaveQuota'
   >;
 
-/** Jenis dokumen gambar karyawan yang diunggah HRD (satu dokumen Firestore per gambar). */
+/** Jenis dokumen gambar karyawan (satu dokumen Firestore per gambar). */
 export type EmployeeDocumentKind = 'ktp' | 'kk';
+
+/** Status validasi dokumen KTP/KK oleh Admin HRD. */
+export type DocumentValidationStatus = 'Menunggu' | 'Valid' | 'Ditolak';
+
+export interface EmployeeDocumentValidationMeta {
+  validationStatus: DocumentValidationStatus;
+  validationNotes?: string;
+  validatedBy?: string;
+  validatedAt?: string;
+}
 
 export interface Employee extends EmployeePersonalData {
   uid: string;
@@ -495,6 +507,7 @@ export interface PayslipBreakdown {
   grossPay: number;
   bpjsKesehatan: number;
   bpjsKetenagakerjaan: number;
+  pph21: number;
   lateMinutesTotal: number;
   lateDeduction: number;
   totalDeductions: number;
@@ -614,6 +627,8 @@ export interface PayrollSettings {
   bpjsKesehatanRate: number;
   /** Potongan BPJS Ketenagakerjaan (JHT+JP) sebagai fraksi gaji pokok. */
   bpjsKetenagakerjaanRate: number;
+  /** Tarif potongan PPh 21 sebagai fraksi dari total penerimaan bruto (0 = nonaktif). */
+  pph21Rate?: number;
   /** Denda keterlambatan per menit (Rp). */
   lateDeductionPerMinute: number;
   /** Insentif lembur dihitung per jam atau per sesi pengajuan. */
@@ -653,6 +668,7 @@ export interface UserPayrollConfig {
   workDaysTarget: number;
   bpjsKesehatanRate?: number;
   bpjsKetenagakerjaanRate?: number;
+  pph21Rate?: number;
   lateDeductionPerMinute?: number;
   overtimeRateMode?: OvertimeRateMode;
   overtimeHourlyMultiplier?: number;

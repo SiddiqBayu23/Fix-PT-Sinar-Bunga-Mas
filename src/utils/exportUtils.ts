@@ -31,8 +31,10 @@ const ROLE_EXPORT_LABELS: Record<UserRole, string> = {
 
 export interface ExcelSheet {
   name: string;
+  title?: string;
   headers: string[];
   rows: Array<Array<string | number>>;
+  columnWidths?: number[];
 }
 
 function xmlEscape(val: string | number | boolean | undefined | null): string {
@@ -44,26 +46,81 @@ function xmlEscape(val: string | number | boolean | undefined | null): string {
     .replace(/'/g, '&apos;');
 }
 
+function estimateColumnWidths(sheet: ExcelSheet): number[] {
+  return sheet.headers.map((header, colIdx) => {
+    if (sheet.columnWidths && typeof sheet.columnWidths[colIdx] === 'number') {
+      return sheet.columnWidths[colIdx];
+    }
+    let maxLen = header.length;
+    for (const row of sheet.rows) {
+      const cell = row[colIdx];
+      if (cell === undefined || cell === null) continue;
+      const text =
+        typeof cell === 'number' && Number.isFinite(cell)
+          ? cell.toLocaleString('en-US')
+          : String(cell);
+      if (text.length > maxLen) maxLen = text.length;
+    }
+    return Math.min(340, Math.max(58, maxLen * 7.2 + 20));
+  });
+}
+
+function detectRowKind(row: Array<string | number>): 'grand' | 'total' | 'normal' {
+  const joined = row
+    .slice(0, 4)
+    .map((c) => String(c ?? '').trim().toUpperCase())
+    .join(' ');
+  if (joined.includes('GRAND TOTAL')) return 'grand';
+  if (joined.startsWith('TOTAL') || joined.includes(' TOTAL') || joined.includes('SUBTOTAL')) {
+    return 'total';
+  }
+  return 'normal';
+}
+
 function renderExcelWorksheet(sheet: ExcelSheet): string {
   const safeName = xmlEscape(sheet.name.slice(0, 31));
+  const widths = estimateColumnWidths(sheet);
+  const columnsXml = widths
+    .map((w) => `<Column ss:AutoFitWidth="0" ss:Width="${w.toFixed(1)}"/>`)
+    .join('\n');
+
+  const titleRowXml = sheet.title
+    ? `<Row ss:Height="24"><Cell ss:MergeAcross="${Math.max(0, sheet.headers.length - 1)}" ss:StyleID="Title"><Data ss:Type="String">${xmlEscape(sheet.title)}</Data></Cell></Row>\n`
+    : '';
+
   const headerCells = sheet.headers
     .map((h) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEscape(h)}</Data></Cell>`)
     .join('');
+
   const bodyRows = sheet.rows
     .map((row) => {
+      const kind = detectRowKind(row);
       const cells = row
         .map((cell) => {
           const isNum = typeof cell === 'number' && Number.isFinite(cell);
-          return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEscape(cell)}</Data></Cell>`;
+          const styleId =
+            kind === 'grand'
+              ? isNum
+                ? 'GrandTotalNum'
+                : 'GrandTotalLabel'
+              : kind === 'total'
+                ? isNum
+                  ? 'TotalNum'
+                  : 'TotalLabel'
+                : isNum
+                  ? 'CellNum'
+                  : 'Cell';
+          return `<Cell ss:StyleID="${styleId}"><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEscape(cell)}</Data></Cell>`;
         })
         .join('');
-      return `<Row>${cells}</Row>`;
+      return `<Row ss:Height="${kind === 'grand' ? '22' : '19'}">${cells}</Row>`;
     })
     .join('\n');
 
   return `<Worksheet ss:Name="${safeName}">
 <Table>
-<Row>${headerCells}</Row>
+${columnsXml}
+${titleRowXml}<Row ss:Height="24">${headerCells}</Row>
 ${bodyRows}
 </Table>
 </Worksheet>`;
@@ -81,9 +138,87 @@ export function renderExcelWorkbook(sheets: ExcelSheet[]): string {
  xmlns:x="urn:schemas-microsoft-com:office:excel"
  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
 <Styles>
+  <Style ss:ID="Title">
+    <Alignment ss:Vertical="Center"/>
+    <Font ss:Bold="1" ss:Size="12" ss:Color="#0B2453"/>
+  </Style>
   <Style ss:ID="Header">
-    <Font ss:Bold="1" ss:Color="#FFFFFF"/>
+    <Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#1E3A8A"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#1E3A8A"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+    </Borders>
+    <Font ss:Bold="1" ss:Size="10" ss:Color="#FFFFFF"/>
     <Interior ss:Color="#0B2453" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="Cell">
+    <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+    </Borders>
+    <Font ss:Size="10" ss:Color="#0F172A"/>
+  </Style>
+  <Style ss:ID="CellNum">
+    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>
+    </Borders>
+    <Font ss:Size="10" ss:Color="#0F172A"/>
+    <NumberFormat ss:Format="#,##0"/>
+  </Style>
+  <Style ss:ID="TotalLabel">
+    <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+    </Borders>
+    <Font ss:Bold="1" ss:Size="10" ss:Color="#0B2453"/>
+    <Interior ss:Color="#EEF3FA" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="TotalNum">
+    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#94A3B8"/>
+    </Borders>
+    <Font ss:Bold="1" ss:Size="10" ss:Color="#0B2453"/>
+    <Interior ss:Color="#EEF3FA" ss:Pattern="Solid"/>
+    <NumberFormat ss:Format="#,##0"/>
+  </Style>
+  <Style ss:ID="GrandTotalLabel">
+    <Alignment ss:Vertical="Center"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+    </Borders>
+    <Font ss:Bold="1" ss:Size="11" ss:Color="#FFFFFF"/>
+    <Interior ss:Color="#0B2453" ss:Pattern="Solid"/>
+  </Style>
+  <Style ss:ID="GrandTotalNum">
+    <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+    <Borders>
+      <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+      <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B2453"/>
+    </Borders>
+    <Font ss:Bold="1" ss:Size="11" ss:Color="#F5D36C"/>
+    <Interior ss:Color="#0B2453" ss:Pattern="Solid"/>
+    <NumberFormat ss:Format="#,##0"/>
   </Style>
 </Styles>
 ${sheets.map(renderExcelWorksheet).join('\n')}
@@ -372,6 +507,7 @@ export function buildPayrollRecapExcel(
         'Total Penerimaan',
         'BPJS Kesehatan',
         'BPJS TK',
+        'PPh 21',
         'Potongan Terlambat',
         'Potongan BOS (-)',
         'Total Potongan',
@@ -409,6 +545,7 @@ export function buildPayrollRecapExcel(
           slip.grossPay,
           slip.bpjsKesehatan,
           slip.bpjsKetenagakerjaan,
+          slip.pph21,
           slip.lateDeduction,
           slip.bosDeduction ?? 0,
           slip.totalDeductions,
@@ -504,41 +641,67 @@ export function buildInvoiceExcel(summary: InvoiceSummary): string {
     ],
   ];
 
-  const bpjsRows: Array<Array<string | number>> = summary.lines.map((line, idx) => {
-    const totalBpjs = line.employerBpjsKes + line.employerBpjsTk + line.bpjsBpu;
-    const mgmt = Math.round(totalBpjs * s.managementFeeRate);
-    const sub = totalBpjs + mgmt;
-    const ppn = Math.round(
-      (s.useDppNilaiLain ? (mgmt * s.dppRatioNumerator) / Math.max(1, s.dppRatioDenominator) : mgmt) *
-        s.ppnRate
-    );
-    const pph = Math.round((s.pph23Basis === 'subtotal' ? sub : mgmt) * s.pph23Rate);
-    return [
-      idx + 1,
-      line.employee.name,
-      line.employee.position,
-      line.workBranch,
-      line.bpjsBaseAmount,
-      line.employerBpjsKes,
-      line.employerBpjsTk,
-      line.bpjsBpu,
-      totalBpjs,
-      mgmt,
-      sub,
-      ppn,
-      pph,
-      sub + ppn - pph,
-    ];
-  });
+  const bpjsRows: Array<Array<string | number>> = [
+    ...summary.lines.map((line, idx) => {
+      const totalBpjs = line.employerBpjsKes + line.employerBpjsTk + line.bpjsBpu;
+      const mgmt = Math.round(totalBpjs * s.managementFeeRate);
+      const sub = totalBpjs + mgmt;
+      const ppn = Math.round(
+        (s.useDppNilaiLain ? (mgmt * s.dppRatioNumerator) / Math.max(1, s.dppRatioDenominator) : mgmt) *
+          s.ppnRate
+      );
+      const pph = Math.round((s.pph23Basis === 'subtotal' ? sub : mgmt) * s.pph23Rate);
+      return [
+        idx + 1,
+        line.employee.name,
+        line.employee.position,
+        line.workBranch,
+        line.bpjsBaseAmount,
+        line.employerBpjsKes,
+        line.employerBpjsTk,
+        line.bpjsBpu,
+        totalBpjs,
+        mgmt,
+        sub,
+        ppn,
+        pph,
+        sub + ppn - pph,
+      ];
+    }),
+  ];
+
+  if (bpjsRows.length > 0) {
+    const sumCol = (colIdx: number) =>
+      bpjsRows.reduce((acc, r) => acc + (typeof r[colIdx] === 'number' ? (r[colIdx] as number) : 0), 0);
+    bpjsRows.push([
+      '',
+      'TOTAL',
+      '',
+      `${bpjsRows.length} org`,
+      sumCol(4),
+      sumCol(5),
+      sumCol(6),
+      sumCol(7),
+      sumCol(8),
+      sumCol(9),
+      sumCol(10),
+      sumCol(11),
+      sumCol(12),
+      sumCol(13),
+    ]);
+  }
 
   return renderExcelWorkbook([
     {
       name: 'INV IMUN',
+      title: `INVOICE TAGIHAN KLIEN OUTSOURCING — ${summary.periodLabel}`,
       headers: ['Deskripsi', 'Keterangan', 'Jumlah (Rp)'],
       rows: invImunRows,
+      columnWidths: [320, 220, 140],
     },
     {
       name: 'INV PAYROLL',
+      title: `RINCIAN BIAYA TENAGA KERJA (INV PAYROLL) — ${summary.periodLabel}`,
       headers: [
         'No.',
         'Nomor PO',
@@ -560,6 +723,7 @@ export function buildInvoiceExcel(summary: InvoiceSummary): string {
     },
     {
       name: 'Saltab BPJS',
+      title: `REKAP BPJS PERUSAHAAN & BPU (SALTAB BPJS) — ${summary.periodLabel}`,
       headers: [
         'No.',
         'Nama Mitra Kerja',

@@ -16,6 +16,7 @@ import {
   Receipt,
   Search,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
   Wallet,
@@ -32,6 +33,7 @@ import {
 import type { HrdSubTab } from './HrdView';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
 import { TodoListWidget } from '../../shared/TodoListWidget';
 
 interface AdminDashboardViewProps {
@@ -202,11 +204,25 @@ export function AdminDashboardView({
       onClick: () => onOpenHrdSubTab('karyawan'),
     },
     {
+      label: 'Validasi KTP/KK',
+      sub: 'Periksa & validasi dokumen',
+      icon: <ShieldCheck className="w-5 h-5 text-[#C69214]" />,
+      accent: 'bg-amber-50 border-amber-200/80',
+      onClick: () => onOpenHrdSubTab('validasi-dokumen'),
+    },
+    {
       label: 'Rekap Absensi',
       sub: `${todayAttendance.length} hadir hari ini`,
       icon: <Camera className="w-5 h-5 text-emerald-700" />,
       accent: 'bg-emerald-50/70 border-emerald-200/80',
       onClick: () => onOpenHrdSubTab('absensi'),
+    },
+    {
+      label: 'Bantu Presensi',
+      sub: 'Absenkan staf + wajib foto',
+      icon: <UserCheck className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-[#EEF3FA] border-slate-200/80',
+      onClick: () => onOpenHrdSubTab('bantu-presensi'),
     },
     {
       label: 'Slip Gaji',
@@ -266,6 +282,15 @@ export function AdminDashboardView({
 
   return (
     <div className="space-y-5">
+      <HomeNotificationPanel
+        onNavigateToSettings={() => onNavigateTab('pengaturan')}
+        onOpenAttendance={onOpenAttendance}
+        onNavigateToContract={() => onNavigateTab('dokumen')}
+        onOpenDocumentValidation={() => onOpenHrdSubTab('validasi-dokumen')}
+        onOpenApprovals={() => onOpenHrdSubTab('persetujuan')}
+        onOpenAttendanceValidation={() => onOpenHrdSubTab('absensi')}
+        onOpenContractManager={() => onOpenHrdSubTab('kontrak')}
+      />
       {/* Executive Beranda Admin Hero */}
       <section
         aria-labelledby="beranda-admin-heading"

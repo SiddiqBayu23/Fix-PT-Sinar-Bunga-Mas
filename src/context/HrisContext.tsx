@@ -53,10 +53,12 @@ import type {
   AttendanceRecord,
   Division,
   DivisionShiftRule,
+  DocumentValidationStatus,
   EducationLevel,
   Employee,
   EmployeeContractDocument,
   EmployeeDocumentKind,
+  EmployeeDocumentValidationMeta,
   EmployeeGender,
   EmployeePersonalData,
   EmployeeProfile,
@@ -83,7 +85,11 @@ import type {
   ReportType,
   WibComponents,
 } from '../types/hris';
-import type { AttendanceAvailability, ShiftConfigSnapshot } from '../utils/hrisLogic';
+import type {
+  AttendanceAvailability,
+  DocumentVerificationSummary,
+  ShiftConfigSnapshot,
+} from '../utils/hrisLogic';
 import {
   DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
@@ -109,6 +115,7 @@ import {
   effectiveShiftForDate,
   evaluateAttendanceAvailability,
   evaluateEmployeeDeletion,
+  evaluateEmployeeDocumentVerification,
   evaluateEmployeeLoginAccess,
   findActiveAttendanceForDate,
   findApprovedLeaveOnDate,
@@ -266,6 +273,15 @@ export interface ClockPayload {
   distanceMeters: number;
 }
 
+export interface AssistedAttendancePayload {
+  targetUid: string;
+  mode: 'in' | 'out';
+  date: string;
+  time?: string;
+  photoDataUrl: string;
+  reason?: string;
+}
+
 type AsyncResult<T = void> = Promise<
   (T extends void ? { ok: true } : { ok: true } & T) | { ok: false; error: string }
 >;
@@ -324,10 +340,21 @@ interface HrisContextValue {
    * HRD membaca semuanya; karyawan hanya dokumennya sendiri.
    */
   employeeDocuments: Record<string, Partial<Record<EmployeeDocumentKind, string>>>;
+  employeeDocumentMeta: Record<
+    string,
+    Partial<Record<EmployeeDocumentKind, EmployeeDocumentValidationMeta>>
+  >;
+  currentUserDocumentVerification: DocumentVerificationSummary | null;
   saveEmployeeDocument: (
     uid: string,
     kind: EmployeeDocumentKind,
     dataUrl: string
+  ) => Promise<void>;
+  validateEmployeeDocument: (
+    uid: string,
+    kind: EmployeeDocumentKind,
+    status: DocumentValidationStatus,
+    notes?: string
   ) => Promise<void>;
   deleteEmployeeDocument: (uid: string, kind: EmployeeDocumentKind) => Promise<void>;
   signContract: (uid: string) => Promise<void>;
@@ -338,6 +365,9 @@ interface HrisContextValue {
   ) => Promise<{ ok: boolean; localOnly?: boolean; error?: string }>;
   recordClockIn: (payload: ClockPayload) => AsyncResult<{ record: AttendanceRecord }>;
   recordClockOut: (payload: ClockPayload) => AsyncResult<{ record: AttendanceRecord }>;
+  recordAssistedAttendance: (
+    payload: AssistedAttendancePayload
+  ) => AsyncResult<{ record: AttendanceRecord }>;
   submitLeave: (input: {
     type: LeaveRequest['type'];
     startDate: string;
@@ -614,6 +644,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [schedules, setSchedules] = useState<ScheduleEntry[]>([]);
   const [employeeDocuments, setEmployeeDocuments] = useState<
     Record<string, Partial<Record<EmployeeDocumentKind, string>>>
+  >({});
+  const [employeeDocumentMeta, setEmployeeDocumentMeta] = useState<
+    Record<string, Partial<Record<EmployeeDocumentKind, EmployeeDocumentValidationMeta>>>
   >({});
   const [employeePersonal, setEmployeePersonal] = useState<Record<string, EmployeePersonalData>>({});
   const [localPhotos, setLocalPhotos] = useState<Record<string, { in?: string; out?: string }>>(
@@ -1222,16 +1255,40 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     // Dokumen gambar (KTP/KK): HRD memuat semuanya, karyawan hanya miliknya sendiri.
     const readDocuments = (snap: { docs: Array<{ data: () => unknown }> }) => {
       const next: Record<string, Partial<Record<EmployeeDocumentKind, string>>> = {};
+      const nextMeta: Record<
+        string,
+        Partial<Record<EmployeeDocumentKind, EmployeeDocumentValidationMeta>>
+      > = {};
       for (const docSnap of snap.docs) {
         const data = docSnap.data() as {
           uid?: string;
           kind?: EmployeeDocumentKind;
           dataUrl?: string;
+          validationStatus?: DocumentValidationStatus | '';
+          validationNotes?: string;
+          validatedBy?: string;
+          validatedAt?: string;
         };
         if (!data.uid || (data.kind !== 'ktp' && data.kind !== 'kk') || !data.dataUrl) continue;
         next[data.uid] = { ...next[data.uid], [data.kind]: data.dataUrl };
+        const status: DocumentValidationStatus =
+          data.validationStatus === 'Valid' ||
+          data.validationStatus === 'Ditolak' ||
+          data.validationStatus === 'Menunggu'
+            ? data.validationStatus
+            : 'Menunggu';
+        nextMeta[data.uid] = {
+          ...nextMeta[data.uid],
+          [data.kind]: {
+            validationStatus: status,
+            validationNotes: data.validationNotes ?? '',
+            validatedBy: data.validatedBy ?? '',
+            validatedAt: data.validatedAt ?? '',
+          },
+        };
       }
       setEmployeeDocuments(next);
+      setEmployeeDocumentMeta(nextMeta);
     };
     unsubs.push(
       onSnapshot(
@@ -1777,7 +1834,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       shiftCode,
       email: cleanEmail,
       phone: sanitizeString(input.phone ?? '', 30),
-      address: sanitizeString(input.address ?? 'Jakarta', 240) || 'Jakarta',
+      address: sanitizeString(input.address ?? '', 240),
       joinDate,
       contractType,
       contractEnd,
@@ -1813,6 +1870,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     if (input.workRegion !== undefined) {
       cleanPersonal.workRegion = sanitizeString(input.workRegion, 80);
+    }
+    if (input.projectName !== undefined) {
+      cleanPersonal.projectName = sanitizeString(input.projectName, 100);
     }
     if (input.maritalStatus !== undefined) {
       cleanPersonal.maritalStatus = sanitizeEnum(input.maritalStatus, MARITAL_STATUSES);
@@ -2007,6 +2067,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     if (updates.workRegion !== undefined) {
       cleanPersonal.workRegion = sanitizeString(updates.workRegion, 80);
+    }
+    if (updates.projectName !== undefined) {
+      cleanPersonal.projectName = sanitizeString(updates.projectName, 100);
     }
     if (updates.maritalStatus !== undefined) {
       cleanPersonal.maritalStatus = sanitizeEnum(updates.maritalStatus, MARITAL_STATUSES);
@@ -2210,6 +2273,24 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const applyEmployeeDocumentMeta = (
+    uid: string,
+    kind: EmployeeDocumentKind,
+    meta: EmployeeDocumentValidationMeta | null
+  ) => {
+    setEmployeeDocumentMeta((prev) => {
+      const next = { ...prev };
+      const kinds: Partial<Record<EmployeeDocumentKind, EmployeeDocumentValidationMeta>> = {
+        ...next[uid],
+      };
+      if (meta) kinds[kind] = meta;
+      else delete kinds[kind];
+      if (kinds.ktp || kinds.kk) next[uid] = kinds;
+      else delete next[uid];
+      return next;
+    });
+  };
+
   const saveEmployeeDocument: HrisContextValue['saveEmployeeDocument'] = async (
     uid,
     kind,
@@ -2254,8 +2335,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
     }
 
+    const uploadedByAdmin = currentUser?.role === 'hrd';
+    const nowWib = getWibComponents(new Date());
+    const initialMeta: EmployeeDocumentValidationMeta = uploadedByAdmin
+      ? {
+          validationStatus: 'Valid',
+          validationNotes: '',
+          validatedBy: sanitizeString(currentUser?.name ?? 'Admin HRD', 100),
+          validatedAt: sanitizeString(`${nowWib.isoDate} ${nowWib.timeShort} WIB`, 40),
+        }
+      : {
+          validationStatus: 'Menunggu',
+          validationNotes: '',
+          validatedBy: '',
+          validatedAt: '',
+        };
+
     if (!isFirebaseSynced) {
       applyEmployeeDocument(uid, kind, finalUrl);
+      applyEmployeeDocumentMeta(uid, kind, initialMeta);
       return;
     }
     const documentId = `${uid}_${kind}`;
@@ -2265,10 +2363,59 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         uid,
         kind,
         dataUrl: finalUrl,
+        validationStatus: initialMeta.validationStatus,
+        validationNotes: initialMeta.validationNotes ?? '',
+        validatedBy: initialMeta.validatedBy ?? '',
+        validatedAt: initialMeta.validatedAt ?? '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       applyEmployeeDocument(uid, kind, finalUrl);
+      applyEmployeeDocumentMeta(uid, kind, initialMeta);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `employeeDocuments/${documentId}`);
+    }
+  };
+
+  const validateEmployeeDocument: HrisContextValue['validateEmployeeDocument'] = async (
+    uid,
+    kind,
+    status,
+    notes = ''
+  ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      throw new Error('Hanya Admin HRD yang dapat memvalidasi dokumen karyawan.');
+    }
+    const dataUrl = employeeDocuments[uid]?.[kind];
+    if (!dataUrl) {
+      throw new Error('Dokumen belum diunggah oleh karyawan.');
+    }
+    const cleanNotes = sanitizeString(notes, 300);
+    const nowWib = getWibComponents(new Date());
+    const validatedAt = sanitizeString(`${nowWib.isoDate} ${nowWib.timeShort} WIB`, 40);
+    const validatedBy = sanitizeString(currentUser.name, 100);
+    const meta: EmployeeDocumentValidationMeta = {
+      validationStatus: status,
+      validationNotes: status === 'Valid' ? '' : cleanNotes,
+      validatedBy,
+      validatedAt,
+    };
+
+    if (!isFirebaseSynced) {
+      applyEmployeeDocumentMeta(uid, kind, meta);
+      return;
+    }
+
+    const documentId = `${uid}_${kind}`;
+    try {
+      await updateDoc(doc(db, 'employeeDocuments', documentId), {
+        validationStatus: meta.validationStatus,
+        validationNotes: meta.validationNotes ?? '',
+        validatedBy: meta.validatedBy ?? '',
+        validatedAt: meta.validatedAt ?? '',
+        updatedAt: serverTimestamp(),
+      });
+      applyEmployeeDocumentMeta(uid, kind, meta);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `employeeDocuments/${documentId}`);
     }
@@ -2290,12 +2437,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     if (!isFirebaseSynced) {
       applyEmployeeDocument(uid, kind, null);
+      applyEmployeeDocumentMeta(uid, kind, null);
       return;
     }
     const documentId = `${uid}_${kind}`;
     try {
       await deleteDoc(doc(db, 'employeeDocuments', documentId));
       applyEmployeeDocument(uid, kind, null);
+      applyEmployeeDocumentMeta(uid, kind, null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `employeeDocuments/${documentId}`);
     }
@@ -2383,6 +2532,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!currentUser) return { ok: false, error: 'Anda belum login.' };
     if (currentUser.active === false) {
       return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' };
+    }
+    const docVerification = evaluateEmployeeDocumentVerification({
+      documents: employeeDocuments[currentUser.uid],
+      meta: employeeDocumentMeta[currentUser.uid],
+    });
+    if (!docVerification.isCompleteAndValidated) {
+      return {
+        ok: false,
+        error:
+          docVerification.blockReason ??
+          'Scan KTP & KK wajib diunggah dan divalidasi Admin HRD sebelum presensi.',
+      };
     }
     const nowWib = getWibComponents(new Date());
     // Izin/cuti disetujui otomatis memblokir absensi pada tanggal tersebut.
@@ -2607,6 +2768,253 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (payload.photoDataUrl) {
         saveLocalPhoto(existingToday.id, 'out', payload.photoDataUrl);
       }
+      return { ok: true, record: { ...updatedRecord, clockOutPhotoUrl: photoOutUrl } };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const recordAssistedAttendance: HrisContextValue['recordAssistedAttendance'] = async (
+    payload
+  ) => {
+    if (!currentUser) return { ok: false, error: 'Anda belum login.' };
+    if (currentUser.role !== 'hrd' && currentUser.role !== 'supervisor') {
+      return {
+        ok: false,
+        error: 'Hanya Admin HRD atau Supervisor yang dapat membantu presensi staf.',
+      };
+    }
+    if (currentUser.active === false) {
+      return { ok: false, error: 'Akun Anda sedang dinonaktifkan.' };
+    }
+    const target = employees.find((e) => e.uid === payload.targetUid);
+    if (!target) {
+      return { ok: false, error: 'Karyawan tidak ditemukan.' };
+    }
+    if (target.active === false) {
+      return { ok: false, error: `Akun ${target.name} sedang non-aktif.` };
+    }
+    if (currentUser.role === 'supervisor') {
+      if (target.uid === currentUser.uid || target.supervisorUid !== currentUser.uid) {
+        return {
+          ok: false,
+          error: 'Supervisor hanya dapat membantu presensi bawahan langsungnya.',
+        };
+      }
+    }
+    if (!payload.photoDataUrl || !payload.photoDataUrl.startsWith('data:image/')) {
+      return {
+        ok: false,
+        error: 'Foto bukti presensi wajib dilampirkan atau diambil terlebih dahulu.',
+      };
+    }
+
+    const nowWib = getWibComponents(new Date());
+    const dateStr = isValidIsoDateString(payload.date) ? payload.date : nowWib.isoDate;
+    const rawTime = (payload.time ?? '').trim();
+    const timeStr = /^\d{2}:\d{2}:\d{2}$/.test(rawTime)
+      ? rawTime
+      : /^\d{2}:\d{2}$/.test(rawTime)
+        ? `${rawTime}:00`
+        : nowWib.timeFull;
+
+    const activeLeave = findApprovedLeaveOnDate(leaves, target.uid, dateStr);
+    if (activeLeave) {
+      return {
+        ok: false,
+        error: `${target.name} tercatat ${activeLeave.type} disetujui (${activeLeave.startDate} s/d ${activeLeave.endDate}), sehingga presensi tidak dapat dicatat.`,
+      };
+    }
+
+    const targetSchedule = schedules.find((s) => s.uid === target.uid && s.date === dateStr);
+    if (!targetSchedule) {
+      return {
+        ok: false,
+        error: `${target.name} belum memiliki jadwal kerja pada tanggal ${dateStr}. Tambahkan jadwal terlebih dahulu.`,
+      };
+    }
+
+    const helperRoleLabel = currentUser.role === 'hrd' ? 'Admin HRD' : 'Supervisor';
+    const cleanReason = sanitizeString(payload.reason ?? '', 100);
+    const rule = resolveDivisionShiftRule(target.division, effectiveDivisionShiftRules);
+
+    if (payload.mode === 'in') {
+      const existing = attendance.find((a) => a.uid === target.uid && a.date === dateStr);
+      if (existing?.clockInTime) {
+        return {
+          ok: false,
+          error: `${target.name} sudah melakukan Absen Masuk pada tanggal ${dateStr}.`,
+        };
+      }
+
+      const lateMinutes = calculateLateMinutes(timeStr, targetSchedule.shiftCode, rule);
+      const id = `att_${target.uid.slice(0, 12)}_${dateStr.replace(/-/g, '')}`;
+      const addressLabel = sanitizeString(
+        `Dibantu ${helperRoleLabel} (${currentUser.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+        200
+      );
+      const record: AttendanceRecord = {
+        id,
+        uid: target.uid,
+        nik: target.nik,
+        employeeName: sanitizeString(target.name, 100),
+        division: target.division,
+        date: dateStr,
+        shiftCode: targetSchedule.shiftCode,
+        clockInTime: timeStr,
+        clockInPhotoVerified: true,
+        clockInLat: Number(attendanceLocation.lat.toFixed(6)),
+        clockInLng: Number(attendanceLocation.lng.toFixed(6)),
+        clockInAddress: addressLabel,
+        clockInDistanceMeters: 0,
+        lateMinutes,
+        clockOutTime: '',
+        clockOutPhotoVerified: false,
+        clockOutLat: 0,
+        clockOutLng: 0,
+        clockOutAddress: '',
+        workMinutes: 0,
+        status: lateMinutes > 0 ? 'Terlambat' : 'Tepat Waktu',
+        supervisorUid: target.supervisorUid ?? '',
+        clockInPhotoUrl: '',
+        adminValidationStatus: currentUser.role === 'hrd' ? 'Valid' : 'Menunggu',
+      };
+
+      if (!isFirebaseSynced) {
+        setAttendance((prev) => [record, ...prev]);
+        saveLocalPhoto(id, 'in', payload.photoDataUrl);
+        return { ok: true, record };
+      }
+
+      let photoInUrl = '';
+      if (isDriveStorageConfigured()) {
+        try {
+          const uploaded = await uploadToGoogleDrive({
+            category: 'CLOCK_IN',
+            fileName: `${dateStr}_${target.nik}_ASSIST_IN.jpg`,
+            base64Data: payload.photoDataUrl,
+            mimeType: 'image/jpeg',
+            uid: target.uid,
+            refTab: '07_Attendance',
+            refId: id,
+            monthKey: dateStr.slice(0, 7),
+          });
+          photoInUrl = uploaded.imageUrl;
+        } catch (err) {
+          console.warn('Upload foto bantu absen masuk gagal, fallback ke Firestore:', err);
+          photoInUrl = await photoForFirestore(payload.photoDataUrl);
+        }
+      } else {
+        photoInUrl = await photoForFirestore(payload.photoDataUrl);
+      }
+
+      const {
+        id: _docId,
+        clockOutPhotoUrl: _photoOut,
+        adminValidationStatus: _avStatus,
+        adminValidationNotes: _avNotes,
+        validatedBy: _valBy,
+        validatedAt: _valAt,
+        ...firestoreBody
+      } = { ...record, clockInPhotoUrl: photoInUrl };
+
+      const path = `attendance/${id}`;
+      try {
+        await setDoc(doc(db, 'attendance', id), {
+          ...firestoreBody,
+          ...(currentUser.role === 'hrd'
+            ? {
+                adminValidationStatus: 'Valid',
+                adminValidationNotes: cleanReason || `Dibantu ${helperRoleLabel}`,
+                validatedBy: sanitizeString(currentUser.name, 100),
+                validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+              }
+            : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        saveLocalPhoto(id, 'in', payload.photoDataUrl);
+        return { ok: true, record: { ...record, clockInPhotoUrl: photoInUrl } };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    }
+
+    // Mode 'out' (Absen Pulang)
+    const existing = attendance.find((a) => a.uid === target.uid && a.date === dateStr);
+    if (!existing || !existing.clockInTime) {
+      return {
+        ok: false,
+        error: `${target.name} belum memiliki catatan Absen Masuk pada tanggal ${dateStr}.`,
+      };
+    }
+    if (existing.clockOutTime) {
+      return {
+        ok: false,
+        error: `${target.name} sudah melakukan Absen Pulang pada tanggal ${dateStr}.`,
+      };
+    }
+
+    const workMinutes = calculateWorkMinutes(existing.clockInTime, timeStr, existing.shiftCode);
+    const status = existing.lateMinutes > 0 ? 'Terlambat' : 'Selesai';
+    const outAddressLabel = sanitizeString(
+      `Pulang dibantu ${helperRoleLabel} (${currentUser.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+      200
+    );
+    const updatedRecord: AttendanceRecord = {
+      ...existing,
+      clockOutTime: timeStr,
+      clockOutPhotoVerified: true,
+      clockOutLat: Number(attendanceLocation.lat.toFixed(6)),
+      clockOutLng: Number(attendanceLocation.lng.toFixed(6)),
+      clockOutAddress: outAddressLabel,
+      workMinutes,
+      status,
+      clockOutPhotoUrl: existing.clockOutPhotoUrl || '',
+    };
+
+    if (!isFirebaseSynced) {
+      setAttendance((prev) => prev.map((a) => (a.id === existing.id ? updatedRecord : a)));
+      saveLocalPhoto(existing.id, 'out', payload.photoDataUrl);
+      return { ok: true, record: updatedRecord };
+    }
+
+    let photoOutUrl = '';
+    if (isDriveStorageConfigured()) {
+      try {
+        const uploaded = await uploadToGoogleDrive({
+          category: 'CLOCK_OUT',
+          fileName: `${dateStr}_${target.nik}_ASSIST_OUT.jpg`,
+          base64Data: payload.photoDataUrl,
+          mimeType: 'image/jpeg',
+          uid: target.uid,
+          refTab: '07_Attendance',
+          refId: existing.id,
+          monthKey: dateStr.slice(0, 7),
+        });
+        photoOutUrl = uploaded.imageUrl;
+      } catch (err) {
+        console.warn('Upload foto bantu absen pulang gagal, fallback ke Firestore:', err);
+        photoOutUrl = await photoForFirestore(payload.photoDataUrl);
+      }
+    } else {
+      photoOutUrl = await photoForFirestore(payload.photoDataUrl);
+    }
+
+    const path = `attendance/${existing.id}`;
+    try {
+      await updateDoc(doc(db, 'attendance', existing.id), {
+        clockOutTime: updatedRecord.clockOutTime,
+        clockOutPhotoVerified: true,
+        clockOutLat: updatedRecord.clockOutLat,
+        clockOutLng: updatedRecord.clockOutLng,
+        clockOutAddress: updatedRecord.clockOutAddress,
+        clockOutPhotoUrl: photoOutUrl,
+        workMinutes,
+        status,
+        updatedAt: serverTimestamp(),
+      });
+      saveLocalPhoto(existing.id, 'out', payload.photoDataUrl);
       return { ok: true, record: { ...updatedRecord, clockOutPhotoUrl: photoOutUrl } };
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
@@ -4880,6 +5288,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     [currentUser, leaves, wibNow.isoDate]
   );
 
+  const currentUserDocumentVerification = useMemo(() => {
+    if (!currentUser) return null;
+    return evaluateEmployeeDocumentVerification({
+      documents: employeeDocuments[currentUser.uid],
+      meta: employeeDocumentMeta[currentUser.uid],
+    });
+  }, [currentUser, employeeDocuments, employeeDocumentMeta]);
+
   const todayAttendanceAvailability = useMemo(() => {
     if (!currentUser) return null;
     const todayAttendance = findActiveAttendanceForDate({
@@ -4898,6 +5314,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       todayAttendance,
       approvedLeave: currentLeaveToday,
       active: currentUser.active !== false,
+      documentVerification: currentUserDocumentVerification,
     });
   }, [
     currentUser,
@@ -4907,6 +5324,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     schedules,
     effectiveDivisionShiftRules,
     currentLeaveToday,
+    currentUserDocumentVerification,
   ]);
 
   // Input Todo List oleh Supervisor / Admin
@@ -5666,13 +6084,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     addEmployeeByHrd,
     updateEmployeeProfile,
     employeeDocuments,
+    employeeDocumentMeta,
+    currentUserDocumentVerification,
     saveEmployeeDocument,
+    validateEmployeeDocument,
     deleteEmployeeDocument,
     signContract,
     employeeContracts,
     saveEmployeeContractDocument,
     recordClockIn,
     recordClockOut,
+    recordAssistedAttendance,
     submitLeave,
     submitOvertime,
     submitShiftSwap,

@@ -708,6 +708,7 @@
         "gender": { "type": "string", "enum": ["", "Laki-laki", "Perempuan"] },
         "motherName": { "type": "string", "maxLength": 100 },
         "workRegion": { "type": "string", "maxLength": 80 },
+        "projectName": { "type": "string", "maxLength": 100 },
         "maritalStatus": { "type": "string", "enum": ["", "Belum Menikah", "Menikah", "Cerai Hidup", "Cerai Mati"] },
         "childrenCount": { "type": "integer", "minimum": 0, "maximum": 20 },
         "bankName": { "type": "string", "maxLength": 60 },
@@ -724,12 +725,16 @@
     },
     "EmployeeDocument": {
       "title": "EmployeeDocument",
-      "description": "Compressed JPEG scan of an employee KTP or Kartu Keluarga.",
+      "description": "Compressed JPEG scan of an employee KTP or Kartu Keluarga with HRD validation status.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "kind": { "type": "string", "enum": ["ktp", "kk"] },
         "dataUrl": { "type": "string", "maxLength": 700000, "pattern": "^data:image/jpeg;base64," },
+        "validationStatus": { "type": "string", "enum": ["", "Menunggu", "Valid", "Ditolak"] },
+        "validationNotes": { "type": "string", "maxLength": 300 },
+        "validatedBy": { "type": "string", "maxLength": 100 },
+        "validatedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

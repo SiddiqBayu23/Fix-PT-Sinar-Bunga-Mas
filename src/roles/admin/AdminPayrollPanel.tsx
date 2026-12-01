@@ -102,6 +102,9 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   const [globalBpjsTkPct, setGlobalBpjsTkPct] = useState(
     String(Number((mergedSettings.bpjsKetenagakerjaanRate * 100).toFixed(2)))
   );
+  const [globalPph21Pct, setGlobalPph21Pct] = useState(
+    String(Number(((mergedSettings.pph21Rate ?? 0) * 100).toFixed(2)))
+  );
   const [globalLateRp, setGlobalLateRp] = useState(String(mergedSettings.lateDeductionPerMinute));
   const [globalOtMode, setGlobalOtMode] = useState<OvertimeRateMode>(
     mergedSettings.overtimeRateMode
@@ -131,6 +134,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     setRequireClockOut(mergedSettings.requireClockOutForPay ?? false);
     setGlobalBpjsKesPct(String(Number((mergedSettings.bpjsKesehatanRate * 100).toFixed(2))));
     setGlobalBpjsTkPct(String(Number((mergedSettings.bpjsKetenagakerjaanRate * 100).toFixed(2))));
+    setGlobalPph21Pct(String(Number(((mergedSettings.pph21Rate ?? 0) * 100).toFixed(2))));
     setGlobalLateRp(String(mergedSettings.lateDeductionPerMinute));
     setGlobalOtMode(mergedSettings.overtimeRateMode);
     setGlobalOtMult(String(mergedSettings.overtimeHourlyMultiplier));
@@ -167,6 +171,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       requireClockOutForPay: requireClockOut,
       bpjsKesehatanRate: Math.min(1, Math.max(0, (Number(globalBpjsKesPct) || 0) / 100)),
       bpjsKetenagakerjaanRate: Math.min(1, Math.max(0, (Number(globalBpjsTkPct) || 0) / 100)),
+      pph21Rate: Math.min(1, Math.max(0, (Number(globalPph21Pct) || 0) / 100)),
       lateDeductionPerMinute: Math.max(0, Math.round(Number(globalLateRp.replace(/[^0-9]/g, '')) || 0)),
       overtimeRateMode: globalOtMode,
       overtimeHourlyMultiplier: Math.min(10, Math.max(0, Number(globalOtMult) || 1.5)),
@@ -475,8 +480,8 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
               )}
             </div>
 
-            {/* Default BPJS, Telat & Lembur */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {/* Default BPJS, PPh 21, Telat & Lembur */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
               <label className="block space-y-1">
                 <span className="text-[11px] font-bold text-slate-600">Default BPJS Kes (%)</span>
                 <input
@@ -498,6 +503,18 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                   step={0.1}
                   value={globalBpjsTkPct}
                   onChange={(e) => setGlobalBpjsTkPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">Default PPh 21 (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={globalPph21Pct}
+                  onChange={(e) => setGlobalPph21Pct(e.target.value)}
                   className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
                 />
               </label>
