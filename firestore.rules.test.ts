@@ -28,6 +28,10 @@ test('Every collection in firebase-blueprint.json has an explicit match block in
     'shiftSwaps',
     'exitClearances',
     'schedules',
+    'todos',
+    'payrollSettings',
+    'payrollPublicConfig',
+    'userPayrollConfigs',
   ];
   for (const col of expectedCollections) {
     assert.ok(
@@ -105,12 +109,12 @@ test('3-role supervisor routing: validasi atasan, tier review, dan batas payroll
   // Tier update supervisor (4 koleksi pengajuan + attendance) + jalur get (5 koleksi) yang dirutekan ke dirinya.
   const updateTiers = rulesText.match(/routedToSupervisor\(existing\(\)\)\s*&&/g) ?? [];
   assert.equal(updateTiers.length, 5);
-  // Jalur baca: 5 allow get via routedToSupervisor() + 7 allow list via field supervisorUid
-  // (employees, attendance, 4 koleksi pengajuan, dan schedules).
+  // Jalur baca: 5 allow get via routedToSupervisor() + 8 allow list via field supervisorUid
+  // (employees, attendance, 4 koleksi pengajuan, schedules, dan todos).
   const getPaths = rulesText.match(/routedToSupervisor\(existing\(\)\)\s*\);/g) ?? [];
   assert.equal(getPaths.length, 5);
   const listPaths = rulesText.match(/resource\.data\.supervisorUid == request\.auth\.uid/g) ?? [];
-  assert.equal(listPaths.length, 7);
+  assert.equal(listPaths.length, 8);
   // Absen masuk memaku supervisorUid ke atasan pada profil karyawan sendiri.
   assert.match(
     rulesText,
@@ -133,7 +137,7 @@ test('3-role supervisor routing: validasi atasan, tier review, dan batas payroll
   assert.match(rulesText, /function isScheduleSupervisor\(uid\)/);
   assert.match(rulesText, /isScheduleSupervisor\(incoming\(\)\.uid\)/);
   assert.match(rulesText, /isScheduleSupervisor\(existing\(\)\.uid\)/);
-  assert.match(rulesText, /\(resource == null && isVerified\(\)\)/);
+  assert.match(rulesText, /\(resource == null && isVerified\(\) &&/);
 });
 
 test('Gerbang nonaktif: setiap jalur tulis mandiri karyawan dijaga isActiveEmployee()', () => {
@@ -145,7 +149,7 @@ test('Gerbang nonaktif: setiap jalur tulis mandiri karyawan dijaga isActiveEmplo
   );
 
   const lines = rulesText.split(/\r?\n/);
-  const selfService = ['employees', 'employeeProfiles', 'employeeDocuments', 'attendance', 'leaves', 'overtimes', 'shiftSwaps', 'exitClearances', 'schedules'];
+  const selfService = ['employees', 'employeeProfiles', 'employeeDocuments', 'attendance', 'leaves', 'overtimes', 'shiftSwaps', 'exitClearances', 'schedules', 'todos'];
   for (const collection of selfService) {
     const start = lines.findIndex((line) => new RegExp(`^    match /${collection}/\\{`).test(line));
     assert.ok(start >= 0, `match block /${collection} tidak ditemukan`);
@@ -373,15 +377,16 @@ test('Izin/Cuti mendukung lampiran gambar & info backup; Lembur mewajibkan ACC s
   );
 });
 
-test('Pengaturan lokasi & radius presensi (/appSettings): semua user terverifikasi baca, hanya HRD yang menulis', () => {
+test('Pengaturan umum (/appSettings): data sensitif dipisah dan hanya konfigurasi umum yang dibaca non-admin', () => {
   const block = rulesText.match(/match \/appSettings\/\{settingId\} \{([\s\S]*?)\n    \}/);
   assert.ok(block, 'match block /appSettings tidak ditemukan');
   const source = block![1];
   assert.doesNotMatch(source, /allow (read|write)\b/);
-  assert.match(source, /allow get: if isVerified\(\);/);
+  assert.match(source, /settingId in \['attendance_location', 'shift_swap_policy', 'shift_config'\]/);
   assert.match(source, /isAdmin\(\) &&\s*settingId == 'attendance_location'/);
   assert.match(source, /isValidAttendanceLocationSetting\(incoming\(\)\)/);
   assert.match(rulesText, /data\.radiusMeters <= 1000/);
+  assert.doesNotMatch(source, /\(isAdmin\(\) \|\| isActiveEmployee\(\)\)\s*&&\s*settingId == 'todos_data'/);
 });
 
 test('Kebijakan tukar shift per divisi (/appSettings/shift_swap_policy): semua user baca, hanya HRD menulis', () => {
@@ -440,4 +445,29 @@ test('Bantu presensi (/attendance): Admin HRD dan Supervisor (untuk bawahan lang
   assert.ok(attBlock, 'match block /attendance tidak ditemukan');
   assert.match(attBlock![1], /routedToSupervisor\(existing\(\)\)/);
   assert.match(attBlock![1], /incoming\(\)\.get\('supervisorUid', ''\) == request\.auth\.uid/);
+});
+
+test('Hardening keamanan: todos, payroll terpisah, anti-tamper approval/identitas, & validasi checklist penuh', () => {
+  assert.match(rulesText, /isValidSupervisorAssignment\(data\)[\s\S]*?\.data\.active == true/);
+  assert.match(rulesText, /isValidExitChecklistItem\(data\.checklist\[9\]\)/);
+  assert.match(rulesText, /incoming\(\)\.get\('adminValidationStatus', 'Menunggu'\) in \['', 'Menunggu'\]/);
+  assert.match(rulesText, /incoming\(\)\.employeeName == get\(\/databases\/\$\(database\)\/documents\/employees\/\$\(request\.auth\.uid\)\)\.data\.name/);
+  assert.match(rulesText, /incoming\(\)\.get\('targetUid', ''\) != incoming\(\)\.uid/);
+
+  const todoBlock = rulesText.match(/match \/todos\/\{todoId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(todoBlock, 'match block /todos tidak ditemukan');
+  assert.match(todoBlock![1], /incoming\(\)\.status == 'Menunggu Review'/);
+  assert.match(rulesText, /function isValidTodoTask\(data\)[\s\S]*?isSafeTodoMediaUrl\(/);
+
+  const payrollAdminBlock = rulesText.match(/match \/payrollSettings\/\{docId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(payrollAdminBlock, 'match block /payrollSettings tidak ditemukan');
+  assert.match(payrollAdminBlock![1], /allow get: if isValidId\(docId\) && isAdmin\(\);/);
+
+  const payrollPublicBlock = rulesText.match(/match \/payrollPublicConfig\/\{docId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(payrollPublicBlock, 'match block /payrollPublicConfig tidak ditemukan');
+  assert.match(rulesText, /!data\.payrollSettings\.keys\(\)\.hasAny\(\['invoiceSettings'\]\)/);
+
+  const userPayrollBlock = rulesText.match(/match \/userPayrollConfigs\/\{uid\} \{([\s\S]*?)\n    \}/);
+  assert.ok(userPayrollBlock, 'match block /userPayrollConfigs tidak ditemukan');
+  assert.match(userPayrollBlock![1], /allow get: if isValidId\(uid\) && \(isOwner\(uid\) \|\| isAdmin\(\)\);/);
 });

@@ -3251,3 +3251,69 @@ export function normalizeShiftConfigSetting(
     hiddenShiftCodes,
   };
 }
+
+const ALLOWED_TODO_IMAGE_MIMES: Record<string, true> = {
+  'image/jpeg': true,
+  'image/png': true,
+  'image/webp': true,
+};
+const ALLOWED_TODO_DOC_MIMES: Record<string, true> = {
+  'application/pdf': true,
+  'application/msword': true,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': true,
+  'application/vnd.ms-excel': true,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': true,
+  'application/vnd.ms-powerpoint': true,
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': true,
+  'text/plain': true,
+  'text/csv': true,
+  'image/jpeg': true,
+  'image/png': true,
+  'image/webp': true,
+};
+const BLOCKED_TODO_EXTENSIONS = /\.(html?|svg|xhtml|js|mjs|cjs|ts|bat|cmd|ps1|sh|exe|dll|msi|vbs)$/i;
+const ALLOWED_TODO_DOC_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|txt|csv|jpe?g|png|webp)$/i;
+
+export function isAllowedTodoAttachmentFile(
+  fileName: string,
+  mimeType: string,
+  kind: 'image' | 'document'
+): boolean {
+  const cleanName = fileName.trim();
+  if (!cleanName || BLOCKED_TODO_EXTENSIONS.test(cleanName)) return false;
+  const cleanMime = mimeType.trim().toLowerCase();
+  if (kind === 'image') {
+    return ALLOWED_TODO_IMAGE_MIMES[cleanMime] === true;
+  }
+  if (cleanMime) {
+    return ALLOWED_TODO_DOC_MIMES[cleanMime] === true;
+  }
+  return ALLOWED_TODO_DOC_EXTENSIONS.test(cleanName);
+}
+
+export function safeTodoMediaUrl(
+  url: string | undefined | null,
+  kind: 'image' | 'document'
+): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith('https://drive.google.com/') ||
+    trimmed.startsWith('https://lh3.googleusercontent.com/')
+  ) {
+    return trimmed;
+  }
+  if (/^(profiles|documents|attendance|todos|leaves)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/.test(trimmed)) {
+    const filePart = trimmed.split('/').pop() ?? '';
+    if (/\.(svg|html?|js|mjs|exe|bat|cmd|sh)$/i.test(filePart)) return null;
+    return trimmed;
+  }
+  const dataMatch = trimmed.match(/^data:([^;]+);base64,[A-Za-z0-9+/=]+$/);
+  if (!dataMatch) return null;
+  const mime = dataMatch[1].toLowerCase();
+  if (kind === 'image') {
+    return ALLOWED_TODO_IMAGE_MIMES[mime] === true ? trimmed : null;
+  }
+  return ALLOWED_TODO_DOC_MIMES[mime] === true ? trimmed : null;
+}

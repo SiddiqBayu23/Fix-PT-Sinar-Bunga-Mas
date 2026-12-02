@@ -12,7 +12,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../../firebase';
+import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../../utils/mediaCompression';
 import {
   EDUCATION_LEVELS,
   GENDERS,
@@ -311,8 +311,8 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
       next.email = 'Email ini sudah terdaftar pada karyawan lain.';
     }
 
-    if (form.initialPassword.length < 6) {
-      next.initialPassword = 'Kata sandi awal minimal 6 karakter.';
+    if (form.initialPassword.length < 8) {
+      next.initialPassword = 'Kata sandi awal minimal 8 karakter.';
     }
     reqText('name', 'Nama lengkap');
     reqText('position', 'Jabatan / Posisi');
@@ -625,7 +625,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               <Field
                 id="new-password"
                 label="Kata Sandi Awal"
-                hint="Minimal 6 karakter untuk login karyawan."
+                hint="Minimal 8 karakter untuk login karyawan."
                 error={errors.initialPassword}
               >
                 <div className="relative">
@@ -633,12 +633,12 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                     id="new-password"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={8}
                     maxLength={128}
                     value={form.initialPassword}
                     onChange={(e) => setValue('initialPassword', e.target.value)}
                     className={`${errors.initialPassword ? inputErrorClass : inputClass} pr-10`}
-                    placeholder="Minimal 6 karakter"
+                    placeholder="Minimal 8 karakter"
                   />
                   <button
                     type="button"

@@ -13,6 +13,7 @@ import { useHris } from '../../context/HrisContext';
 import type { EmployeeDocumentKind } from '../../types/hris';
 import { evaluateEmployeeDocumentVerification } from '../../utils/hrisLogic';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { R2Image } from '../../shared/R2Image';
 
 type DocFilter = 'ALL' | 'MENUNGGU' | 'DITOLAK' | 'BELUM_UNGGAH' | 'VALID';
 
@@ -276,7 +277,7 @@ export function DocumentValidationPanel({
 
                       {dataUrl ? (
                         <div className="relative group">
-                          <img
+                          <R2Image
                             src={dataUrl}
                             alt={`${label} - ${emp.name}`}
                             className="w-full h-44 object-contain rounded-xl bg-white border border-slate-200"
@@ -368,7 +369,7 @@ export function DocumentValidationPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <img
+            <R2Image
               src={preview.url}
               alt={preview.title}
               className="w-full max-h-[75vh] object-contain rounded-2xl bg-slate-100"

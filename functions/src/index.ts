@@ -28,7 +28,7 @@ const auth = getAuth(app);
 setGlobalOptions({ region: 'asia-southeast2', maxInstances: 10 });
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
+const UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 /** Sama dengan BOOTSTRAP_ADMIN_EMAIL di src/firebase.ts dan isBootstrapAdmin() di firestore.rules. */
 const BOOTSTRAP_ADMIN_EMAIL = 'fikriramadhan998@gmail.com';
 
@@ -97,8 +97,8 @@ export const provisionEmployee = onCall(async (request) => {
   if (!EMAIL_PATTERN.test(email) || email.length > 120) {
     throw new HttpsError('invalid-argument', 'Format email tidak valid.');
   }
-  if (password.length < 6 || password.length > 128) {
-    throw new HttpsError('invalid-argument', 'Kata sandi awal harus 6–128 karakter.');
+  if (password.length < 8 || password.length > 128) {
+    throw new HttpsError('invalid-argument', 'Kata sandi awal harus 8–128 karakter.');
   }
   if (displayName.length < 2 || displayName.length > 100) {
     throw new HttpsError('invalid-argument', 'Nama karyawan harus 2–100 karakter.');
@@ -132,7 +132,7 @@ export const setEmployeeActive = onCall(async (request) => {
   const uid = readString(request.data, 'uid').trim();
   const active = readBoolean(request.data, 'active');
 
-  if (!uid || uid.length > 128) {
+  if (!UID_PATTERN.test(uid)) {
     throw new HttpsError('invalid-argument', 'uid karyawan tidak valid.');
   }
   if (uid === callerUid) {
@@ -141,6 +141,9 @@ export const setEmployeeActive = onCall(async (request) => {
 
   try {
     await auth.updateUser(uid, { disabled: !active });
+    if (!active) {
+      await auth.revokeRefreshTokens(uid);
+    }
   } catch (error) {
     if (firebaseCode(error) === 'auth/user-not-found') {
       throw new HttpsError('not-found', 'Akun login karyawan ini tidak ditemukan.');
@@ -184,7 +187,7 @@ export const deleteEmployee = onCall(async (request) => {
   const callerUid = await assertAdmin(request);
 
   const uid = readString(request.data, 'uid').trim();
-  if (!uid || uid.length > 128) {
+  if (!UID_PATTERN.test(uid)) {
     throw new HttpsError('invalid-argument', 'uid karyawan tidak valid.');
   }
   if (uid === callerUid) {
@@ -232,7 +235,9 @@ export const deleteEmployee = onCall(async (request) => {
     supSwapsSnap,
     supExitsSnap,
     payrollSnap,
+    todosLegacySnap,
     todosSnap,
+    userPayrollCfgSnap,
   ] = await Promise.all([
     db.collection('employeeDocuments').where('uid', '==', uid).get(),
     db.collection('schedules').where('uid', '==', uid).get(),
@@ -250,6 +255,8 @@ export const deleteEmployee = onCall(async (request) => {
     db.collection('exitClearances').where('supervisorUid', '==', uid).where('status', '==', 'Menunggu').get(),
     db.doc('appSettings/payroll_config').get(),
     db.doc('appSettings/todos_data').get(),
+    db.collection('todos').where('assignedToUid', '==', uid).get(),
+    db.doc(`userPayrollConfigs/${uid}`).get(),
   ]);
 
   await clearSupervisorRefs([
@@ -266,6 +273,8 @@ export const deleteEmployee = onCall(async (request) => {
     db.doc(`employeeProfiles/${uid}`),
     db.doc(`employeeContracts/${uid}`),
     db.doc(`admins/${uid}`),
+    ...(userPayrollCfgSnap.exists ? [userPayrollCfgSnap.ref] : []),
+    ...todosSnap.docs.map((d) => d.ref),
     db.doc(`employeeDocuments/${uid}_ktp`),
     db.doc(`employeeDocuments/${uid}_kk`),
     ...empDocsSnap.docs.map((d) => d.ref),
@@ -314,14 +323,14 @@ export const deleteEmployee = onCall(async (request) => {
     }
   }
 
-  if (todosSnap.exists) {
-    const todos = todosSnap.get('todos');
+  if (todosLegacySnap.exists) {
+    const todos = todosLegacySnap.get('todos');
     if (Array.isArray(todos)) {
       const filtered = todos.filter(
         (t: unknown) => !(t !== null && typeof t === 'object' && Reflect.get(t, 'assignedToUid') === uid)
       );
       if (filtered.length !== todos.length) {
-        await todosSnap.ref.update({
+        await todosLegacySnap.ref.update({
           todos: filtered,
           updatedAt: FieldValue.serverTimestamp(),
         });
@@ -346,6 +355,9 @@ async function syncRoleClaims(uid: string): Promise<void> {
 
   try {
     await auth.setCustomUserClaims(uid, role ? { role } : null);
+    if (!role) {
+      await auth.revokeRefreshTokens(uid);
+    }
   } catch (error) {
     // Dokumen yatim (tidak ada akun Auth-nya) bukan kegagalan yang perlu diulang.
     if (firebaseCode(error) !== 'auth/user-not-found') throw error;

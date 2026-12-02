@@ -865,6 +865,50 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["disabledDivisions", "updatedAt"]
+    },
+    "TodoTask": {
+      "title": "TodoTask",
+      "description": "Assigned task and employee completion report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "assignedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Belum Dikerjakan", "Sedang Dikerjakan", "Menunggu Review", "Selesai", "Ditolak"] }
+      },
+      "required": ["id", "title", "assignedToUid", "assignedByUid", "status"]
+    },
+    "PayrollAdminSetting": {
+      "title": "PayrollAdminSetting",
+      "description": "Confidential company-wide payroll, payslip components, and invoice configuration (HRD only).",
+      "type": "object",
+      "properties": {
+        "updatedBy": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "PayrollPublicSetting": {
+      "title": "PayrollPublicSetting",
+      "description": "Non-confidential payroll rules and global/division components readable by active employees.",
+      "type": "object",
+      "properties": {
+        "updatedBy": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "UserPayrollConfig": {
+      "title": "UserPayrollConfig",
+      "description": "Per-employee payroll overrides readable only by the employee owner or HRD Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "workDaysTarget": { "type": "number", "minimum": 0, "maximum": 31 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workDaysTarget", "updatedAt"]
     }
   },
   "firestore": {
@@ -916,6 +960,22 @@
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/AttendanceLocationSetting" },
       "description": "Attendance geofence coordinates and radius settings writable only by HRD admin."
+    },
+    "/todos/{todoId}": {
+      "schema": { "$ref": "#/entities/TodoTask" },
+      "description": "Per-task Todo items scoped by assignee, creator, supervisor, or HRD admin."
+    },
+    "/payrollSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PayrollAdminSetting" },
+      "description": "Confidential HRD payroll and invoice settings."
+    },
+    "/payrollPublicConfig/{docId}": {
+      "schema": { "$ref": "#/entities/PayrollPublicSetting" },
+      "description": "Non-confidential payroll calculation rules without invoice settings."
+    },
+    "/userPayrollConfigs/{uid}": {
+      "schema": { "$ref": "#/entities/UserPayrollConfig" },
+      "description": "Per-employee payroll overrides readable only by the employee owner or HRD admin."
     }
   }
 }

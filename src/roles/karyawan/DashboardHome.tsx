@@ -33,6 +33,7 @@ import {
 } from '../../utils/hrisLogic';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
 import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
+import { R2Image } from '../../shared/R2Image';
 import { TodoListWidget } from '../../shared/TodoListWidget';
 
 interface DashboardHomeProps {
@@ -185,6 +186,8 @@ export function DashboardHome({
   ];
 
   const previewPhotos = previewRecord ? localPhotos[previewRecord.id] : undefined;
+  const previewInPhoto = previewRecord?.clockInPhotoUrl || previewPhotos?.in;
+  const previewOutPhoto = previewRecord?.clockOutPhotoUrl || previewPhotos?.out;
 
   return (
     <div className="space-y-5">
@@ -423,6 +426,7 @@ export function DashboardHome({
             <div className="space-y-3">
               {myAttendance.slice(0, 8).map((rec) => {
                 const cached = localPhotos[rec.id];
+                const inPhotoSrc = rec.clockInPhotoUrl || cached?.in;
                 return (
                   <div
                     key={rec.id}
@@ -469,15 +473,15 @@ export function DashboardHome({
                       )}
                     </div>
 
-                    {cached?.in && (
+                    {inPhotoSrc && (
                       <button
                         type="button"
                         aria-label={`Lihat bukti foto absensi ${rec.date}`}
                         onClick={() => setPreviewRecord(rec)}
                         className="shrink-0 self-start sm:self-center inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white hover:border-[#0B2453]/40 p-1.5 pr-3 transition-colors cursor-pointer"
                       >
-                        <img
-                          src={cached.in}
+                        <R2Image
+                          src={inPhotoSrc}
                           alt={`Bukti absensi ${rec.date}`}
                           className="w-11 h-9 rounded-lg object-cover"
                         />
@@ -601,7 +605,7 @@ export function DashboardHome({
     <DashboardCalendar role="employee" />
 
     {/* Watermark Photo Lightbox */}
-      {previewRecord && previewPhotos && (
+      {previewRecord && (previewInPhoto || previewOutPhoto) && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
@@ -626,25 +630,25 @@ export function DashboardHome({
               </button>
             </div>
             <div className="p-4 space-y-3">
-              {previewPhotos.in && (
+              {previewInPhoto && (
                 <div>
                   <div className="text-xs font-bold text-[#0B2453] mb-1.5">
                     Foto Absen Masuk ({previewRecord.clockInTime} WIB)
                   </div>
-                  <img
-                    src={previewPhotos.in}
+                  <R2Image
+                    src={previewInPhoto}
                     alt="Foto Absen Masuk ber-watermark"
                     className="w-full rounded-2xl border border-slate-200"
                   />
                 </div>
               )}
-              {previewPhotos.out && (
+              {previewOutPhoto && (
                 <div>
                   <div className="text-xs font-bold text-[#9A6F0B] mb-1.5">
                     Foto Absen Pulang ({previewRecord.clockOutTime} WIB)
                   </div>
-                  <img
-                    src={previewPhotos.out}
+                  <R2Image
+                    src={previewOutPhoto}
                     alt="Foto Absen Pulang ber-watermark"
                     className="w-full rounded-2xl border border-slate-200"
                   />

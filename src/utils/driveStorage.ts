@@ -33,8 +33,15 @@ export interface DriveUploadResult {
 const DRIVE_WEBAPP_URL = (import.meta.env.VITE_DRIVE_WEBAPP_URL ?? '').trim();
 const DRIVE_API_KEY = (import.meta.env.VITE_DRIVE_API_KEY ?? '').trim();
 
+function isTrustedAppsScriptUrl(url: string): boolean {
+  return (
+    url.startsWith('https://script.google.com/') ||
+    url.startsWith('https://script.googleusercontent.com/')
+  );
+}
+
 export function isDriveStorageConfigured(): boolean {
-  return DRIVE_WEBAPP_URL.length > 0;
+  return isTrustedAppsScriptUrl(DRIVE_WEBAPP_URL);
 }
 
 export function isDriveUrl(value: string): boolean {
@@ -59,8 +66,8 @@ export function extractDriveFileId(urlOrId: string | undefined | null): string |
 }
 
 export async function uploadToGoogleDrive(params: DriveUploadParams): Promise<DriveUploadResult> {
-  if (!DRIVE_WEBAPP_URL) {
-    throw new Error('VITE_DRIVE_WEBAPP_URL belum dikonfigurasi.');
+  if (!isDriveStorageConfigured()) {
+    throw new Error('VITE_DRIVE_WEBAPP_URL belum dikonfigurasi dengan endpoint HTTPS Apps Script yang valid.');
   }
 
   const response = await fetch(DRIVE_WEBAPP_URL, {
@@ -91,7 +98,7 @@ export async function uploadToGoogleDrive(params: DriveUploadParams): Promise<Dr
 }
 
 export async function deleteFromGoogleDrive(urlOrId: string | undefined | null): Promise<void> {
-  if (!DRIVE_WEBAPP_URL) return;
+  if (!isDriveStorageConfigured()) return;
   const fileId = extractDriveFileId(urlOrId);
   if (!fileId) return;
 
@@ -125,8 +132,8 @@ export interface SheetsSyncResult {
 export async function syncSheetsToGoogleDrive(
   tabs: Record<string, SheetCellValue[][]>
 ): Promise<SheetsSyncResult> {
-  if (!DRIVE_WEBAPP_URL) {
-    throw new Error('VITE_DRIVE_WEBAPP_URL belum dikonfigurasi.');
+  if (!isDriveStorageConfigured()) {
+    throw new Error('VITE_DRIVE_WEBAPP_URL belum dikonfigurasi dengan endpoint HTTPS Apps Script yang valid.');
   }
 
   const response = await fetch(DRIVE_WEBAPP_URL, {

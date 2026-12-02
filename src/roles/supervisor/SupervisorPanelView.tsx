@@ -19,6 +19,7 @@ import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
+import { R2Image } from '../../shared/R2Image';
 import type { ApprovalStatus } from '../../types/hris';
 import { checkLeaveBackupCoverage, formatRupiah, isIsoDateWithinRange } from '../../utils/hrisLogic';
 
@@ -769,7 +770,7 @@ export function SupervisorPanelView({
               </button>
             </div>
             <div className="p-4 text-center">
-              <img
+              <R2Image
                 src={photoPreview.url}
                 alt={photoPreview.title}
                 className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"

@@ -358,6 +358,7 @@ export interface TodoTask {
   assignedToUid: string;
   assignedToName: string;
   assignedToDivision: Division;
+  supervisorUid?: string;
   assignedByUid: string;
   assignedByName: string;
   assignedByRole: UserRole;

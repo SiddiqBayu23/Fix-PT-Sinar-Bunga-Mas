@@ -110,6 +110,7 @@ service cloud.firestore {
       return data.get('supervisorUid', '') == '' ||
         (
           employeeExists(data.get('supervisorUid', '')) &&
+          get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.active == true &&
           get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.role == 'supervisor' &&
           get(/databases/$(database)/documents/employees/$(data.get('supervisorUid', ''))).data.division == data.division
         );
@@ -169,8 +170,8 @@ service cloud.firestore {
         data.kind in ['ktp', 'kk'] &&
         data.dataUrl is string &&
         data.dataUrl.size() <= 700000 &&
-        (data.dataUrl.matches('^data:image/jpeg;base64,') ||
-          data.dataUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/')) &&
+        (data.dataUrl.matches('^data:image/jpeg;base64,.*') ||
+          data.dataUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*')) &&
         isOptionalEnum(data.get('validationStatus', ''), ['', 'Menunggu', 'Valid', 'Ditolak']) &&
         isOptionalString(data.get('validationNotes', ''), 300) &&
         isOptionalString(data.get('validatedBy', ''), 100) &&
@@ -371,8 +372,8 @@ service cloud.firestore {
         (!data.keys().hasAny(['attachmentUrl']) ||
           (data.attachmentUrl is string && data.attachmentUrl.size() <= 200000 &&
             (data.attachmentUrl == '' ||
-              data.attachmentUrl.matches('^data:image/jpeg;base64,') ||
-              data.attachmentUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/')))) &&
+              data.attachmentUrl.matches('^data:image/jpeg;base64,.*') ||
+              data.attachmentUrl.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*')))) &&
         (!data.keys().hasAny(['backupUid']) || data.backupUid == '' || isValidId(data.backupUid)) &&
         isOptionalString(data.get('backupName', ''), 100) &&
         (!data.keys().hasAny(['backupActivated']) || data.backupActivated is bool) &&
@@ -495,6 +496,12 @@ service cloud.firestore {
         (data.checklist.size() < 2 || isValidExitChecklistItem(data.checklist[1])) &&
         (data.checklist.size() < 3 || isValidExitChecklistItem(data.checklist[2])) &&
         (data.checklist.size() < 4 || isValidExitChecklistItem(data.checklist[3])) &&
+        (data.checklist.size() < 5 || isValidExitChecklistItem(data.checklist[4])) &&
+        (data.checklist.size() < 6 || isValidExitChecklistItem(data.checklist[5])) &&
+        (data.checklist.size() < 7 || isValidExitChecklistItem(data.checklist[6])) &&
+        (data.checklist.size() < 8 || isValidExitChecklistItem(data.checklist[7])) &&
+        (data.checklist.size() < 9 || isValidExitChecklistItem(data.checklist[8])) &&
+        (data.checklist.size() < 10 || isValidExitChecklistItem(data.checklist[9])) &&
         isValidApprovalStatus(data.status) &&
         data.createdLabel is string && data.createdLabel.size() <= 40 &&
         data.reviewedBy is string && data.reviewedBy.size() <= 100 &&
@@ -553,6 +560,86 @@ service cloud.firestore {
       return data.keys().hasAll(['todos', 'updatedAt']) &&
         data.keys().hasOnly(['todos', 'updatedBy', 'updatedAt']) &&
         data.todos is list && data.todos.size() <= 500 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isSafeTodoMediaUrl(val) {
+      return val is string && val.size() <= 750000 &&
+        (val == '' ||
+          val.matches('^https://(drive\\.google\\.com|lh3\\.googleusercontent\\.com)/.*') ||
+          val.matches('^data:(image/(jpeg|png|webp)|application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.|application/vnd\\.ms-|text/(plain|csv));base64,.*'));
+    }
+
+    function isValidTodoTask(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'assignedToUid', 'assignedToName', 'assignedToDivision',
+          'assignedByUid', 'assignedByName', 'assignedByRole', 'dueDate', 'reportTypeRequired',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'assignedToUid', 'assignedToName', 'assignedToDivision',
+          'supervisorUid', 'assignedByUid', 'assignedByName', 'assignedByRole', 'dueDate',
+          'reportTypeRequired', 'reportTypes', 'status', 'createdAt', 'createdAtServer', 'updatedAt',
+          'reportText', 'reportPhotoName', 'reportPhotoUrl', 'reportDocumentName', 'reportDocumentUrl',
+          'submittedAt', 'reviewNotes', 'reviewedBy', 'reviewedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 1000 &&
+        isValidId(data.assignedToUid) &&
+        data.assignedToName is string && data.assignedToName.size() >= 2 && data.assignedToName.size() <= 100 &&
+        isValidDivision(data.assignedToDivision) &&
+        isValidSupervisorUid(data.get('supervisorUid', '')) &&
+        isValidId(data.assignedByUid) &&
+        data.assignedByName is string && data.assignedByName.size() >= 1 && data.assignedByName.size() <= 100 &&
+        data.assignedByRole in ['hrd', 'supervisor', 'employee'] &&
+        isValidIsoDate(data.dueDate) &&
+        data.reportTypeRequired in ['gambar', 'dokumen', 'pesan', 'semua'] &&
+        (!data.keys().hasAny(['reportTypes']) || (data.reportTypes is list && data.reportTypes.size() <= 4)) &&
+        data.status in ['Belum Dikerjakan', 'Sedang Dikerjakan', 'Menunggu Review', 'Selesai', 'Ditolak'] &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        (!data.keys().hasAny(['createdAtServer']) || data.createdAtServer is timestamp) &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data.get('reportText', ''), 2000) &&
+        isOptionalString(data.get('reportPhotoName', ''), 180) &&
+        isSafeTodoMediaUrl(data.get('reportPhotoUrl', '')) &&
+        isOptionalString(data.get('reportDocumentName', ''), 180) &&
+        isSafeTodoMediaUrl(data.get('reportDocumentUrl', '')) &&
+        isOptionalString(data.get('submittedAt', ''), 40) &&
+        isOptionalString(data.get('reviewNotes', ''), 1000) &&
+        isOptionalString(data.get('reviewedBy', ''), 120) &&
+        isOptionalString(data.get('reviewedAt', ''), 40);
+    }
+
+    function isValidPayrollAdminSetting(data) {
+      return data.keys().hasAll(['payrollSettings', 'payslipComponents', 'updatedAt']) &&
+        data.keys().hasOnly(['payrollSettings', 'payslipComponents', 'updatedBy', 'updatedAt']) &&
+        data.payrollSettings is map &&
+        data.payslipComponents is list && data.payslipComponents.size() <= 200 &&
+        isOptionalString(data.get('updatedBy', ''), 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollPublicSetting(data) {
+      return isValidPayrollAdminSetting(data) &&
+        !data.payrollSettings.keys().hasAny(['invoiceSettings']);
+    }
+
+    function isValidUserPayrollConfig(data) {
+      return data.keys().hasAll(['uid', 'workDaysTarget', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'workDaysTarget', 'bpjsKesehatanRate', 'bpjsKetenagakerjaanRate',
+          'lateDeductionPerMinute', 'overtimeRateMode', 'overtimeHourlyMultiplier',
+          'overtimeSessionRate', 'poNumber', 'bosAddition', 'bosDeduction', 'bosNote',
+          'resignDate', 'payoutStatus', 'bpjsEnrollmentStatus', 'bpjsCustomBase',
+          'bpjsBpuAmount', 'employerBpjsKesRate', 'employerBpjsTkRate',
+          'employeeComponents', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.workDaysTarget is number && data.workDaysTarget >= 0 && data.workDaysTarget <= 31 &&
+        (!data.keys().hasAny(['employeeComponents']) ||
+          (data.employeeComponents is list && data.employeeComponents.size() <= 100)) &&
         isOptionalString(data.get('updatedBy', ''), 100) &&
         data.updatedAt is timestamp;
     }
@@ -823,14 +910,29 @@ service cloud.firestore {
         incoming().workMinutes == 0 &&
         incoming().status in ['Tepat Waktu', 'Terlambat'] &&
         (
-          // Employee: supervisorUid harus sama dengan atasan pada profil kepegawaiannya sendiri.
+          // Employee: supervisorUid & identitas dipaku ke profil kepegawaiannya sendiri; validasi admin terkunci.
           (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().get('adminValidationStatus', 'Menunggu') in ['', 'Menunggu'] &&
+            incoming().get('adminValidationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '' &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
             incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '')) ||
-          // Supervisor: membantu absen masuk bawahan langsungnya (foto wajib terlampir).
+          // Supervisor: membantu absen masuk bawahan langsungnya.
           (isActiveEmployee() &&
+            isSupervisor() &&
             incoming().uid != request.auth.uid &&
+            incoming().get('adminValidationStatus', 'Menunggu') in ['', 'Menunggu'] &&
+            incoming().get('adminValidationNotes', '') == '' &&
+            incoming().get('validatedBy', '') == '' &&
+            incoming().get('validatedAt', '') == '' &&
             incoming().get('supervisorUid', '') == request.auth.uid &&
             employeeExists(incoming().uid) &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.nik &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(incoming().uid)).data.division &&
             get(/databases/$(database)/documents/employees/$(incoming().uid)).data.get('supervisorUid', '') == request.auth.uid) ||
           (isAdmin() && employeeExists(incoming().uid))
         );
@@ -903,7 +1005,17 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (incoming().uid == request.auth.uid && isActiveEmployee()) ||
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('supervisorReviewedBy', '') == '' &&
+            incoming().get('supervisorReviewedAt', '') == '' &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdReviewedBy', '') == '' &&
+            incoming().get('hrdReviewedAt', '') == '') ||
           (isAdmin() && employeeExists(incoming().uid))
         );
 
@@ -959,7 +1071,17 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (incoming().uid == request.auth.uid && isActiveEmployee()) ||
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('supervisorReviewedBy', '') == '' &&
+            incoming().get('supervisorReviewedAt', '') == '' &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdReviewedBy', '') == '' &&
+            incoming().get('hrdReviewedAt', '') == '') ||
           (isAdmin() && employeeExists(incoming().uid))
         );
 
@@ -1015,8 +1137,17 @@ service cloud.firestore {
         incoming().reviewedBy == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
+        incoming().get('targetUid', '') != incoming().uid &&
         (
-          (incoming().uid == request.auth.uid && isActiveEmployee()) ||
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik &&
+            (incoming().get('targetUid', '') == '' || incoming().get('peerStatus', '') == 'Menunggu') &&
+            incoming().get('peerReviewedAt', '') == '' &&
+            incoming().get('supervisorStatus', '') in ['', 'Menunggu'] &&
+            incoming().get('hrdStatus', '') in ['', 'Menunggu']) ||
           (isAdmin() && employeeExists(incoming().uid))
         );
 
@@ -1086,7 +1217,11 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (incoming().uid == request.auth.uid && isActiveEmployee()) ||
+          (incoming().uid == request.auth.uid && isActiveEmployee() &&
+            incoming().division == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.division &&
+            incoming().get('supervisorUid', '') == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.get('supervisorUid', '') &&
+            incoming().employeeName == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.name &&
+            incoming().nik == get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.nik) ||
           (isAdmin() && employeeExists(incoming().uid))
         );
 
@@ -1129,7 +1264,8 @@ service cloud.firestore {
     match /schedules/{scheduleId} {
       allow get: if isValidId(scheduleId) &&
         (
-          (resource == null && isVerified()) ||
+          (resource == null && isVerified() &&
+            (isAdmin() || isSupervisor() || scheduleId.matches('^sch_' + request.auth.uid + '_[0-9]{8}$'))) ||
           (resource != null &&
             (isOwner(existing().uid) || isAdmin() || isScheduleSupervisor(existing().uid)))
         );
@@ -1189,8 +1325,10 @@ service cloud.firestore {
     // Collection 9: /appSettings/{settingId} (pengaturan lokasi presensi & kebijakan tukar shift)
     // =========================================================================
     match /appSettings/{settingId} {
-      allow get: if isVerified();
-      allow list: if isVerified();
+      allow get: if isAdmin() ||
+        (isVerified() && settingId in ['attendance_location', 'shift_swap_policy', 'shift_config']);
+      allow list: if isHrdClaim() ||
+        (isVerified() && resource.id in ['attendance_location', 'shift_swap_policy', 'shift_config']);
       allow create, update: if (
           isAdmin() &&
           settingId == 'attendance_location' &&
@@ -1218,7 +1356,7 @@ service cloud.firestore {
           isValidPayrollConfigSetting(incoming()) &&
           incoming().updatedAt == request.time
         ) || (
-          (isAdmin() || isActiveEmployee()) &&
+          isAdmin() &&
           settingId == 'todos_data' &&
           isValidTodosDataSetting(incoming()) &&
           incoming().updatedAt == request.time
@@ -1229,6 +1367,109 @@ service cloud.firestore {
           settingId == 'shift_config' ||
           settingId == 'payroll_config' ||
           settingId == 'todos_data');
+    }
+
+    // =========================================================================
+    // Collection 10: /todos/{todoId}
+    // =========================================================================
+    match /todos/{todoId} {
+      allow get: if isValidId(todoId) &&
+        (isOwner(existing().assignedToUid) ||
+          isOwner(existing().assignedByUid) ||
+          isAdmin() ||
+          isScheduleSupervisor(existing().assignedToUid));
+      allow list: if isVerified() &&
+        (resource.data.assignedToUid == request.auth.uid ||
+          resource.data.assignedByUid == request.auth.uid ||
+          resource.data.supervisorUid == request.auth.uid ||
+          isHrdClaim());
+
+      allow create: if isVerified() &&
+        isValidId(todoId) &&
+        isValidTodoTask(incoming()) &&
+        incoming().id == todoId &&
+        incoming().assignedByUid == request.auth.uid &&
+        incoming().status == 'Belum Dikerjakan' &&
+        incoming().updatedAt == request.time &&
+        (!incoming().keys().hasAny(['createdAtServer']) || incoming().createdAtServer == request.time) &&
+        employeeExists(incoming().assignedToUid) &&
+        (
+          isAdmin() ||
+          (isActiveEmployee() && isSupervisor() && isScheduleSupervisor(incoming().assignedToUid))
+        );
+
+      allow update: if isVerified() &&
+        isValidId(todoId) &&
+        isValidTodoTask(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().assignedToUid == existing().assignedToUid &&
+        incoming().assignedByUid == existing().assignedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: HRD Admin atau Supervisor review / ubah tugas bawahan
+          (
+            (isAdmin() ||
+              (isActiveEmployee() && isSupervisor() &&
+                (existing().assignedByUid == request.auth.uid || isScheduleSupervisor(existing().assignedToUid)))) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'dueDate', 'reportTypeRequired', 'reportTypes',
+              'status', 'reviewNotes', 'reviewedBy', 'reviewedAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Penerima tugas hanya mengirim laporan (status -> Menunggu Review, tidak bisa Selesai sendiri)
+          (
+            isActiveEmployee() &&
+            isOwner(existing().assignedToUid) &&
+            existing().status in ['Belum Dikerjakan', 'Sedang Dikerjakan', 'Ditolak'] &&
+            incoming().status == 'Menunggu Review' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reportText', 'reportPhotoName', 'reportPhotoUrl',
+              'reportDocumentName', 'reportDocumentUrl', 'submittedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(todoId) &&
+        (isAdmin() ||
+          (isActiveEmployee() && isSupervisor() &&
+            (existing().assignedByUid == request.auth.uid || isScheduleSupervisor(existing().assignedToUid))));
+    }
+
+    // =========================================================================
+    // Collection 11-13: Konfigurasi Payroll Terpisah
+    // =========================================================================
+    match /payrollSettings/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isHrdClaim();
+      allow create, update: if isValidId(docId) &&
+        docId == 'global' &&
+        isAdmin() &&
+        isValidPayrollAdminSetting(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /payrollPublicConfig/{docId} {
+      allow get: if isValidId(docId) && (isAdmin() || isActiveEmployee());
+      allow list: if isHrdClaim() || isVerified();
+      allow create, update: if isValidId(docId) &&
+        docId == 'global' &&
+        isAdmin() &&
+        isValidPayrollPublicSetting(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /userPayrollConfigs/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isHrdClaim());
+      allow create, update: if isValidId(uid) &&
+        isAdmin() &&
+        isValidUserPayrollConfig(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
     }
   }
 }

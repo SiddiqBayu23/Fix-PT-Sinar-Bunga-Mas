@@ -1,8 +1,9 @@
 import React from 'react';
+import { useR2MediaUrl } from './R2Image';
 
 interface EmployeeAvatarProps {
   name: string;
-  /** Data URL foto persegi; kosong/undefined menampilkan inisial nama. */
+  /** Data URL foto persegi atau R2 object key; kosong/undefined menampilkan inisial nama. */
   photoUrl?: string;
   /** Kelas ukuran, mis. `w-10 h-10`. Bentuk selalu persegi. */
   className?: string;
@@ -32,10 +33,12 @@ export function EmployeeAvatar({
   className = 'w-10 h-10',
   textClassName = 'text-xs',
 }: EmployeeAvatarProps) {
-  if (photoUrl) {
+  const resolvedUrl = useR2MediaUrl(photoUrl);
+
+  if (resolvedUrl) {
     return (
       <img
-        src={photoUrl}
+        src={resolvedUrl}
         alt={`Foto profil ${name}`}
         loading="lazy"
         referrerPolicy="no-referrer"

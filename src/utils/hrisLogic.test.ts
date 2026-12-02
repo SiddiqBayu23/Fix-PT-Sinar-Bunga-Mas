@@ -30,6 +30,8 @@ import {
   generateEmployeeNik,
   getDivisionCompensationDefaults,
   getWibComponents,
+  isAllowedTodoAttachmentFile,
+  safeTodoMediaUrl,
   isValidEmailAddress,
   isValidNpwpDigits,
   mergePayrollSettings,
@@ -1541,4 +1543,29 @@ test('evaluateEmployeeDocumentVerification and evaluateAttendanceAvailability bl
     documentVerification: validDocs,
   });
   assert.equal(allowed.canClockIn, true);
+});
+
+test('isAllowedTodoAttachmentFile and safeTodoMediaUrl reject HTML/SVG/script payloads and allow safe attachments', () => {
+  assert.equal(isAllowedTodoAttachmentFile('laporan.pdf', 'application/pdf', 'document'), true);
+  assert.equal(isAllowedTodoAttachmentFile('foto.jpg', 'image/jpeg', 'image'), true);
+  assert.equal(isAllowedTodoAttachmentFile('xss.svg', 'image/svg+xml', 'image'), false);
+  assert.equal(isAllowedTodoAttachmentFile('phish.html', 'text/html', 'document'), false);
+  assert.equal(isAllowedTodoAttachmentFile('run.exe', 'application/octet-stream', 'document'), false);
+
+  assert.equal(safeTodoMediaUrl('javascript:alert(1)', 'document'), null);
+  assert.equal(safeTodoMediaUrl('data:text/html;base64,PHNjcmlwdD4=', 'document'), null);
+  assert.equal(safeTodoMediaUrl('data:image/svg+xml;base64,PHN2Zz4=', 'image'), null);
+  assert.equal(
+    safeTodoMediaUrl('https://drive.google.com/file/d/abc123/view', 'document'),
+    'https://drive.google.com/file/d/abc123/view'
+  );
+  assert.equal(
+    safeTodoMediaUrl('data:image/jpeg;base64,/9j/4AAQ', 'image'),
+    'data:image/jpeg;base64,/9j/4AAQ'
+  );
+  assert.equal(
+    safeTodoMediaUrl('todos/user-123/task_1_laporan.pdf', 'document'),
+    'todos/user-123/task_1_laporan.pdf'
+  );
+  assert.equal(safeTodoMediaUrl('todos/user-123/xss.svg', 'image'), null);
 });

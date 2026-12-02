@@ -202,7 +202,7 @@ function HrisShell() {
           <SbumBadgeIcon className="w-14 h-14" />
           <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
             <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
-            <span>Menghubungkan ke Firebase HRIS PT Sinar Bunga Mas...</span>
+            <span>Menghubungkan ke Cloud HRIS PT Sinar Bunga Mas...</span>
           </div>
         </div>
       </div>

@@ -30,11 +30,12 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { R2Image } from '../../shared/R2Image';
 import { AttendanceLocationMap } from '../../shared/AttendanceLocationMap';
 import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
-import { BOOTSTRAP_ADMIN_EMAIL } from '../../firebase';
+import { BOOTSTRAP_ADMIN_EMAIL } from '../../utils/mediaCompression';
 import { ROLE_LABELS } from '../../types/hris';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
@@ -250,8 +251,8 @@ export function HrdView({
       setDeleteTarget(null);
       showToast(
         res.authDeleted
-          ? `User ${target.name} (${target.nik}) dihapus permanen dari sistem & Firebase Auth.`
-          : `Data ${target.name} (${target.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Firebase Auth membutuhkan Cloud Function deleteEmployee.`
+          ? `User ${target.name} (${target.nik}) dihapus permanen dari sistem & Supabase Auth.`
+          : `Data ${target.name} (${target.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Auth membutuhkan Edge Function delete-employee.`
       );
     } finally {
       setDeletingEmployee(false);
@@ -283,7 +284,7 @@ export function HrdView({
           showToast(
             isFirebaseSynced
               ? `Karyawan ${emp.name} (${emp.nik}) dibuat. Akun login aktif setelah email verifikasi diklik karyawan.`
-              : `Karyawan ${emp.name} (${emp.nik}) ditambahkan ke direktori (mode demo, belum ada akun Firebase).`
+              : `Karyawan ${emp.name} (${emp.nik}) ditambahkan ke direktori (mode lokal, belum tersambung Supabase).`
           );
         }}
         onShowToast={showToast}
@@ -1152,7 +1153,7 @@ export function HrdView({
                                   className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 hover:border-[#C69214] transition-all cursor-pointer shrink-0"
                                   title="Klik untuk perbesar"
                                 >
-                                  <img
+                                  <R2Image
                                     src={inPhoto}
                                     alt="Foto Masuk"
                                     className="w-full h-full object-cover"
@@ -1176,7 +1177,7 @@ export function HrdView({
                                   className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 hover:border-[#C69214] transition-all cursor-pointer shrink-0"
                                   title="Klik untuk perbesar"
                                 >
-                                  <img
+                                  <R2Image
                                     src={outPhoto}
                                     alt="Foto Pulang"
                                     className="w-full h-full object-cover"
@@ -1396,7 +1397,7 @@ export function HrdView({
               </button>
             </div>
             <div className="p-4 text-center">
-              <img
+              <R2Image
                 src={photoPreview.url}
                 alt="Foto Selfie"
                 className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"

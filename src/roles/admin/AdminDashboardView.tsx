@@ -184,7 +184,7 @@ export function AdminDashboardView({
       setSyncError(res.error);
       return;
     }
-    onShowToast('Berhasil terhubung ke Cloud Firestore PT Sinar Bunga Mas.');
+    onShowToast('Berhasil terhubung ke Cloud Supabase PT Sinar Bunga Mas.');
   };
 
 
@@ -392,7 +392,7 @@ export function AdminDashboardView({
             {isFirebaseSynced ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 rounded-xl px-3 py-2">
                 <Cloud className="w-4 h-4" />
-                <span>Cloud Firebase Tersinkron</span>
+                <span>Cloud Supabase Tersinkron</span>
               </span>
             ) : (
               <button
@@ -402,7 +402,7 @@ export function AdminDashboardView({
                 className="h-10 px-3.5 rounded-xl bg-white text-[#0B2453] hover:bg-amber-50 text-xs font-extrabold inline-flex items-center gap-2 shadow-xs cursor-pointer disabled:opacity-60"
               >
                 <CloudOff className="w-4 h-4 text-[#C69214]" />
-                <span>{syncingFirebase ? 'Menghubungkan...' : 'Hubungkan Cloud Firebase (Google)'}</span>
+                <span>{syncingFirebase ? 'Menghubungkan...' : 'Hubungkan Cloud Supabase (Google)'}</span>
               </button>
             )}
           </div>

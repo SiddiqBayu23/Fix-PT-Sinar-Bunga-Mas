@@ -20,6 +20,7 @@ import {
   shiftTemplateName,
 } from '../utils/hrisLogic';
 import { EmployeeAvatar } from './EmployeeAvatar';
+import { R2Image } from './R2Image';
 
 interface AssistedAttendancePanelProps {
   onShowToast?: (message: string) => void;
@@ -750,7 +751,7 @@ export function AssistedAttendancePanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <img
+            <R2Image
               src={photoPreview.url}
               alt={photoPreview.title}
               className="w-full max-h-[70vh] object-contain rounded-2xl bg-slate-100"

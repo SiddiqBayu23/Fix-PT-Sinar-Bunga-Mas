@@ -15,11 +15,12 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { R2Image } from '../../shared/R2Image';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   EMPLOYEE_DOC_MAX_CHARS,
   compressImageForFirestore,
-} from '../../firebase';
+} from '../../utils/mediaCompression';
 import { DeleteEmployeeModal } from './DeleteEmployeeModal';
 
 import {
@@ -378,7 +379,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           ? `Akun ${employee.name} diaktifkan kembali.`
           : res.authLocked
             ? `Akun ${employee.name} dinonaktifkan: tidak bisa login lagi.`
-            : `Akun ${employee.name} dinonaktifkan di data kepegawaian. Kunci login di Firebase Auth baru berlaku setelah Cloud Function setEmployeeActive di-deploy.`
+            : `Akun ${employee.name} dinonaktifkan di database kepegawaian. Kunci login di Supabase Auth baru berlaku setelah Edge Function set-employee-active di-deploy.`
       );
     });
   };
@@ -411,8 +412,8 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onBack();
       onShowToast(
         res.authDeleted
-          ? `User ${employee.name} (${employee.nik}) dihapus permanen dari sistem & Firebase Auth.`
-          : `Data ${employee.name} (${employee.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Firebase Auth membutuhkan Cloud Function deleteEmployee.`
+          ? `User ${employee.name} (${employee.nik}) dihapus permanen dari sistem & Supabase Auth.`
+          : `Data ${employee.name} (${employee.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Auth membutuhkan Edge Function delete-employee.`
       );
     } finally {
       setDeleting(false);
@@ -616,7 +617,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </div>
         </div>
         {current ? (
-          <img
+          <R2Image
             src={current}
             alt={title}
             className="w-full h-40 object-contain rounded-lg bg-white border border-slate-200"
@@ -854,7 +855,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   placeholder="16 digit"
                 />
               </Field>
-              <Field id="detail-email" label="Alamat Email" hint="Mengikuti akun login Firebase.">
+              <Field id="detail-email" label="Alamat Email" hint="Mengikuti akun login Supabase Auth.">
                 <input
                   id="detail-email"
                   type="email"

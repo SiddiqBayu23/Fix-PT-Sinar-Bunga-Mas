@@ -1,42 +1,36 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getAdditionalUserInfo,
-  onAuthStateChanged,
-  reload,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updatePassword,
-  type User,
-} from 'firebase/auth';
+  type AppAuthUser,
+  consumeOAuthCallbackErrorFromUrl,
+  deleteEmployeeAccount,
+  getAuthRedirectUrl,
+  mapSupabaseAuthError,
+  provisionEmployeeAccount,
+  setEmployeeActiveAccount,
+  supabase,
+  toAppAuthUser,
+} from '../supabase';
 import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  EMPLOYEE_DOC_MAX_CHARS,
+  compressPhotoForFirestore,
+} from '../utils/mediaCompression';
+import {
+  OperationType,
   collection,
+  db,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  handleFirestoreError,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
-} from 'firebase/firestore';
-import {
-  BOOTSTRAP_ADMIN_EMAIL,
-  EMPLOYEE_DOC_MAX_CHARS,
-  OperationType,
-  auth,
-  compressPhotoForFirestore,
-  db,
-  googleProvider,
-  deleteEmployeeAccount,
-  handleFirestoreError,
-  provisionEmployeeAccount,
-  setEmployeeActiveAccount,
-} from '../firebase';
+} from '../utils/supabaseDb';
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_STATUSES } from '../types/hris';
 import {
   deleteFromGoogleDrive,
@@ -47,6 +41,14 @@ import {
   uploadToGoogleDrive,
   type SheetCellValue,
 } from '../utils/driveStorage';
+import {
+  buildR2ObjectKey,
+  clearR2BlobCache,
+  deleteFromR2,
+  isR2ObjectKey,
+  isR2StorageConfigured,
+  uploadDataUrlToR2,
+} from '../utils/r2Storage';
 import type {
   ApprovalStatus,
   AttendanceLocationSetting,
@@ -142,6 +144,7 @@ import {
   sanitizeNpwpDigits,
   sanitizeSixteenDigits,
   sanitizeString,
+  safeTodoMediaUrl,
   schedulesMirroringProfileShift,
   shiftTemplateForDivision,
   validateAttendanceCoordinates,
@@ -294,7 +297,7 @@ type ShiftTemplateResult = { ok: true; code: ShiftCode } | { ok: false; error: s
 
 interface HrisContextValue {
   authReady: boolean;
-  firebaseUser: User | null;
+  firebaseUser: AppAuthUser | null;
   isFirebaseSynced: boolean;
   needsEmailVerification: boolean;
   /**
@@ -319,7 +322,7 @@ interface HrisContextValue {
   loginWithEmail: (email: string, password: string) => AsyncResult;
   loginWithGoogle: () => AsyncResult;
   sendResetPassword: (email: string) => AsyncResult;
-  resendVerificationEmail: () => AsyncResult;
+  resendVerificationEmail: (email?: string) => AsyncResult;
   refreshAuthUser: () => AsyncResult<{ verified: boolean }>;
   changePassword: (newPassword: string) => AsyncResult;
   /**
@@ -564,44 +567,7 @@ function firebaseErrorCode(err: unknown): string {
 }
 
 function mapFirebaseAuthError(err: unknown): string {
-  const code = firebaseErrorCode(err);
-  switch (code) {
-    case 'functions/not-found':
-    case 'functions/unimplemented':
-      return 'Cloud Function belum terpasang di project Firebase ini. Jalankan "firebase deploy --only functions" lebih dulu.';
-    case 'functions/permission-denied':
-      return 'Hanya HRD terverifikasi yang boleh membuat akun karyawan.';
-    case 'functions/unauthenticated':
-      return 'Sesi login berakhir. Silakan masuk kembali.';
-    case 'functions/already-exists':
-    case 'functions/invalid-argument':
-    case 'functions/internal':
-      return err instanceof Error ? err.message : 'Cloud Function menolak permintaan.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Email atau kata sandi tidak sesuai. Periksa kembali akun Anda.';
-    case 'auth/email-already-in-use':
-      return 'Email ini sudah terdaftar. Silakan langsung masuk menggunakan email tersebut.';
-    case 'auth/weak-password':
-      return 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.';
-    case 'auth/invalid-email':
-      return 'Format alamat email tidak valid.';
-    case 'auth/popup-closed-by-user':
-      return 'Jendela masuk Google ditutup sebelum selesai.';
-    case 'auth/configuration-not-found':
-      return 'Authentication belum diaktifkan untuk project Firebase ini. Buka Firebase Console → Authentication → "Mulai/Get started", lalu aktifkan penyedia Email/Password dan Google.';
-    case 'auth/operation-not-allowed':
-      return 'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password). Gunakan tombol "Masuk dengan Google" atau aktifkan penyedia Email/Password di Firebase Console.';
-    case 'auth/requires-recent-login':
-      return 'Demi keamanan, silakan keluar lalu masuk kembali sebelum mengubah kata sandi.';
-    case 'auth/network-request-failed':
-      return 'Tidak dapat terhubung ke Firebase. Periksa koneksi internet Anda lalu coba lagi.';
-    case 'auth/too-many-requests':
-      return 'Terlalu banyak percobaan. Coba lagi beberapa saat.';
-    default:
-      return err instanceof Error ? err.message : 'Gagal memproses autentikasi Firebase.';
-  }
+  return mapSupabaseAuthError(err);
 }
 
 /**
@@ -630,7 +596,7 @@ function loadLocalPhotos(): Record<string, { in?: string; out?: string }> {
 
 export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<AppAuthUser | null>(null);
   const [profileReady, setProfileReady] = useState(false);
   const [accountDisabledNotice, setAccountDisabledNotice] = useState<string | null>(null);
   const [selfRole, setSelfRole] = useState<UserRole | null>(null);
@@ -798,17 +764,44 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   // memverifikasi keanggotaan akun di koleksi `employees`, agar LoginView tidak berkedip.
   const verifyingInteractiveLoginRef = useRef(false);
 
-  // Listen to Firebase Auth state
+  // Listen to Supabase Auth state
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      if (verifyingInteractiveLoginRef.current) return;
-      setFirebaseUser(user);
+    const oauthErr = consumeOAuthCallbackErrorFromUrl();
+    if (oauthErr) {
+      setAccountDisabledNotice(oauthErr);
+    }
+    if (!supabase) {
       setAuthReady(true);
-      if (!user || !user.emailVerified) {
+      return;
+    }
+    let mounted = true;
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted || verifyingInteractiveLoginRef.current) return;
+      if (error) {
+        setAccountDisabledNotice(mapSupabaseAuthError(error));
+      }
+      const appUser = toAppAuthUser(data.session?.user);
+      setFirebaseUser(appUser);
+      setAuthReady(true);
+      if (!appUser || !appUser.emailVerified) {
         setProfileReady(false);
       }
     });
-    return () => unsub();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (verifyingInteractiveLoginRef.current) return;
+      const appUser = toAppAuthUser(session?.user);
+      setFirebaseUser(appUser);
+      setAuthReady(true);
+      if (!appUser || !appUser.emailVerified) {
+        setProfileReady(false);
+      }
+    });
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   const isFirebaseSynced = Boolean(firebaseUser && firebaseUser.emailVerified);
@@ -845,59 +838,116 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       nextSettings: PayrollSettings,
       nextComponents: PayslipComponent[],
       nextUserConfigs: Record<string, UserPayrollConfig>,
-      updatedByName?: string
+      updatedByName?: string,
+      changedUserUid?: string
     ) => {
       if (!isFirebaseSynced) return;
+      if (!isBootstrapAdmin && selfRole !== 'hrd') return;
       try {
         const cleanJson = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-        await setDoc(doc(db, 'appSettings', 'payroll_config'), {
-          payrollSettings: cleanJson(mergePayrollSettings(nextSettings)),
-          payslipComponents: cleanJson(nextComponents),
-          userPayrollConfigs: cleanJson(nextUserConfigs),
-          updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100),
+        const mergedSettings = cleanJson(mergePayrollSettings(nextSettings));
+        const { invoiceSettings: _invoiceSettings, ...publicSettings } = mergedSettings;
+        const cleanComponents = cleanJson(nextComponents);
+        const publicComponents = cleanComponents.filter((c) => c.scope !== 'employee');
+        const updatedBy = sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100);
+
+        await setDoc(doc(db, 'payrollSettings', 'global'), {
+          payrollSettings: mergedSettings,
+          payslipComponents: cleanComponents,
+          updatedBy,
           updatedAt: serverTimestamp(),
         });
+        await setDoc(doc(db, 'payrollPublicConfig', 'global'), {
+          payrollSettings: publicSettings,
+          payslipComponents: publicComponents,
+          updatedBy,
+          updatedAt: serverTimestamp(),
+        });
+
+        const uidsToSync = changedUserUid
+          ? [changedUserUid]
+          : Array.from(
+              new Set([
+                ...Object.keys(nextUserConfigs),
+                ...cleanComponents
+                  .filter((c) => c.scope === 'employee' && Boolean(c.employeeUid))
+                  .map((c) => c.employeeUid as string),
+              ])
+            );
+        await Promise.allSettled(
+          uidsToSync.map((targetUid) => {
+            const cfg = cleanJson(nextUserConfigs[targetUid] ?? { workDaysTarget: 0 });
+            const empComponents = cleanComponents.filter(
+              (c) => c.scope === 'employee' && c.employeeUid === targetUid
+            );
+            return setDoc(doc(db, 'userPayrollConfigs', targetUid), {
+              ...cfg,
+              uid: targetUid,
+              employeeComponents: empComponents,
+              updatedBy,
+              updatedAt: serverTimestamp(),
+            });
+          })
+        );
       } catch (err) {
-        console.warn('Simpan /appSettings/payroll_config ke Firestore gagal, tersimpan lokal:', err);
+        console.warn('Simpan konfigurasi payroll ke Firestore gagal, tersimpan lokal:', err);
       }
     },
-    [firebaseUser?.displayName, isFirebaseSynced]
+    [firebaseUser?.displayName, isBootstrapAdmin, isFirebaseSynced, selfRole]
   );
 
-  const syncTodosToFirestore = useCallback(
-    async (nextTodos: TodoTask[], updatedByName?: string) => {
-      if (!isFirebaseSynced) return;
+  const clearSensitiveSessionData = useCallback((wipeStorage: boolean) => {
+    setEmployees([]);
+    setAttendance([]);
+    setLeaves([]);
+    setOvertimes([]);
+    setShiftSwaps([]);
+    setExitClearances([]);
+    setSchedules([]);
+    setEmployeeDocuments({});
+    setEmployeeDocumentMeta({});
+    setEmployeePersonal({});
+    setEmployeeContracts({});
+    setPayslipComponents([]);
+    setPayrollSettings(DEFAULT_PAYROLL_SETTINGS);
+    setUserPayrollConfigs({});
+    setTodos([]);
+    setLocalPhotos({});
+    if (wipeStorage) {
+      const sensitiveLocalKeys = [
+        LOCAL_TODOS_KEY,
+        LOCAL_PAYSLIP_COMPONENTS_KEY,
+        LOCAL_PAYROLL_SETTINGS_KEY,
+        LOCAL_USER_PAYROLL_CONFIGS_KEY,
+        LOCAL_EMPLOYEE_CONTRACTS_KEY,
+      ];
+      for (const key of sensitiveLocalKeys) {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          // ignore storage errors
+        }
+      }
       try {
-        await setDoc(doc(db, 'appSettings', 'todos_data'), {
-          todos: nextTodos,
-          updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'User', 100),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        console.warn('Simpan /appSettings/todos_data ke Firestore gagal, tersimpan lokal:', err);
+        sessionStorage.removeItem(LOCAL_PHOTO_KEY);
+      } catch {
+        // ignore storage errors
       }
-    },
-    [firebaseUser?.displayName, isFirebaseSynced]
-  );
+    }
+  }, []);
 
-  // Kosongkan data HRIS saat tidak ada sesi Firebase terverifikasi (mis. setelah logout).
+  // Kosongkan data HRIS sensitif saat tidak ada sesi Firebase terverifikasi (mis. setelah logout).
   useEffect(() => {
     if (!isFirebaseSynced) {
-      setEmployees([]);
-      setAttendance([]);
-      setLeaves([]);
-      setOvertimes([]);
-      setShiftSwaps([]);
-      setExitClearances([]);
-      setSchedules([]);
+      clearSensitiveSessionData(false);
     }
-  }, [isFirebaseSynced]);
+  }, [clearSensitiveSessionData, isFirebaseSynced]);
 
   const closeSessionWithNotice = useCallback(async (message: string) => {
     setAccountDisabledNotice(message);
     setProfileReady(false);
-    if (auth.currentUser) {
-      await signOut(auth).catch(() => undefined);
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => undefined);
     }
   }, []);
 
@@ -1026,7 +1076,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const attachListeners = async () => {
       if (!isBootstrapAdmin && selfRole === 'hrd') {
         try {
-          await firebaseUser.getIdToken(true);
+          await supabase?.auth.refreshSession();
         } catch {
           // Abaikan bila offline; token saat ini tetap dipakai.
         }
@@ -1061,7 +1111,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
               if (isBootstrapAdmin) {
                 handleFirestoreError(err, OperationType.LIST, 'employees');
               } else {
-                console.warn('Gagal memuat seluruh karyawan untuk akun HRD (periksa Cloud Function syncRoleClaims & firestore.rules):', err);
+                console.warn('Gagal memuat seluruh karyawan untuk akun HRD (periksa kebijakan RLS Supabase):', err);
                 unsubs.push(
                   onSnapshot(
                     doc(db, 'employees', uid),
@@ -1363,11 +1413,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
               notes: data.notes ?? '',
             };
           }
-          setEmployeeContracts((prev) => {
-            const merged = scope === 'all' ? next : { ...prev, ...next };
-            saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, merged);
-            return merged;
-          });
+          setEmployeeContracts(next);
+          saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, next);
         },
         (err) => {
           console.warn('Sinkronisasi /employeeContracts memakai cache lokal:', err);
@@ -1448,54 +1495,273 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
-    // Konfigurasi payroll global, komponen slip gaji, & override per karyawan (/appSettings/payroll_config)
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'appSettings', 'payroll_config'),
-        (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data() as {
-            payrollSettings?: Partial<PayrollSettings>;
-            payslipComponents?: PayslipComponent[];
-            userPayrollConfigs?: Record<string, UserPayrollConfig>;
-          };
-          if (data.payrollSettings && typeof data.payrollSettings === 'object') {
-            const mergedSettings = mergePayrollSettings(data.payrollSettings);
-            setPayrollSettings(mergedSettings);
-            saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, mergedSettings);
+    // Konfigurasi payroll & override per karyawan (dipisah berdasarkan hak akses)
+    if (isHrdSession) {
+      let legacyMigrated = false;
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'payrollSettings', 'global'),
+          async (snap) => {
+            if (!snap.exists()) {
+              if (!legacyMigrated) {
+                legacyMigrated = true;
+                try {
+                  const legacySnap = await getDoc(doc(db, 'appSettings', 'payroll_config'));
+                  if (legacySnap.exists()) {
+                    const legacy = legacySnap.data() as {
+                      payrollSettings?: Partial<PayrollSettings>;
+                      payslipComponents?: PayslipComponent[];
+                      userPayrollConfigs?: Record<string, UserPayrollConfig>;
+                    };
+                    const mergedSettings = mergePayrollSettings(legacy.payrollSettings ?? {});
+                    const cleanComponents = Array.isArray(legacy.payslipComponents)
+                      ? legacy.payslipComponents
+                      : [];
+                    const cleanUserCfgs =
+                      legacy.userPayrollConfigs && typeof legacy.userPayrollConfigs === 'object'
+                        ? legacy.userPayrollConfigs
+                        : {};
+                    setPayrollSettings(mergedSettings);
+                    setPayslipComponents(cleanComponents);
+                    saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, cleanComponents);
+                    setUserPayrollConfigs(cleanUserCfgs);
+                    const cleanJson = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+                    const { invoiceSettings: _inv, ...pubSettings } = cleanJson(mergedSettings);
+                    await setDoc(doc(db, 'payrollSettings', 'global'), {
+                      payrollSettings: cleanJson(mergedSettings),
+                      payslipComponents: cleanJson(cleanComponents),
+                      updatedBy: 'Migrasi Sistem',
+                      updatedAt: serverTimestamp(),
+                    });
+                    await setDoc(doc(db, 'payrollPublicConfig', 'global'), {
+                      payrollSettings: pubSettings,
+                      payslipComponents: cleanJson(
+                        cleanComponents.filter((c) => c.scope !== 'employee')
+                      ),
+                      updatedBy: 'Migrasi Sistem',
+                      updatedAt: serverTimestamp(),
+                    });
+                    for (const [tUid, cfg] of Object.entries(cleanUserCfgs)) {
+                      await setDoc(doc(db, 'userPayrollConfigs', tUid), {
+                        ...cleanJson(cfg),
+                        uid: tUid,
+                        employeeComponents: cleanJson(
+                          cleanComponents.filter((c) => c.scope === 'employee' && c.employeeUid === tUid)
+                        ),
+                        updatedBy: 'Migrasi Sistem',
+                        updatedAt: serverTimestamp(),
+                      });
+                    }
+                    await deleteDoc(doc(db, 'appSettings', 'payroll_config')).catch(() => undefined);
+                  }
+                } catch {
+                  // Abaikan jika legacy doc tidak ada atau izin belum siap.
+                }
+              }
+              return;
+            }
+            const data = snap.data() as {
+              payrollSettings?: Partial<PayrollSettings>;
+              payslipComponents?: PayslipComponent[];
+            };
+            if (data.payrollSettings && typeof data.payrollSettings === 'object') {
+              const mergedSettings = mergePayrollSettings(data.payrollSettings);
+              setPayrollSettings(mergedSettings);
+              saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, mergedSettings);
+            }
+            if (Array.isArray(data.payslipComponents)) {
+              setPayslipComponents(data.payslipComponents);
+              saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, data.payslipComponents);
+            }
+          },
+          (err) => {
+            console.warn('Sinkronisasi /payrollSettings/global gagal:', err);
           }
-          if (Array.isArray(data.payslipComponents)) {
-            setPayslipComponents(data.payslipComponents);
-            saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, data.payslipComponents);
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'userPayrollConfigs'),
+          (snap) => {
+            const next: Record<string, UserPayrollConfig> = {};
+            for (const docSnap of snap.docs) {
+              const {
+                uid: cfgUid,
+                employeeComponents: _empComps,
+                updatedBy: _upBy,
+                updatedAt: _upAt,
+                ...rest
+              } = docSnap.data() as UserPayrollConfig & {
+                uid?: string;
+                employeeComponents?: PayslipComponent[];
+                updatedBy?: string;
+              };
+              next[cfgUid ?? docSnap.id] = rest as UserPayrollConfig;
+            }
+            setUserPayrollConfigs(next);
+            saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, next);
+          },
+          (err) => {
+            console.warn('Sinkronisasi /userPayrollConfigs gagal:', err);
           }
-          if (data.userPayrollConfigs && typeof data.userPayrollConfigs === 'object') {
-            setUserPayrollConfigs(data.userPayrollConfigs);
-            saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, data.userPayrollConfigs);
+        )
+      );
+    } else {
+      let publicComponentsCache: PayslipComponent[] = [];
+      let ownComponentsCache: PayslipComponent[] = [];
+      const publishEmployeeComponents = () => {
+        const combined = [...ownComponentsCache, ...publicComponentsCache];
+        setPayslipComponents(combined);
+        saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, combined);
+      };
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'payrollPublicConfig', 'global'),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as {
+              payrollSettings?: Partial<PayrollSettings>;
+              payslipComponents?: PayslipComponent[];
+            };
+            if (data.payrollSettings && typeof data.payrollSettings === 'object') {
+              const mergedSettings = mergePayrollSettings(data.payrollSettings);
+              setPayrollSettings(mergedSettings);
+              saveStoredJson(LOCAL_PAYROLL_SETTINGS_KEY, mergedSettings);
+            }
+            if (Array.isArray(data.payslipComponents)) {
+              publicComponentsCache = data.payslipComponents.filter((c) => c.scope !== 'employee');
+              publishEmployeeComponents();
+            }
+          },
+          (err) => {
+            console.warn('Sinkronisasi /payrollPublicConfig/global gagal:', err);
           }
-        },
-        (err) => {
-          console.warn('Sinkronisasi /appSettings/payroll_config memakai cache lokal:', err);
-        }
-      )
-    );
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'userPayrollConfigs', uid),
+          (snap) => {
+            if (!snap.exists()) {
+              ownComponentsCache = [];
+              publishEmployeeComponents();
+              setUserPayrollConfigs({});
+              return;
+            }
+            const {
+              uid: _cfgUid,
+              employeeComponents,
+              updatedBy: _upBy,
+              updatedAt: _upAt,
+              ...rest
+            } = snap.data() as UserPayrollConfig & {
+              uid?: string;
+              employeeComponents?: PayslipComponent[];
+              updatedBy?: string;
+            };
+            ownComponentsCache = Array.isArray(employeeComponents) ? employeeComponents : [];
+            publishEmployeeComponents();
+            const ownRecord: Record<string, UserPayrollConfig> = { [uid]: rest as UserPayrollConfig };
+            setUserPayrollConfigs(ownRecord);
+            saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, ownRecord);
+          },
+          (err) => {
+            console.warn('Sinkronisasi /userPayrollConfigs pribadi gagal:', err);
+          }
+        )
+      );
+    }
 
-    // Daftar tugas & laporan Todo List (/appSettings/todos_data)
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'appSettings', 'todos_data'),
-        (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data() as { todos?: TodoTask[] };
-          if (Array.isArray(data.todos)) {
-            setTodos(data.todos);
-            saveStoredJson(LOCAL_TODOS_KEY, data.todos);
+    // Daftar tugas & laporan Todo List (/todos/{todoId})
+    if (isHrdSession) {
+      let todoLegacyMigrated = false;
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'todos'),
+          async (snap) => {
+            if (snap.empty && !todoLegacyMigrated) {
+              todoLegacyMigrated = true;
+              try {
+                const legacySnap = await getDoc(doc(db, 'appSettings', 'todos_data'));
+                if (legacySnap.exists()) {
+                  const legacy = legacySnap.data() as { todos?: TodoTask[] };
+                  if (Array.isArray(legacy.todos) && legacy.todos.length > 0) {
+                    for (const t of legacy.todos) {
+                      if (!t?.id) continue;
+                      await setDoc(doc(db, 'todos', t.id), {
+                        ...JSON.parse(JSON.stringify(t)),
+                        supervisorUid: t.supervisorUid ?? '',
+                        createdAtServer: serverTimestamp(),
+                        updatedAt: serverTimestamp(),
+                      });
+                    }
+                  }
+                  await deleteDoc(doc(db, 'appSettings', 'todos_data')).catch(() => undefined);
+                  return;
+                }
+              } catch {
+                // Abaikan jika legacy doc tidak ada.
+              }
+            }
+            const list = snap.docs
+              .map((d) => ({ ...(d.data() as TodoTask), id: d.id }))
+              .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+            setTodos(list);
+            saveStoredJson(LOCAL_TODOS_KEY, list);
+          },
+          (err) => {
+            console.warn('Sinkronisasi /todos gagal:', err);
           }
-        },
-        (err) => {
-          console.warn('Sinkronisasi /appSettings/todos_data memakai cache lokal:', err);
+        )
+      );
+    } else if (scope === 'supervised') {
+      const buckets: Record<'assigned' | 'created' | 'sup', TodoTask[]> = {
+        assigned: [],
+        created: [],
+        sup: [],
+      };
+      const publishSupTodos = () => {
+        const byId = new Map<string, TodoTask>();
+        for (const list of [buckets.assigned, buckets.created, buckets.sup]) {
+          for (const item of list) byId.set(item.id, item);
         }
-      )
-    );
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+        );
+        setTodos(merged);
+        saveStoredJson(LOCAL_TODOS_KEY, merged);
+      };
+      const bindTodoQuery = (key: 'assigned' | 'created' | 'sup', field: string) =>
+        onSnapshot(
+          query(collection(db, 'todos'), where(field, '==', uid)),
+          (snap) => {
+            buckets[key] = snap.docs.map((d) => ({ ...(d.data() as TodoTask), id: d.id }));
+            publishSupTodos();
+          },
+          (err) => {
+            console.warn(`Sinkronisasi /todos (${field}) gagal:`, err);
+          }
+        );
+      unsubs.push(bindTodoQuery('assigned', 'assignedToUid'));
+      unsubs.push(bindTodoQuery('created', 'assignedByUid'));
+      unsubs.push(bindTodoQuery('sup', 'supervisorUid'));
+    } else {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'todos'), where('assignedToUid', '==', uid)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ ...(d.data() as TodoTask), id: d.id }))
+              .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+            setTodos(list);
+            saveStoredJson(LOCAL_TODOS_KEY, list);
+          },
+          (err) => {
+            console.warn('Sinkronisasi /todos pribadi gagal:', err);
+          }
+        )
+      );
+    }
     };
     void attachListeners();
 
@@ -1526,11 +1792,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   // Auth actions
   const verifyInteractiveSignIn = async (
-    user: User,
-    isNewAuthUser = false
+    user: AppAuthUser
   ): Promise<{ ok: true } | { ok: false; error: string }> => {
-    // Jika email belum diverifikasi (jalur email/password pertama kali), LoginView menampilkan
-    // layar verifikasi; pengecekan keanggotaan Firestore dijalankan setelah email diverifikasi.
     if (!user.emailVerified) {
       return { ok: true };
     }
@@ -1543,7 +1806,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const empSnap = await getDoc(doc(db, 'employees', user.uid));
-      const empData = empSnap.exists() ? (empSnap.data() as Employee) : null;
+      const empData = empSnap.exists() ? (empSnap.data() as unknown as Employee) : null;
       const decision = evaluateEmployeeLoginAccess({
         emailVerified: user.emailVerified,
         isBootstrapAdmin: false,
@@ -1551,19 +1814,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (!decision.allowed) {
-        if (isNewAuthUser && decision.reason === 'unregistered') {
-          await user.delete().catch(() => undefined);
-        }
-        await signOut(auth).catch(() => undefined);
+        await supabase?.auth.signOut().catch(() => undefined);
         setProfileReady(false);
         return { ok: false, error: decision.message };
       }
       return { ok: true };
     } catch (err) {
-      if (isNewAuthUser) {
-        await user.delete().catch(() => undefined);
-      }
-      await signOut(auth).catch(() => undefined);
+      await supabase?.auth.signOut().catch(() => undefined);
       setProfileReady(false);
       return {
         ok: false,
@@ -1583,16 +1840,30 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!password) {
       return { ok: false, error: 'Kata sandi wajib diisi.' };
     }
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
     verifyingInteractiveLoginRef.current = true;
     try {
       setAccountDisabledNotice(null);
-      const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      return await verifyInteractiveSignIn(credential.user, false);
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+      if (error || !data.user) {
+        return { ok: false, error: mapSupabaseAuthError(error) };
+      }
+      const appUser = toAppAuthUser(data.user);
+      if (!appUser) {
+        return { ok: false, error: 'Gagal membaca sesi pengguna.' };
+      }
+      return await verifyInteractiveSignIn(appUser);
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     } finally {
       verifyingInteractiveLoginRef.current = false;
-      const current = auth.currentUser;
+      const { data } = await supabase.auth.getSession();
+      const current = toAppAuthUser(data.session?.user);
       setFirebaseUser(current);
       setAuthReady(true);
       if (!current || !current.emailVerified) {
@@ -1601,25 +1872,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Sesi login dipulihkan otomatis oleh Firebase Auth (onAuthStateChanged).
-
   const loginWithGoogle: HrisContextValue['loginWithGoogle'] = async () => {
-    verifyingInteractiveLoginRef.current = true;
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
     try {
       setAccountDisabledNotice(null);
-      const credential = await signInWithPopup(auth, googleProvider);
-      const isNewAuthUser = getAdditionalUserInfo(credential)?.isNewUser === true;
-      return await verifyInteractiveSignIn(credential.user, isNewAuthUser);
-    } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
-    } finally {
-      verifyingInteractiveLoginRef.current = false;
-      const current = auth.currentUser;
-      setFirebaseUser(current);
-      setAuthReady(true);
-      if (!current || !current.emailVerified) {
-        setProfileReady(false);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: getAuthRedirectUrl(),
+          queryParams: { prompt: 'select_account' },
+        },
+      });
+      if (error) {
+        return { ok: false, error: mapSupabaseAuthError(error) };
       }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
 
@@ -1628,51 +1899,66 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!isValidEmailAddress(cleanEmail)) {
       return { ok: false, error: 'Masukkan alamat email yang terdaftar untuk reset kata sandi.' };
     }
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
     try {
-      await sendPasswordResetEmail(auth, cleanEmail);
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: getAuthRedirectUrl(),
+      });
+      if (error) return { ok: false, error: mapSupabaseAuthError(error) };
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
 
-  const resendVerificationEmail: HrisContextValue['resendVerificationEmail'] = async () => {
-    if (!auth.currentUser) return { ok: false, error: 'Sesi akun tidak ditemukan.' };
+  const resendVerificationEmail: HrisContextValue['resendVerificationEmail'] = async (
+    emailOverride
+  ) => {
+    const targetEmail = (emailOverride ?? firebaseUser?.email ?? '').trim().toLowerCase();
+    if (!supabase || !targetEmail) {
+      return { ok: false, error: 'Sesi atau email akun tidak ditemukan.' };
+    }
     try {
-      await sendEmailVerification(auth.currentUser);
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: targetEmail,
+        options: { emailRedirectTo: getAuthRedirectUrl() },
+      });
+      if (error) return { ok: false, error: mapSupabaseAuthError(error) };
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
 
   const refreshAuthUser: HrisContextValue['refreshAuthUser'] = async () => {
-    if (!auth.currentUser) return { ok: false, error: 'Sesi akun tidak ditemukan.' };
+    if (!supabase) return { ok: false, error: 'Sesi akun tidak ditemukan.' };
     try {
-      await reload(auth.currentUser);
-      await auth.currentUser.getIdToken(true);
-      const updated = auth.currentUser;
-      setFirebaseUser({ ...updated } as User);
-      return { ok: true, verified: updated.emailVerified };
+      const { data, error } = await supabase.auth.getUser();
+      if (error || !data.user) return { ok: false, error: mapSupabaseAuthError(error) };
+      const updated = toAppAuthUser(data.user);
+      setFirebaseUser(updated);
+      return { ok: true, verified: Boolean(updated?.emailVerified) };
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
 
   const changePassword: HrisContextValue['changePassword'] = async (newPassword) => {
-    if (!auth.currentUser) return { ok: false, error: 'Sesi Firebase tidak aktif.' };
-    if (newPassword.length < 6) {
-      return { ok: false, error: 'Kata sandi baru minimal 6 karakter.' };
+    if (!supabase || !firebaseUser) return { ok: false, error: 'Sesi login tidak aktif.' };
+    if (newPassword.length < 8) {
+      return { ok: false, error: 'Kata sandi baru minimal 8 karakter.' };
     }
     try {
-      await updatePassword(auth.currentUser, newPassword);
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) return { ok: false, error: mapSupabaseAuthError(error) };
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
-
-  
 
   const resetUserPassword: HrisContextValue['resetUserPassword'] = async (uid) => {
     if (!currentUser || currentUser.role !== 'hrd') {
@@ -1686,19 +1972,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!emp.email.includes('@')) {
       return { ok: false, error: `Email karyawan ${emp.name} tidak valid untuk mereset akun.` };
     }
-
-    // Mengubah sandi user lain butuh Admin SDK: kirim tautan reset ke email karyawan.
+    if (!supabase) {
+      return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+    }
     try {
-      await sendPasswordResetEmail(auth, emp.email);
+      const { error } = await supabase.auth.resetPasswordForEmail(emp.email, {
+        redirectTo: getAuthRedirectUrl(),
+      });
+      if (error) return { ok: false, error: mapSupabaseAuthError(error) };
       return { ok: true, username };
     } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
+      return { ok: false, error: mapSupabaseAuthError(err) };
     }
   };
 
   const logout = async () => {
-    if (auth.currentUser) {
-      await signOut(auth);
+    clearR2BlobCache();
+    clearSensitiveSessionData(true);
+    if (supabase) {
+      await supabase.auth.signOut();
     }
   };
 
@@ -1721,7 +2013,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const supervisorUid = role === 'employee' ? (input.supervisorUid ?? '') : '';
     if (supervisorUid) {
       const supervisor = employees.find((e) => e.uid === supervisorUid);
-      if (!supervisor || supervisor.role !== 'supervisor' || supervisor.division !== input.division) {
+      if (
+        !supervisor ||
+        supervisor.role !== 'supervisor' ||
+        supervisor.division !== input.division ||
+        supervisor.active === false
+      ) {
         return { ok: false, error: 'Atasan langsung harus supervisor aktif di divisi yang sama.' };
       }
     }
@@ -1745,10 +2042,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     const nowWib = getWibComponents(new Date());
     const initialPassword = input.initialPassword ?? '';
-    if (initialPassword.length < 6) {
+    if (initialPassword.length < 8) {
       return {
         ok: false,
-        error: 'Kata sandi awal minimal 6 karakter untuk membuat akun login karyawan.',
+        error: 'Kata sandi awal minimal 8 karakter untuk membuat akun login karyawan.',
       };
     }
     let empUid = `emp_${Date.now()}`;
@@ -1798,10 +2095,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     let photoUrl = '';
     if (input.photoUrl) {
-      if (isDriveUrl(input.photoUrl)) {
+      if (isR2ObjectKey(input.photoUrl) || isDriveUrl(input.photoUrl)) {
         photoUrl = input.photoUrl;
       } else if (input.photoUrl.startsWith('data:image/')) {
-        if (isDriveStorageConfigured()) {
+        if (isR2StorageConfigured()) {
+          try {
+            const key = buildR2ObjectKey('profiles', empUid, `avatar_${Date.now()}.jpg`);
+            photoUrl = await uploadDataUrlToR2(input.photoUrl, key);
+          } catch (err) {
+            console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
+            photoUrl = input.photoUrl.length <= 400000 ? input.photoUrl : '';
+          }
+        } else if (isDriveStorageConfigured()) {
           try {
             const uploaded = await uploadToGoogleDrive({
               category: 'PROFILE',
@@ -1814,7 +2119,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             });
             photoUrl = uploaded.imageUrl;
           } catch (err) {
-            console.warn('Upload foto profil ke Google Drive gagal, fallback ke Firestore:', err);
+            console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
             photoUrl = input.photoUrl.length <= 400000 ? input.photoUrl : '';
           }
         } else {
@@ -2012,16 +2317,30 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (updates.photoUrl !== undefined) {
       const value = updates.photoUrl;
       const existingEmp = employees.find((e) => e.uid === uid);
-      const oldDriveId = extractDriveFileId(existingEmp?.photoUrl);
+      const oldPhoto = existingEmp?.photoUrl;
+      const oldDriveId = extractDriveFileId(oldPhoto);
       if (value === '') {
         cleanUpdates.photoUrl = '';
-        if (oldDriveId && isDriveStorageConfigured()) {
+      if (isR2ObjectKey(oldPhoto)) {
+        void deleteFromR2(oldPhoto as string);
+      } else if (oldDriveId && isDriveStorageConfigured()) {
           void deleteFromGoogleDrive(oldDriveId);
         }
-      } else if (isDriveUrl(value)) {
+      } else if (isR2ObjectKey(value) || isDriveUrl(value)) {
         cleanUpdates.photoUrl = value;
       } else if (value.startsWith('data:image/')) {
-        if (isDriveStorageConfigured()) {
+        if (isR2StorageConfigured()) {
+          try {
+            const key = buildR2ObjectKey('profiles', uid, `avatar_${Date.now()}.jpg`);
+            cleanUpdates.photoUrl = await uploadDataUrlToR2(value, key);
+            if (isR2ObjectKey(oldPhoto) && oldPhoto !== cleanUpdates.photoUrl) {
+              void deleteFromR2(oldPhoto as string);
+            }
+          } catch (err) {
+            console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
+            cleanUpdates.photoUrl = value.length <= 400000 ? value : '';
+          }
+        } else if (isDriveStorageConfigured()) {
           try {
             const nik = existingEmp?.nik || uid;
             const uploaded = await uploadToGoogleDrive({
@@ -2036,7 +2355,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             });
             cleanUpdates.photoUrl = uploaded.imageUrl;
           } catch (err) {
-            console.warn('Upload foto profil ke Google Drive gagal, fallback ke Firestore:', err);
+            console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
             cleanUpdates.photoUrl = value.length <= 400000 ? value : '';
           }
         } else {
@@ -2303,14 +2622,28 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Anda tidak berhak mengubah dokumen karyawan ini.');
     }
     const isJpegDataUrl = dataUrl.startsWith('data:image/jpeg;base64,');
-    if (!isJpegDataUrl && !isDriveUrl(dataUrl)) {
-      throw new Error('Dokumen harus berupa JPEG terkompresi atau tautan Google Drive.');
+    if (!isJpegDataUrl && !isR2ObjectKey(dataUrl) && !isDriveUrl(dataUrl)) {
+      throw new Error('Dokumen harus berupa JPEG terkompresi atau file Cloudflare R2.');
     }
 
     let finalUrl = dataUrl;
-    const oldDriveId = extractDriveFileId(employeeDocuments[uid]?.[kind]);
+    const oldVal = employeeDocuments[uid]?.[kind];
+    const oldDriveId = extractDriveFileId(oldVal);
 
-    if (isJpegDataUrl && isDriveStorageConfigured()) {
+    if (isJpegDataUrl && isR2StorageConfigured()) {
+      try {
+        const key = buildR2ObjectKey('documents', uid, `${kind}_${Date.now()}.jpg`);
+        finalUrl = await uploadDataUrlToR2(dataUrl, key);
+        if (isR2ObjectKey(oldVal) && oldVal !== finalUrl) {
+          void deleteFromR2(oldVal as string);
+        }
+      } catch (err) {
+        console.warn('Upload dokumen karyawan ke Cloudflare R2 gagal, memakai data lokal:', err);
+        if (dataUrl.length > EMPLOYEE_DOC_MAX_CHARS) {
+          throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
+        }
+      }
+    } else if (isJpegDataUrl && isDriveStorageConfigured()) {
       try {
         const emp = employees.find((e) => e.uid === uid);
         const nik = emp?.nik || uid;
@@ -2326,7 +2659,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         });
         finalUrl = uploaded.imageUrl;
       } catch (err) {
-        console.warn('Upload dokumen karyawan ke Google Drive gagal, fallback ke Firestore:', err);
+        console.warn('Upload dokumen karyawan ke Google Drive gagal, fallback ke database:', err);
         if (dataUrl.length > EMPLOYEE_DOC_MAX_CHARS) {
           throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
         }
@@ -2431,9 +2764,14 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     ) {
       throw new Error('Anda tidak berhak menghapus dokumen karyawan ini.');
     }
-    const oldDriveId = extractDriveFileId(employeeDocuments[uid]?.[kind]);
-    if (oldDriveId && isDriveStorageConfigured()) {
-      void deleteFromGoogleDrive(oldDriveId);
+    const existingDoc = employeeDocuments[uid]?.[kind];
+    if (isR2ObjectKey(existingDoc)) {
+      void deleteFromR2(existingDoc as string);
+    } else {
+      const oldDriveId = extractDriveFileId(existingDoc);
+      if (oldDriveId && isDriveStorageConfigured()) {
+        void deleteFromGoogleDrive(oldDriveId);
+      }
     }
     if (!isFirebaseSynced) {
       applyEmployeeDocument(uid, kind, null);
@@ -2614,10 +2952,22 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true, record };
     }
 
-    // Unggah foto absensi ke Google Drive bila terkonfigurasi, dengan fallback kompresi Firestore.
+    // Unggah foto absensi ke Cloudflare R2 (atau Google Drive) bila terkonfigurasi, dengan fallback kompresi.
     let photoInUrl = '';
     if (payload.photoDataUrl) {
-      if (isDriveStorageConfigured()) {
+      if (isR2StorageConfigured()) {
+        try {
+          const key = buildR2ObjectKey(
+            'attendance',
+            currentUser.uid,
+            `${nowWib.isoDate}_in_${Date.now()}.jpg`
+          );
+          photoInUrl = await uploadDataUrlToR2(payload.photoDataUrl, key);
+        } catch (err) {
+          console.warn('Upload foto absen masuk ke Cloudflare R2 gagal, memakai kompresi lokal:', err);
+          photoInUrl = await photoForFirestore(payload.photoDataUrl);
+        }
+      } else if (isDriveStorageConfigured()) {
         try {
           const uploaded = await uploadToGoogleDrive({
             category: 'CLOCK_IN',
@@ -2631,7 +2981,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           });
           photoInUrl = uploaded.imageUrl;
         } catch (err) {
-          console.warn('Upload foto absen masuk ke Google Drive gagal, fallback ke Firestore:', err);
+          console.warn('Upload foto absen masuk ke Google Drive gagal, fallback kompresi:', err);
           photoInUrl = await photoForFirestore(payload.photoDataUrl);
         }
       } else {
@@ -2732,7 +3082,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const path = `attendance/${existingToday.id}`;
     let photoOutUrl = existingToday.clockOutPhotoUrl ?? '';
     if (payload.photoDataUrl) {
-      if (isDriveStorageConfigured()) {
+      if (isR2StorageConfigured()) {
+        try {
+          const key = buildR2ObjectKey(
+            'attendance',
+            currentUser.uid,
+            `${nowWib.isoDate}_out_${Date.now()}.jpg`
+          );
+          photoOutUrl = await uploadDataUrlToR2(payload.photoDataUrl, key);
+        } catch (err) {
+          console.warn('Upload foto absen pulang ke Cloudflare R2 gagal, memakai kompresi lokal:', err);
+          photoOutUrl = await photoForFirestore(payload.photoDataUrl);
+        }
+      } else if (isDriveStorageConfigured()) {
         try {
           const uploaded = await uploadToGoogleDrive({
             category: 'CLOCK_OUT',
@@ -2746,7 +3108,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           });
           photoOutUrl = uploaded.imageUrl;
         } catch (err) {
-          console.warn('Upload foto absen pulang ke Google Drive gagal, fallback ke Firestore:', err);
+          console.warn('Upload foto absen pulang ke Google Drive gagal, fallback kompresi:', err);
           photoOutUrl = await photoForFirestore(payload.photoDataUrl);
         }
       } else {
@@ -2887,7 +3249,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
 
       let photoInUrl = '';
-      if (isDriveStorageConfigured()) {
+      if (isR2StorageConfigured()) {
+        try {
+          const key = buildR2ObjectKey(
+            'attendance',
+            target.uid,
+            `${dateStr}_assist_in_${Date.now()}.jpg`
+          );
+          photoInUrl = await uploadDataUrlToR2(payload.photoDataUrl, key);
+        } catch (err) {
+          console.warn('Upload foto bantu absen masuk ke R2 gagal, fallback kompresi:', err);
+          photoInUrl = await photoForFirestore(payload.photoDataUrl);
+        }
+      } else if (isDriveStorageConfigured()) {
         try {
           const uploaded = await uploadToGoogleDrive({
             category: 'CLOCK_IN',
@@ -2901,7 +3275,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           });
           photoInUrl = uploaded.imageUrl;
         } catch (err) {
-          console.warn('Upload foto bantu absen masuk gagal, fallback ke Firestore:', err);
+          console.warn('Upload foto bantu absen masuk gagal, fallback kompresi:', err);
           photoInUrl = await photoForFirestore(payload.photoDataUrl);
         }
       } else {
@@ -2980,7 +3354,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
 
     let photoOutUrl = '';
-    if (isDriveStorageConfigured()) {
+    if (isR2StorageConfigured()) {
+      try {
+        const key = buildR2ObjectKey(
+          'attendance',
+          target.uid,
+          `${dateStr}_assist_out_${Date.now()}.jpg`
+        );
+        photoOutUrl = await uploadDataUrlToR2(payload.photoDataUrl, key);
+      } catch (err) {
+        console.warn('Upload foto bantu absen pulang ke R2 gagal, fallback kompresi:', err);
+        photoOutUrl = await photoForFirestore(payload.photoDataUrl);
+      }
+    } else if (isDriveStorageConfigured()) {
       try {
         const uploaded = await uploadToGoogleDrive({
           category: 'CLOCK_OUT',
@@ -2994,7 +3380,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         });
         photoOutUrl = uploaded.imageUrl;
       } catch (err) {
-        console.warn('Upload foto bantu absen pulang gagal, fallback ke Firestore:', err);
+        console.warn('Upload foto bantu absen pulang gagal, fallback kompresi:', err);
         photoOutUrl = await photoForFirestore(payload.photoDataUrl);
       }
     } else {
@@ -3051,10 +3437,18 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     let finalAttachmentUrl = '';
     if (input.attachmentUrl) {
-      if (isDriveUrl(input.attachmentUrl)) {
+      if (isR2ObjectKey(input.attachmentUrl) || isDriveUrl(input.attachmentUrl)) {
         finalAttachmentUrl = input.attachmentUrl;
       } else if (input.attachmentUrl.startsWith('data:image/')) {
-        if (isDriveStorageConfigured()) {
+        if (isR2StorageConfigured()) {
+          try {
+            const key = buildR2ObjectKey('leaves', currentUser.uid, `${id}.jpg`);
+            finalAttachmentUrl = await uploadDataUrlToR2(input.attachmentUrl, key);
+          } catch (err) {
+            console.warn('Upload lampiran izin ke Cloudflare R2 gagal, memakai data lokal:', err);
+            finalAttachmentUrl = input.attachmentUrl.length <= 200000 ? input.attachmentUrl : '';
+          }
+        } else if (isDriveStorageConfigured()) {
           try {
             const uploaded = await uploadToGoogleDrive({
               category: 'TODO_PHOTO',
@@ -3067,7 +3461,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             });
             finalAttachmentUrl = uploaded.imageUrl;
           } catch (err) {
-            console.warn('Upload lampiran izin ke Google Drive gagal, fallback ke Firestore:', err);
+            console.warn('Upload lampiran izin ke Google Drive gagal, fallback ke database:', err);
             finalAttachmentUrl = input.attachmentUrl.length <= 200000 ? input.attachmentUrl : '';
           }
         } else {
@@ -4193,16 +4587,22 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'User tidak ditemukan pada direktori.' };
     }
 
-    if (isDriveStorageConfigured()) {
-      const driveCandidates = [
-        target.photoUrl,
-        employeeDocuments[uid]?.ktp,
-        employeeDocuments[uid]?.kk,
-        ...attendance
-          .filter((a) => a.uid === uid)
-          .flatMap((a) => [a.clockInPhotoUrl, a.clockOutPhotoUrl]),
-      ];
-      for (const raw of driveCandidates) {
+    const mediaCandidates = [
+      target.photoUrl,
+      employeeDocuments[uid]?.ktp,
+      employeeDocuments[uid]?.kk,
+      ...attendance
+        .filter((a) => a.uid === uid)
+        .flatMap((a) => [a.clockInPhotoUrl, a.clockOutPhotoUrl]),
+      ...leaves.filter((l) => l.uid === uid).map((l) => l.attachmentUrl),
+      ...todos
+        .filter((t) => t.assignedToUid === uid)
+        .flatMap((t) => [t.reportPhotoUrl, t.reportDocumentUrl]),
+    ];
+    for (const raw of mediaCandidates) {
+      if (typeof raw === 'string' && isR2ObjectKey(raw)) {
+        void deleteFromR2(raw);
+      } else if (isDriveStorageConfigured()) {
         const fileId = extractDriveFileId(raw);
         if (fileId) void deleteFromGoogleDrive(fileId);
       }
@@ -4302,6 +4702,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           'exitClearances',
           exitClearances.filter((e) => e.uid === uid).map((e) => e.id)
         );
+        await deleteDoc(doc(db, 'userPayrollConfigs', uid)).catch(() => undefined);
+        await deleteIds(
+          'todos',
+          todos.filter((t) => t.assignedToUid === uid).map((t) => t.id)
+        );
         if (target.role === 'hrd') {
           await deleteDoc(doc(db, 'admins', uid)).catch(() => undefined);
         }
@@ -4381,11 +4786,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (nextTodos.length !== todos.length) {
       setTodos(nextTodos);
       saveStoredJson(LOCAL_TODOS_KEY, nextTodos);
-      if (isFirebaseSynced && !authDeleted) {
-        void syncTodosToFirestore(nextTodos, currentUser?.name);
-      }
     }
-
     return { ok: true, authDeleted };
   };
 
@@ -5016,7 +5417,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setPayslipComponents((prev) => {
       const next = [component, ...prev];
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
+      const changedUid = component.scope === 'employee' ? component.employeeUid : undefined;
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
       return next;
     });
     return { ok: true };
@@ -5029,6 +5431,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (updates.name !== undefined && sanitizeString(updates.name, 80).length < 3) {
       return { ok: false, error: 'Nama komponen minimal 3 karakter.' };
     }
+    const existing = payslipComponents.find((item) => item.id === id);
     setPayslipComponents((prev) => {
       const next = prev.map((item) =>
         item.id === id
@@ -5036,17 +5439,23 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           : item
       );
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
+      const changedUid =
+        (updates.scope ?? existing?.scope) === 'employee'
+          ? (updates.employeeUid ?? existing?.employeeUid)
+          : undefined;
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
       return next;
     });
     return { ok: true };
   };
 
   const deletePayslipComponent: HrisContextValue['deletePayslipComponent'] = async (id) => {
+    const existing = payslipComponents.find((item) => item.id === id);
     setPayslipComponents((prev) => {
       const next = prev.filter((item) => item.id !== id);
       saveStoredJson(LOCAL_PAYSLIP_COMPONENTS_KEY, next);
-      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name);
+      const changedUid = existing?.scope === 'employee' ? existing.employeeUid : undefined;
+      void syncPayrollConfigToFirestore(payrollSettings, next, userPayrollConfigs, currentUser?.name, changedUid);
       return next;
     });
   };
@@ -5139,7 +5548,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setUserPayrollConfigs((curr) => {
       const updated = { ...curr, [uid]: next };
       saveStoredJson(LOCAL_USER_PAYROLL_CONFIGS_KEY, updated);
-      void syncPayrollConfigToFirestore(payrollSettings, payslipComponents, updated, currentUser?.name);
+      void syncPayrollConfigToFirestore(payrollSettings, payslipComponents, updated, currentUser?.name, uid);
       return updated;
     });
     return { ok: true };
@@ -5189,6 +5598,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       );
       await wipeCollection('employeeDocuments', docIds);
       await wipeCollection('employeeContracts', Object.keys(employeeContracts));
+      await wipeCollection('todos', todos.map((t) => t.id));
+      await wipeCollection('userPayrollConfigs', Object.keys(userPayrollConfigs));
+      await deleteDoc(doc(db, 'payrollSettings', 'global')).catch(() => undefined);
+      await deleteDoc(doc(db, 'payrollPublicConfig', 'global')).catch(() => undefined);
+      await deleteDoc(doc(db, 'appSettings', 'payroll_config')).catch(() => undefined);
+      await deleteDoc(doc(db, 'appSettings', 'todos_data')).catch(() => undefined);
       await wipeCollection(
         'employees',
         employees.map((e) => e.uid),
@@ -5272,7 +5687,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return {
         ok: false,
         deletedDocs,
-        error: `Sebagian data (${failedCollections.join(', ')}) belum terhapus oleh rules Firestore (pastikan login sebagai Bootstrap Admin).`,
+        error: `Sebagian data (${failedCollections.join(', ')}) belum terhapus oleh kebijakan RLS (pastikan login sebagai Bootstrap Admin).`,
       };
     }
     return { ok: true, deletedDocs };
@@ -5329,31 +5744,89 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   // Input Todo List oleh Supervisor / Admin
   const addTodoTask: HrisContextValue['addTodoTask'] = async (taskInput) => {
+    if (!currentUser || (currentUser.role !== 'hrd' && currentUser.role !== 'supervisor')) {
+      throw new Error('Hanya Admin HRD atau Supervisor yang dapat membuat tugas.');
+    }
+    const assignee = employees.find((e) => e.uid === taskInput.assignedToUid);
     const nowWib = getWibComponents(new Date());
     const id = `todo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const supervisorUid = assignee?.supervisorUid ?? '';
     const newTask: TodoTask = {
       ...taskInput,
+      title: sanitizeString(taskInput.title, 140),
+      description: sanitizeString(taskInput.description, 1000),
+      assignedToName: sanitizeString(taskInput.assignedToName, 100),
+      assignedByUid: currentUser.uid,
+      assignedByName: sanitizeString(currentUser.name, 100),
+      assignedByRole: currentUser.role,
+      supervisorUid,
       id,
       status: 'Belum Dikerjakan',
       createdAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
     };
-    setTodos((prev) => {
-      const next = [newTask, ...prev];
-      saveStoredJson(LOCAL_TODOS_KEY, next);
-      void syncTodosToFirestore(next, currentUser?.name);
-      return next;
+    if (!isFirebaseSynced) {
+      setTodos((prev) => {
+        const next = [newTask, ...prev];
+        saveStoredJson(LOCAL_TODOS_KEY, next);
+        return next;
+      });
+      return;
+    }
+    await setDoc(doc(db, 'todos', id), {
+      ...JSON.parse(JSON.stringify(newTask)),
+      createdAtServer: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
   };
 
   // Karyawan Mengirim Laporan Todo List
   const submitTodoReport: HrisContextValue['submitTodoReport'] = async (taskId, report) => {
+    if (!currentUser) throw new Error('Sesi tidak aktif.');
+    const target = todos.find((t) => t.id === taskId);
+    if (!target) throw new Error('Tugas tidak ditemukan.');
+    if (target.assignedToUid !== currentUser.uid && currentUser.role !== 'hrd') {
+      throw new Error('Anda tidak berhak mengirim laporan untuk tugas ini.');
+    }
     const nowWib = getWibComponents(new Date());
     let finalPhotoUrl = report.photoUrl;
     let finalDocumentUrl = report.documentUrl;
 
-    if (isDriveStorageConfigured()) {
-      const nik = currentUser?.nik || currentUser?.uid || 'USER';
-      const uid = currentUser?.uid || '';
+    if (finalPhotoUrl && !safeTodoMediaUrl(finalPhotoUrl, 'image')) {
+      throw new Error('Format gambar laporan tidak valid.');
+    }
+    if (finalDocumentUrl && !safeTodoMediaUrl(finalDocumentUrl, 'document')) {
+      throw new Error('Format dokumen laporan tidak diizinkan.');
+    }
+
+    if (isR2StorageConfigured()) {
+      const uid = currentUser.uid || '';
+      if (finalPhotoUrl && finalPhotoUrl.startsWith('data:')) {
+        try {
+          const key = buildR2ObjectKey(
+            'todos',
+            uid,
+            `${taskId}_photo_${Date.now()}_${report.photoName || 'foto.jpg'}`
+          );
+          finalPhotoUrl = await uploadDataUrlToR2(finalPhotoUrl, key);
+        } catch (err) {
+          console.warn('Upload foto tugas ke Cloudflare R2 gagal, memakai data lokal:', err);
+        }
+      }
+      if (finalDocumentUrl && finalDocumentUrl.startsWith('data:')) {
+        try {
+          const key = buildR2ObjectKey(
+            'todos',
+            uid,
+            `${taskId}_doc_${Date.now()}_${report.documentName || 'dokumen'}`
+          );
+          finalDocumentUrl = await uploadDataUrlToR2(finalDocumentUrl, key);
+        } catch (err) {
+          console.warn('Upload dokumen tugas ke Cloudflare R2 gagal, memakai data lokal:', err);
+        }
+      }
+    } else if (isDriveStorageConfigured()) {
+      const nik = currentUser.nik || currentUser.uid || 'USER';
+      const uid = currentUser.uid || '';
       if (finalPhotoUrl && finalPhotoUrl.startsWith('data:')) {
         try {
           const uploaded = await uploadToGoogleDrive({
@@ -5386,46 +5859,52 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    setTodos((prev) => {
-      const next = prev.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status: 'Menunggu Review' as TodoStatus,
-              reportText: report.text ?? t.reportText,
-              reportPhotoName: report.photoName ?? t.reportPhotoName,
-              reportPhotoUrl: finalPhotoUrl ?? t.reportPhotoUrl,
-              reportDocumentName: report.documentName ?? t.reportDocumentName,
-              reportDocumentUrl: finalDocumentUrl ?? t.reportDocumentUrl,
-              submittedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
-            }
-          : t
-      );
-      saveStoredJson(LOCAL_TODOS_KEY, next);
-      void syncTodosToFirestore(next, currentUser?.name);
-      return next;
+    const reportPatch = {
+      status: 'Menunggu Review' as TodoStatus,
+      reportText: sanitizeString(report.text ?? target.reportText ?? '', 2000),
+      reportPhotoName: sanitizeString(report.photoName ?? target.reportPhotoName ?? '', 180),
+      reportPhotoUrl: finalPhotoUrl ?? target.reportPhotoUrl ?? '',
+      reportDocumentName: sanitizeString(report.documentName ?? target.reportDocumentName ?? '', 180),
+      reportDocumentUrl: finalDocumentUrl ?? target.reportDocumentUrl ?? '',
+      submittedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+    };
+
+    if (!isFirebaseSynced) {
+      setTodos((prev) => {
+        const next = prev.map((t) => (t.id === taskId ? { ...t, ...reportPatch } : t));
+        saveStoredJson(LOCAL_TODOS_KEY, next);
+        return next;
+      });
+      return;
+    }
+    await updateDoc(doc(db, 'todos', taskId), {
+      ...reportPatch,
+      updatedAt: serverTimestamp(),
     });
   };
 
   // Supervisor / Admin Mereview Tugas Todo List
   const reviewTodoTask: HrisContextValue['reviewTodoTask'] = async (taskId, status, notes) => {
     if (!currentUser) return;
+    if (currentUser.role !== 'hrd' && currentUser.role !== 'supervisor') return;
     const nowWib = getWibComponents(new Date());
-    setTodos((prev) => {
-      const next = prev.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status,
-              reviewNotes: notes ?? t.reviewNotes,
-              reviewedBy: `${currentUser.name} (${currentUser.role})`,
-              reviewedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
-            }
-          : t
-      );
-      saveStoredJson(LOCAL_TODOS_KEY, next);
-      void syncTodosToFirestore(next, currentUser.name);
-      return next;
+    const reviewPatch = {
+      status,
+      reviewNotes: sanitizeString(notes ?? '', 1000),
+      reviewedBy: sanitizeString(`${currentUser.name} (${currentUser.role})`, 120),
+      reviewedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+    };
+    if (!isFirebaseSynced) {
+      setTodos((prev) => {
+        const next = prev.map((t) => (t.id === taskId ? { ...t, ...reviewPatch } : t));
+        saveStoredJson(LOCAL_TODOS_KEY, next);
+        return next;
+      });
+      return;
+    }
+    await updateDoc(doc(db, 'todos', taskId), {
+      ...reviewPatch,
+      updatedAt: serverTimestamp(),
     });
   };
 
@@ -5455,10 +5934,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
     }
     const removeIds = new Set(targets.map((t) => t.id));
+    if (isFirebaseSynced) {
+      await Promise.all(targets.map((t) => deleteDoc(doc(db, 'todos', t.id))));
+    }
     setTodos((prev) => {
       const next = prev.filter((t) => !removeIds.has(t.id));
       saveStoredJson(LOCAL_TODOS_KEY, next);
-      void syncTodosToFirestore(next, currentUser.name);
       return next;
     });
     return { ok: true, deleted: targets.length };
@@ -5470,8 +5951,16 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!currentUser || currentUser.role !== 'hrd') {
       return { ok: false, migrated: 0, skipped: 0, failed: 0, error: 'Hanya Admin HRD yang dapat menjalankan migrasi.' };
     }
-    if (!isDriveStorageConfigured()) {
-      return { ok: false, migrated: 0, skipped: 0, failed: 0, error: 'VITE_DRIVE_WEBAPP_URL belum dikonfigurasi.' };
+    const useR2 = isR2StorageConfigured();
+    const useDrive = !useR2 && isDriveStorageConfigured();
+    if (!useR2 && !useDrive) {
+      return {
+        ok: false,
+        migrated: 0,
+        skipped: 0,
+        failed: 0,
+        error: 'VITE_R2_GATEWAY_URL maupun VITE_DRIVE_WEBAPP_URL belum dikonfigurasi.',
+      };
     }
 
     let migrated = 0;
@@ -5487,23 +5976,30 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       }
       onProgress?.(`Mengunggah foto profil ${emp.name}...`);
       try {
-        const uploaded = await uploadToGoogleDrive({
-          category: 'PROFILE',
-          fileName: `${emp.nik || emp.uid}_${emp.uid}_profil.jpg`,
-          base64Data: emp.photoUrl,
-          mimeType: 'image/jpeg',
-          uid: emp.uid,
-          refTab: '01_Employees',
-          refId: emp.uid,
-        });
+        const nextUrl = useR2
+          ? await uploadDataUrlToR2(
+              emp.photoUrl,
+              buildR2ObjectKey('profiles', emp.uid, `avatar_${Date.now()}.jpg`)
+            )
+          : (
+              await uploadToGoogleDrive({
+                category: 'PROFILE',
+                fileName: `${emp.nik || emp.uid}_${emp.uid}_profil.jpg`,
+                base64Data: emp.photoUrl,
+                mimeType: 'image/jpeg',
+                uid: emp.uid,
+                refTab: '01_Employees',
+                refId: emp.uid,
+              })
+            ).imageUrl;
         if (isFirebaseSynced) {
           await updateDoc(doc(db, 'employees', emp.uid), {
-            photoUrl: uploaded.imageUrl,
+            photoUrl: nextUrl,
             updatedAt: serverTimestamp(),
           });
         } else {
           setEmployees((prev) =>
-            prev.map((e) => (e.uid === emp.uid ? { ...e, photoUrl: uploaded.imageUrl } : e))
+            prev.map((e) => (e.uid === emp.uid ? { ...e, photoUrl: nextUrl } : e))
           );
         }
         migrated++;
@@ -5525,25 +6021,32 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         }
         onProgress?.(`Mengunggah ${kind.toUpperCase()} ${emp?.name ?? nik}...`);
         try {
-          const uploaded = await uploadToGoogleDrive({
-            category: kind === 'ktp' ? 'KTP' : 'KK',
-            fileName: `${nik}_${kind}_${uid}.jpg`,
-            base64Data: val,
-            mimeType: 'image/jpeg',
-            uid,
-            refTab: '03_EmployeeDocuments',
-            refId: `${uid}_${kind}`,
-          });
+          const nextUrl = useR2
+            ? await uploadDataUrlToR2(
+                val,
+                buildR2ObjectKey('documents', uid, `${kind}_${Date.now()}.jpg`)
+              )
+            : (
+                await uploadToGoogleDrive({
+                  category: kind === 'ktp' ? 'KTP' : 'KK',
+                  fileName: `${nik}_${kind}_${uid}.jpg`,
+                  base64Data: val,
+                  mimeType: 'image/jpeg',
+                  uid,
+                  refTab: '03_EmployeeDocuments',
+                  refId: `${uid}_${kind}`,
+                })
+              ).imageUrl;
           if (isFirebaseSynced) {
             await setDoc(doc(db, 'employeeDocuments', `${uid}_${kind}`), {
               uid,
               kind,
-              dataUrl: uploaded.imageUrl,
+              dataUrl: nextUrl,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
-          applyEmployeeDocument(uid, kind, uploaded.imageUrl);
+          applyEmployeeDocument(uid, kind, nextUrl);
           migrated++;
         } catch {
           failed++;
@@ -5564,17 +6067,23 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (hasInData && rec.clockInPhotoUrl) {
         onProgress?.(`Mengunggah foto absen masuk ${rec.employeeName} (${rec.date})...`);
         try {
-          const uploaded = await uploadToGoogleDrive({
-            category: 'CLOCK_IN',
-            fileName: `${rec.date}_${rec.nik}_IN.jpg`,
-            base64Data: rec.clockInPhotoUrl,
-            mimeType: 'image/jpeg',
-            uid: rec.uid,
-            refTab: '07_Attendance',
-            refId: rec.id,
-            monthKey: rec.date.slice(0, 7),
-          });
-          updates.clockInPhotoUrl = uploaded.imageUrl;
+          updates.clockInPhotoUrl = useR2
+            ? await uploadDataUrlToR2(
+                rec.clockInPhotoUrl,
+                buildR2ObjectKey('attendance', rec.uid, `${rec.date}_in_${Date.now()}.jpg`)
+              )
+            : (
+                await uploadToGoogleDrive({
+                  category: 'CLOCK_IN',
+                  fileName: `${rec.date}_${rec.nik}_IN.jpg`,
+                  base64Data: rec.clockInPhotoUrl,
+                  mimeType: 'image/jpeg',
+                  uid: rec.uid,
+                  refTab: '07_Attendance',
+                  refId: rec.id,
+                  monthKey: rec.date.slice(0, 7),
+                })
+              ).imageUrl;
           migrated++;
         } catch {
           failed++;
@@ -5583,17 +6092,23 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (hasOutData && rec.clockOutPhotoUrl) {
         onProgress?.(`Mengunggah foto absen pulang ${rec.employeeName} (${rec.date})...`);
         try {
-          const uploaded = await uploadToGoogleDrive({
-            category: 'CLOCK_OUT',
-            fileName: `${rec.date}_${rec.nik}_OUT.jpg`,
-            base64Data: rec.clockOutPhotoUrl,
-            mimeType: 'image/jpeg',
-            uid: rec.uid,
-            refTab: '07_Attendance',
-            refId: rec.id,
-            monthKey: rec.date.slice(0, 7),
-          });
-          updates.clockOutPhotoUrl = uploaded.imageUrl;
+          updates.clockOutPhotoUrl = useR2
+            ? await uploadDataUrlToR2(
+                rec.clockOutPhotoUrl,
+                buildR2ObjectKey('attendance', rec.uid, `${rec.date}_out_${Date.now()}.jpg`)
+              )
+            : (
+                await uploadToGoogleDrive({
+                  category: 'CLOCK_OUT',
+                  fileName: `${rec.date}_${rec.nik}_OUT.jpg`,
+                  base64Data: rec.clockOutPhotoUrl,
+                  mimeType: 'image/jpeg',
+                  uid: rec.uid,
+                  refTab: '07_Attendance',
+                  refId: rec.id,
+                  monthKey: rec.date.slice(0, 7),
+                })
+              ).imageUrl;
           migrated++;
         } catch {
           failed++;
@@ -5626,15 +6141,29 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (t.reportPhotoUrl?.startsWith('data:')) {
         onProgress?.(`Mengunggah foto tugas "${t.title}"...`);
         try {
-          const uploaded = await uploadToGoogleDrive({
-            category: 'TODO_PHOTO',
-            fileName: `${t.id}_${nik}_${t.reportPhotoName || 'foto.jpg'}`,
-            base64Data: t.reportPhotoUrl,
-            uid: t.assignedToUid,
-            refTab: '13_TodoTasks',
-            refId: t.id,
-          });
-          updatedTask = { ...updatedTask, reportPhotoUrl: uploaded.imageUrl };
+          const nextPhoto = useR2
+            ? await uploadDataUrlToR2(
+                t.reportPhotoUrl,
+                buildR2ObjectKey(
+                  'todos',
+                  t.assignedToUid,
+                  `${t.id}_photo_${Date.now()}_${t.reportPhotoName || 'foto.jpg'}`
+                )
+              )
+            : (
+                await uploadToGoogleDrive({
+                  category: 'TODO_PHOTO',
+                  fileName: `${t.id}_${nik}_${t.reportPhotoName || 'foto.jpg'}`,
+                  base64Data: t.reportPhotoUrl,
+                  uid: t.assignedToUid,
+                  refTab: '13_TodoTasks',
+                  refId: t.id,
+                })
+              ).imageUrl;
+          updatedTask = { ...updatedTask, reportPhotoUrl: nextPhoto };
+          if (isFirebaseSynced) {
+            await updateDoc(doc(db, 'todos', t.id), { reportPhotoUrl: nextPhoto });
+          }
           todosChanged = true;
           migrated++;
         } catch {
@@ -5644,15 +6173,29 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       if (updatedTask.reportDocumentUrl?.startsWith('data:')) {
         onProgress?.(`Mengunggah dokumen tugas "${t.title}"...`);
         try {
-          const uploaded = await uploadToGoogleDrive({
-            category: 'TODO_DOC',
-            fileName: `${t.id}_${nik}_${updatedTask.reportDocumentName || 'dokumen'}`,
-            base64Data: updatedTask.reportDocumentUrl,
-            uid: updatedTask.assignedToUid,
-            refTab: '13_TodoTasks',
-            refId: t.id,
-          });
-          updatedTask = { ...updatedTask, reportDocumentUrl: uploaded.viewUrl };
+          const nextDoc = useR2
+            ? await uploadDataUrlToR2(
+                updatedTask.reportDocumentUrl,
+                buildR2ObjectKey(
+                  'todos',
+                  t.assignedToUid,
+                  `${t.id}_doc_${Date.now()}_${updatedTask.reportDocumentName || 'dokumen'}`
+                )
+              )
+            : (
+                await uploadToGoogleDrive({
+                  category: 'TODO_DOC',
+                  fileName: `${t.id}_${nik}_${updatedTask.reportDocumentName || 'dokumen'}`,
+                  base64Data: updatedTask.reportDocumentUrl,
+                  uid: t.assignedToUid,
+                  refTab: '13_TodoTasks',
+                  refId: t.id,
+                })
+              ).viewUrl;
+          updatedTask = { ...updatedTask, reportDocumentUrl: nextDoc };
+          if (isFirebaseSynced) {
+            await updateDoc(doc(db, 'todos', t.id), { reportDocumentUrl: nextDoc });
+          }
           todosChanged = true;
           migrated++;
         } catch {

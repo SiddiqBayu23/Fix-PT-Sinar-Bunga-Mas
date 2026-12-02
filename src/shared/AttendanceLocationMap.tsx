@@ -67,6 +67,12 @@ function buildGoogleTileLayer(layerType: GoogleMapLayerType): L.TileLayer {
   });
 }
 
+function createPopupTextNode(label: string): HTMLSpanElement {
+  const el = document.createElement('span');
+  el.textContent = label;
+  return el;
+}
+
 export function AttendanceLocationMap({
   centerLat,
   centerLng,
@@ -137,7 +143,7 @@ export function AttendanceLocationMap({
       draggable: interactive,
     }).addTo(map);
 
-    officeMarker.bindPopup(centerLabel);
+    officeMarker.bindPopup(createPopupTextNode(centerLabel));
 
     officeMarker.on('dragend', () => {
       const pos = officeMarker.getLatLng();
@@ -185,7 +191,7 @@ export function AttendanceLocationMap({
     if (!map || !officeMarker || !circle) return;
 
     officeMarker.setLatLng([centerLat, centerLng]);
-    officeMarker.setPopupContent(centerLabel);
+    officeMarker.setPopupContent(createPopupTextNode(centerLabel));
     if (interactive) {
       officeMarker.dragging?.enable();
     } else {
@@ -200,13 +206,13 @@ export function AttendanceLocationMap({
       if (employeeMarkerRef.current) {
         employeeMarkerRef.current.setLatLng([employeeLat, employeeLng]);
         employeeMarkerRef.current.setIcon(empIcon);
-        employeeMarkerRef.current.setPopupContent(employeeLabel);
+        employeeMarkerRef.current.setPopupContent(createPopupTextNode(employeeLabel));
       } else {
         employeeMarkerRef.current = L.marker([employeeLat, employeeLng], {
           icon: empIcon,
         })
           .addTo(map)
-          .bindPopup(employeeLabel);
+          .bindPopup(createPopupTextNode(employeeLabel));
       }
       const group = L.featureGroup([circle, employeeMarkerRef.current]);
       map.fitBounds(group.getBounds().pad(0.2), { maxZoom: 18, animate: false });

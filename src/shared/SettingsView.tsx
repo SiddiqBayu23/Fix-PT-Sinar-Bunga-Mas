@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Camera, ImagePlus, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
-import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../firebase';
+import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../utils/mediaCompression';
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
 import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus } from '../types/hris';
 import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
 import { ChangePasswordForm } from './ChangePasswordForm';
 import { EmployeeAvatar } from './EmployeeAvatar';
+import { R2Image } from './R2Image';
 
 /** Mengubah berkas gambar menjadi data URL persegi (crop tengah 1:1) siap simpan. */
 async function toSquareAvatarDataUrl(file: File, size = 256): Promise<string> {
@@ -581,7 +582,7 @@ export function SettingsView() {
             return (
               <article key={kind} className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 transition-shadow hover:shadow-sm">
                 {dataUrl ? (
-                  <img src={dataUrl} alt={`Scan ${title}`} className="h-52 w-full object-contain bg-slate-100" />
+                  <R2Image src={dataUrl} alt={`Scan ${title}`} className="h-52 w-full object-contain bg-slate-100" />
                 ) : (
                   <div className="h-52 flex flex-col items-center justify-center gap-2 text-slate-400">
                     <ImagePlus className="w-8 h-8" />
@@ -691,7 +692,7 @@ export function SettingsView() {
           </h2>
         </div>
         <p className="text-xs text-slate-600">
-          Gunakan minimal 6 karakter. Setelah disimpan, sesi lain otomatis keluar.
+          Gunakan minimal 8 karakter. Setelah disimpan, sesi lain otomatis keluar.
         </p>
         <div className="max-w-none sm:max-w-xl">
           <ChangePasswordForm disabled={!isEditing} />
@@ -704,7 +705,7 @@ export function SettingsView() {
           <p className="text-xs text-slate-600">
             <strong className="text-[#0B2453]">Reset sandi karyawan:</strong> buka menu{' '}
             <em>Panel HRD &rarr; Data Karyawan</em>, buka detail karyawan yang lupa kata sandinya,
-            lalu tekan tombol <strong>Reset Sandi via Email</strong> untuk mengirim tautan reset resmi Firebase Auth ke email karyawan tersebut.
+            lalu tekan tombol <strong>Reset Sandi via Email</strong> untuk mengirim tautan reset resmi Supabase Auth ke email karyawan tersebut.
           </p>
         </section>
       )}
@@ -754,7 +755,7 @@ export function SettingsView() {
                 setResetError(res.error ?? 'Sebagian data gagal dihapus.');
               } else {
                 setResetNotice(
-                  `Semua data berhasil dihapus (${res.deletedDocs} dokumen Firestore dibersihkan). Aplikasi kini dimulai bersih hanya dengan akun Admin.`
+                  `Semua data berhasil dihapus (${res.deletedDocs} entri database dibersihkan). Aplikasi kini dimulai bersih hanya dengan akun Admin.`
                 );
               }
             }}

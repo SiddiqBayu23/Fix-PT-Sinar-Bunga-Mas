@@ -30,6 +30,7 @@ import {
 } from '../../utils/exportUtils';
 import { buildRecentPayslipPeriods, calculatePayslip, formatRupiah } from '../../utils/hrisLogic';
 import { isDriveStorageConfigured } from '../../utils/driveStorage';
+import { isR2StorageConfigured } from '../../utils/r2Storage';
 
 interface ExportAllPanelProps {
   scope: 'all' | 'self';
@@ -472,16 +473,19 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
         </div>
       </section>
 
-      {scope === 'all' && isDriveStorageConfigured() && (
+      {scope === 'all' && (isR2StorageConfigured() || isDriveStorageConfigured()) && (
         <section className="rounded-3xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-white p-5 sm:p-6 shadow-xs">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-[#0B2453]">
-                Sinkronisasi &amp; Migrasi Media Lama ke Google Drive
+                {isR2StorageConfigured()
+                  ? 'Migrasi Media Lama ke Cloudflare R2'
+                  : 'Sinkronisasi & Migrasi Media Lama ke Google Drive'}
               </h3>
               <p className="mt-1 text-xs text-slate-600">
-                Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih
-                tersimpan di database lama (Base64) ke folder Google Drive PT Sinar Bunga Emas.
+                {isR2StorageConfigured()
+                  ? 'Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih berbentuk Base64 ke bucket privat Cloudflare R2.'
+                  : 'Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih tersimpan di database lama (Base64) ke folder Google Drive PT Sinar Bunga Emas.'}
               </p>
               {driveProgress && (
                 <p className="mt-2 text-xs font-semibold text-[#0B2453]">{driveProgress}</p>
@@ -499,7 +503,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
                     if (!res.ok) {
                       setDriveProgress(res.error || 'Migrasi gagal.');
                     } else {
-                      const summary = `Selesai: ${res.migrated} file dipindah ke Google Drive, ${res.skipped} sudah di Drive, ${res.failed} gagal.`;
+                      const targetLabel = isR2StorageConfigured() ? 'Cloudflare R2' : 'Google Drive';
+                      const summary = `Selesai: ${res.migrated} file dipindah ke ${targetLabel}, ${res.skipped} sudah dimigrasi, ${res.failed} gagal.`;
                       setDriveProgress(summary);
                       onExportDone?.(summary);
                     }
@@ -509,31 +514,37 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
                 }}
                 className="rounded-xl bg-[#0B2453] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#133470] disabled:opacity-60"
               >
-                {migratingDrive ? 'Memindahkan ke Drive...' : 'Pindahkan Data Lama ke Google Drive'}
+                {migratingDrive
+                  ? 'Memindahkan Media...'
+                  : isR2StorageConfigured()
+                    ? 'Pindahkan Media Lama ke R2'
+                    : 'Pindahkan Data Lama ke Google Drive'}
               </button>
-              <button
-                type="button"
-                disabled={migratingDrive || syncingSheets}
-                onClick={async () => {
-                  setSyncingSheets(true);
-                  setDriveProgress('Menyiapkan sinkronisasi data ke Google Sheets...');
-                  try {
-                    const res = await syncAllDataToGoogleSheets((msg) => setDriveProgress(msg));
-                    if (!res.ok) {
-                      setDriveProgress(res.error || 'Sinkronisasi Google Sheets gagal.');
-                    } else {
-                      const summary = `Sinkronisasi berhasil: ${res.totalRows} baris data tersimpan ke ${res.tabCount} tab Google Sheets.`;
-                      setDriveProgress(summary);
-                      onExportDone?.(summary);
+              {isDriveStorageConfigured() && (
+                <button
+                  type="button"
+                  disabled={migratingDrive || syncingSheets}
+                  onClick={async () => {
+                    setSyncingSheets(true);
+                    setDriveProgress('Menyiapkan sinkronisasi data ke Google Sheets...');
+                    try {
+                      const res = await syncAllDataToGoogleSheets((msg) => setDriveProgress(msg));
+                      if (!res.ok) {
+                        setDriveProgress(res.error || 'Sinkronisasi Google Sheets gagal.');
+                      } else {
+                        const summary = `Sinkronisasi berhasil: ${res.totalRows} baris data tersimpan ke ${res.tabCount} tab Google Sheets.`;
+                        setDriveProgress(summary);
+                        onExportDone?.(summary);
+                      }
+                    } finally {
+                      setSyncingSheets(false);
                     }
-                  } finally {
-                    setSyncingSheets(false);
-                  }
-                }}
-                className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-60"
-              >
-                {syncingSheets ? 'Menyinkronkan Sheets...' : 'Sinkronkan Data ke Google Sheets'}
-              </button>
+                  }}
+                  className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  {syncingSheets ? 'Menyinkronkan Sheets...' : 'Sinkronkan Data ke Google Sheets'}
+                </button>
+              )}
             </div>
           </div>
         </section>

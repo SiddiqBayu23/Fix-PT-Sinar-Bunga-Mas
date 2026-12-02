@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import { AttendanceLocationMap } from './AttendanceLocationMap';
+import { R2Image } from './R2Image';
 import {
   NO_SCHEDULE_ATTENDANCE_NOTICE,
   formatDuration,
@@ -368,7 +369,7 @@ export function PresensiView({ onOpenAttendance, onNavigateToSettings }: Presens
                   <div>
                     <div className="text-[10px] font-bold text-slate-500 mb-1">Foto Masuk</div>
                     {inPhoto ? (
-                      <img
+                      <R2Image
                         src={inPhoto}
                         alt="Selfie Masuk"
                         className="w-full h-24 object-cover rounded-xl border border-slate-200 bg-slate-100"
@@ -383,7 +384,7 @@ export function PresensiView({ onOpenAttendance, onNavigateToSettings }: Presens
                   <div>
                     <div className="text-[10px] font-bold text-slate-500 mb-1">Foto Pulang</div>
                     {outPhoto ? (
-                      <img
+                      <R2Image
                         src={outPhoto}
                         alt="Selfie Pulang"
                         className="w-full h-24 object-cover rounded-xl border border-slate-200 bg-slate-100"

@@ -13,7 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import { compressImageForFirestore } from '../../firebase';
+import { compressImageForFirestore } from '../../utils/mediaCompression';
+import { R2Image } from '../../shared/R2Image';
 import { ShiftSwapCalendar } from '../../shared/ShiftSwapCalendar';
 import type { LeaveRequest, ShiftCode, SubmissionSubTab } from '../../types/hris';
 import {
@@ -198,7 +199,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       return;
     }
     setOtReason('');
-    setFeedback({ type: 'ok', text: 'Pengajuan Lembur berhasil disimpan ke Firebase.' });
+    setFeedback({ type: 'ok', text: 'Pengajuan Lembur berhasil disimpan.' });
   };
 
   const handleShiftSwapSubmit = async (e: React.FormEvent) => {
@@ -256,7 +257,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
       return;
     }
     setExReason('');
-    setFeedback({ type: 'ok', text: 'Pengajuan Exit Clearance berhasil disimpan ke Firebase.' });
+    setFeedback({ type: 'ok', text: 'Pengajuan Exit Clearance berhasil disimpan.' });
   };
 
   const effectiveSubTab: SubmissionSubTab =
@@ -1105,7 +1106,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               </button>
             </div>
             <div className="p-4 text-center">
-              <img
+              <R2Image
                 src={previewImage.url}
                 alt={previewImage.title}
                 className="max-h-80 w-auto rounded-2xl mx-auto object-contain border border-slate-200"

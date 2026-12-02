@@ -15,17 +15,12 @@ export class ErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let readable = error.message || 'Terjadi kesalahan sistem tak terduga.';
-    try {
-      const parsed = JSON.parse(error.message) as { error?: string; operationType?: string; path?: string };
-      if (parsed?.error) {
-        readable = `Akses database (${parsed.operationType ?? 'operasi'} ${parsed.path ?? ''}): ${parsed.error}`;
-      }
-    } catch {
-      // Plain error message
-    }
-    return { hasError: true, message: readable };
+  static getDerivedStateFromError(_error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message:
+        'Terjadi kendala saat mengakses atau memproses data. Silakan muat ulang aplikasi atau hubungi Admin HRD.',
+    };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {

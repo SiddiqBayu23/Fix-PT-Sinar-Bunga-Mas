@@ -13,7 +13,7 @@ interface ChangePasswordFormProps {
 }
 
 /**
- * Form ubah kata sandi untuk semua peran. Sesi Firebase sudah terautentikasi,
+ * Form ubah kata sandi untuk semua peran. Sesi Supabase sudah terautentikasi,
  * jadi cukup kata sandi baru.
  */
 export function ChangePasswordForm({
@@ -86,14 +86,14 @@ export function ChangePasswordForm({
           id="new-pwd"
           type="password"
           required
-          minLength={6}
+          minLength={8}
           disabled={disabled || savingPwd}
           value={newPwd}
           onChange={(e) => {
             setNewPwd(e.target.value);
             resetFeedback();
           }}
-          placeholder="Minimal 6 karakter"
+          placeholder="Minimal 8 karakter"
           className="w-full h-11 rounded-xl border border-slate-200 px-3.5 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
         />
       </div>
@@ -106,7 +106,7 @@ export function ChangePasswordForm({
           id="confirm-pwd"
           type="password"
           required
-          minLength={6}
+          minLength={8}
           disabled={disabled || savingPwd}
           value={confirmPwd}
           onChange={(e) => {

@@ -19,8 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import { R2Image, useR2MediaUrl } from './R2Image';
 import type { Division, ReportType, TodoStatus, TodoTask, UserRole } from '../types/hris';
-import { formatReportTypesLabel, requiredReportFormats } from '../utils/hrisLogic';
+import {
+  formatReportTypesLabel,
+  isAllowedTodoAttachmentFile,
+  requiredReportFormats,
+  safeTodoMediaUrl,
+} from '../utils/hrisLogic';
 
 interface TodoListWidgetProps {
   role: UserRole;
@@ -174,8 +180,12 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
       setReportError('Ukuran file maksimal 5 MB.');
       return;
     }
-    if (accept === 'image' && !file.type.startsWith('image/')) {
-      setReportError('Format bukti harus berupa gambar (JPG/PNG).');
+    if (!isAllowedTodoAttachmentFile(file.name, file.type, accept)) {
+      setReportError(
+        accept === 'image'
+          ? 'Format bukti harus berupa gambar JPG, PNG, atau WebP (SVG/HTML tidak diizinkan).'
+          : 'Format dokumen tidak didukung. Gunakan PDF, Office (DOC/XLS/PPT), TXT/CSV, atau gambar JPG/PNG/WebP.'
+      );
       return;
     }
     setReportError(null);
@@ -759,7 +769,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                   </label>
                   {reportPhoto && (
                     <div className="mt-2 text-center">
-                      <img
+                      <R2Image
                         src={reportPhoto.url}
                         alt="Preview Bukti Gambar"
                         className="h-28 rounded-xl mx-auto object-cover border border-slate-200 shadow-xs"
@@ -881,45 +891,39 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                   </div>
                 )}
 
-                {selectedTaskForReview.reportPhotoUrl && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-700">Bukti Gambar / Foto:</div>
-                    <a
-                      href={selectedTaskForReview.reportPhotoUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block"
-                    >
-                      <img
-                        src={selectedTaskForReview.reportPhotoUrl}
-                        alt="Bukti Gambar Pengerjaan"
-                        className="max-h-48 rounded-xl object-contain border border-slate-200 bg-white"
-                      />
-                    </a>
-                    <div className="text-[10px] text-slate-500">
-                      {selectedTaskForReview.reportPhotoName}
+                {(() => {
+                  const safePhotoHref = safeTodoMediaUrl(
+                    selectedTaskForReview.reportPhotoUrl,
+                    'image'
+                  );
+                  return safePhotoHref ? (
+                    <TodoReviewPhotoPreview
+                      src={safePhotoHref}
+                      name={selectedTaskForReview.reportPhotoName}
+                    />
+                  ) : selectedTaskForReview.reportPhotoUrl ? (
+                    <div className="text-[11px] text-rose-600 font-semibold">
+                      Tautan gambar tidak valid atau diblokir demi keamanan.
                     </div>
-                  </div>
-                )}
+                  ) : null;
+                })()}
 
-                {selectedTaskForReview.reportDocumentUrl && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-700">Bukti Dokumen:</div>
-                    <a
-                      href={selectedTaskForReview.reportDocumentUrl}
-                      download={selectedTaskForReview.reportDocumentName}
-                      className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-[#0B2453] flex items-center gap-2 hover:bg-slate-50"
-                    >
-                      <Paperclip className="w-4 h-4 text-indigo-600" />
-                      <span>
-                        {selectedTaskForReview.reportDocumentName || 'Dokumen Lampiran'}
-                      </span>
-                      <span className="ml-auto text-[10px] font-semibold text-slate-400">
-                        Unduh
-                      </span>
-                    </a>
-                  </div>
-                )}
+                {(() => {
+                  const safeDocHref = safeTodoMediaUrl(
+                    selectedTaskForReview.reportDocumentUrl,
+                    'document'
+                  );
+                  return safeDocHref ? (
+                    <TodoReviewDocDownload
+                      src={safeDocHref}
+                      name={selectedTaskForReview.reportDocumentName}
+                    />
+                  ) : selectedTaskForReview.reportDocumentUrl ? (
+                    <div className="text-[11px] text-rose-600 font-semibold">
+                      Lampiran dokumen diblokir karena format/URL tidak tepercaya.
+                    </div>
+                  ) : null;
+                })()}
               </div>
 
               {/* Catatan Review Atasan */}
@@ -961,5 +965,54 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
         </div>
       )}
     </section>
+  );
+}
+
+function TodoReviewPhotoPreview({ src, name }: { src: string; name?: string }) {
+  const resolved = useR2MediaUrl(src);
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[11px] font-bold text-slate-700">Bukti Gambar / Foto:</div>
+      {resolved ? (
+        <a href={resolved} target="_blank" rel="noopener noreferrer" className="block">
+          <img
+            src={resolved}
+            alt="Bukti Gambar Pengerjaan"
+            className="max-h-48 rounded-xl object-contain border border-slate-200 bg-white"
+          />
+        </a>
+      ) : (
+        <div className="h-24 rounded-xl border border-dashed border-slate-200 bg-white flex items-center justify-center text-[11px] text-slate-400">
+          Memuat foto bukti...
+        </div>
+      )}
+      {name && <div className="text-[10px] text-slate-500">{name}</div>}
+    </div>
+  );
+}
+
+function TodoReviewDocDownload({ src, name }: { src: string; name?: string }) {
+  const resolved = useR2MediaUrl(src);
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[11px] font-bold text-slate-700">Bukti Dokumen:</div>
+      {resolved ? (
+        <a
+          href={resolved}
+          download={name}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-[#0B2453] flex items-center gap-2 hover:bg-slate-50"
+        >
+          <Paperclip className="w-4 h-4 text-indigo-600" />
+          <span>{name || 'Dokumen Lampiran'}</span>
+          <span className="ml-auto text-[10px] font-semibold text-slate-400">Unduh</span>
+        </a>
+      ) : (
+        <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-400">
+          Memuat tautan dokumen...
+        </div>
+      )}
+    </div>
   );
 }

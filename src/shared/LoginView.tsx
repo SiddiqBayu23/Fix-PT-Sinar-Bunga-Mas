@@ -23,7 +23,7 @@ interface LoginViewProps {
 type LoginMode = 'form' | 'reset';
 
 /**
- * Login satu pintu: Firebase Auth (email + kata sandi atau Google).
+ * Login satu pintu: Supabase Auth (email + kata sandi atau Google).
  * Akun karyawan dibuat Admin HRD lewat menu Data Karyawan, bukan didaftarkan sendiri.
  */
 export function LoginView({ onLoginSuccess }: LoginViewProps) {
@@ -183,7 +183,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
             <ul className="space-y-3 text-sm">
               <li className="flex items-start gap-3">
                 <ShieldCheck className="w-4 h-4 mt-0.5 text-[#C69214] shrink-0" />
-                <span className="text-white/80">Data karyawan &amp; absensi terpusat di Firebase.</span>
+                <span className="text-white/80">Data karyawan &amp; absensi terpusat di Supabase.</span>
               </li>
               <li className="flex items-start gap-3">
                 <KeyRound className="w-4 h-4 mt-0.5 text-[#C69214] shrink-0" />
@@ -270,7 +270,36 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                   </p>
                 </div>
 
-                {error && <Banner tone="error" text={error} />}
+                {error && (
+                  <div className="space-y-2">
+                    <Banner tone="error" text={error} />
+                    {mode === 'form' &&
+                      error.toLowerCase().includes('belum diverifikasi') &&
+                      identifier.trim() && (
+                        <button
+                          type="button"
+                          disabled={resending}
+                          onClick={async () => {
+                            setResending(true);
+                            const res = await resendVerificationEmail(identifier.trim());
+                            setResending(false);
+                            if (res.ok) {
+                              setInfoMsg(
+                                `Email verifikasi dikirim ulang ke ${identifier.trim()}. Buka tautannya lalu masuk kembali.`
+                              );
+                              setError(null);
+                            } else {
+                              setError(res.error);
+                            }
+                          }}
+                          className="w-full h-9 rounded-xl border border-amber-300 bg-amber-50 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${resending ? 'animate-spin' : ''}`} />
+                          <span>{resending ? 'Mengirim...' : 'Kirim Ulang Email Verifikasi'}</span>
+                        </button>
+                      )}
+                  </div>
+                )}
                 {infoMsg && <Banner tone="info" text={infoMsg} />}
 
                 <form
