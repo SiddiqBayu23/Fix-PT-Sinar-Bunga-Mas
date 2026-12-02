@@ -78,12 +78,13 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
   };
 
   const handleGoogleLogin = async () => {
+    if (submitting) return;
     setError(null);
     setInfoMsg(null);
     setSubmitting(true);
     const res = await loginWithGoogle();
-    setSubmitting(false);
     if (!res.ok) {
+      setSubmitting(false);
       setError(res.error);
     }
   };

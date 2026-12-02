@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Camera, ImagePlus, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
-import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../utils/mediaCompression';
+import {
+  EMPLOYEE_DOC_MAX_CHARS,
+  PERMANENT_MEDIA_MAX_BYTES,
+  compressImageForFirestore,
+} from '../utils/mediaCompression';
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
 import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus } from '../types/hris';
 import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
@@ -24,7 +28,7 @@ async function toSquareAvatarDataUrl(file: File, size = 256): Promise<string> {
   }
 }
 
-const MAX_DOCUMENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_DOCUMENT_UPLOAD_BYTES = PERMANENT_MEDIA_MAX_BYTES;
 const DOCUMENT_IMAGE_MAX_SIDE = 1200;
 
 function readImageFile(file: File): Promise<string> {
@@ -32,7 +36,7 @@ function readImageFile(file: File): Promise<string> {
     return Promise.reject(new Error('Berkas harus berupa gambar (JPG, PNG, atau WebP).'));
   }
   if (file.size > MAX_DOCUMENT_UPLOAD_BYTES) {
-    return Promise.reject(new Error('Ukuran gambar maksimal 10 MB.'));
+    return Promise.reject(new Error('Ukuran gambar maksimal 2 MB.'));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -208,8 +212,8 @@ export function SettingsView() {
       setPhotoNotice(null);
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setPhotoError('Ukuran gambar maksimal 8 MB.');
+    if (file.size > PERMANENT_MEDIA_MAX_BYTES) {
+      setPhotoError('Ukuran foto profil maksimal 2 MB.');
       setPhotoNotice(null);
       return;
     }
@@ -401,7 +405,7 @@ export function SettingsView() {
               )}
             </div>
             <p className="text-[10px] text-slate-500 text-center max-w-[9rem]">
-              Foto otomatis dipotong persegi.
+              Maksimal 2 MB. Foto otomatis dipotong persegi.
             </p>
             {photoError && (
               <p role="alert" className="text-[10px] font-semibold text-rose-600 text-center max-w-[11rem]">
@@ -553,7 +557,7 @@ export function SettingsView() {
             </p>
           </div>
         )}
-        <p className="text-[11px] text-slate-500">JPG, PNG, atau WebP; maksimal 10 MB. Dokumen dikompres sebelum disimpan dan hanya dapat diakses oleh Anda serta Admin HRD.</p>
+        <p className="text-[11px] text-slate-500">JPG, PNG, atau WebP; maksimal 2 MB. Dokumen dikompres sebelum disimpan dan hanya dapat diakses oleh Anda serta Admin HRD.</p>
         {documentError && <p role="alert" className="text-xs font-semibold text-rose-600">{documentError}</p>}
         {documentNotice && <p role="status" className="text-xs font-semibold text-emerald-600">{documentNotice}</p>}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

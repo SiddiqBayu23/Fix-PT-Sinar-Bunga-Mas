@@ -1,5 +1,23 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../supabase';
+import {
+  PERMANENT_MEDIA_MAX_BYTES,
+  PERMANENT_MEDIA_MAX_DATA_URL_CHARS,
+  estimateDataUrlBytes,
+} from './mediaCompression';
+
+function assertPermanentMediaWithinLimit(value: unknown, label: string): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > PERMANENT_MEDIA_MAX_DATA_URL_CHARS) {
+    throw new Error(`${label} melebihi batas maksimal 2 MB.`);
+  }
+  if (trimmed.startsWith('data:') && estimateDataUrlBytes(trimmed) > PERMANENT_MEDIA_MAX_BYTES) {
+    throw new Error(`${label} melebihi batas maksimal 2 MB.`);
+  }
+  return trimmed;
+}
 
 export interface DocRef {
   __kind: 'doc';
@@ -267,7 +285,7 @@ async function mapEmployeeToDb(d: Record<string, unknown>): Promise<Record<strin
   if ('positionAllowance' in d) out.position_allowance = num(d.positionAllowance);
   if ('mealTransportAllowance' in d) out.meal_transport_allowance = num(d.mealTransportAllowance);
   if ('leaveQuota' in d) out.leave_quota = num(d.leaveQuota, 12);
-  if ('photoUrl' in d) out.photo_url = d.photoUrl ?? '';
+  if ('photoUrl' in d) out.photo_url = assertPermanentMediaWithinLimit(d.photoUrl, 'Foto profil');
   if ('active' in d) out.is_active = Boolean(d.active);
   return out;
 }
@@ -1159,12 +1177,13 @@ export async function setDoc(
     return;
   }
   if (ref.col === 'employeeDocuments') {
+    const fileUrl = assertPermanentMediaWithinLimit(data.dataUrl, 'Dokumen KTP/KK');
     const { error } = await client.from('employee_documents').upsert(
       {
         id: ref.id,
         employee_uid: data.uid,
         kind: data.kind,
-        file_url: data.dataUrl ?? '',
+        file_url: fileUrl,
         validation_status: data.validationStatus ?? 'Menunggu',
         validation_notes: data.validationNotes ?? '',
         validated_by: emptyIfNull(data.validatedBy),
@@ -1604,7 +1623,9 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
   }
   if (ref.col === 'employeeDocuments') {
     const out: Record<string, unknown> = {};
-    if ('dataUrl' in patchData) out.file_url = patchData.dataUrl ?? '';
+    if ('dataUrl' in patchData) {
+      out.file_url = assertPermanentMediaWithinLimit(patchData.dataUrl, 'Dokumen KTP/KK');
+    }
     if ('validationStatus' in patchData) out.validation_status = patchData.validationStatus;
     if ('validationNotes' in patchData) out.validation_notes = patchData.validationNotes ?? '';
     if ('validatedBy' in patchData) out.validated_by = emptyIfNull(patchData.validatedBy);

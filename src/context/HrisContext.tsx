@@ -13,7 +13,10 @@ import {
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   EMPLOYEE_DOC_MAX_CHARS,
+  PERMANENT_MEDIA_MAX_BYTES,
+  PERMANENT_MEDIA_MAX_DATA_URL_CHARS,
   compressPhotoForFirestore,
+  estimateDataUrlBytes,
 } from '../utils/mediaCompression';
 import {
   OperationType,
@@ -2048,6 +2051,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         error: 'Kata sandi awal minimal 8 karakter untuk membuat akun login karyawan.',
       };
     }
+    if (
+      input.photoUrl &&
+      input.photoUrl.startsWith('data:image/') &&
+      estimateDataUrlBytes(input.photoUrl) > PERMANENT_MEDIA_MAX_BYTES
+    ) {
+      return { ok: false, error: 'Ukuran foto profil maksimal 2 MB.' };
+    }
     let empUid = `emp_${Date.now()}`;
 
     // Akun login dibuat lebih dulu agar uid Auth = id dokumen employees/{uid}.
@@ -2104,7 +2114,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             photoUrl = await uploadDataUrlToR2(input.photoUrl, key);
           } catch (err) {
             console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
-            photoUrl = input.photoUrl.length <= 400000 ? input.photoUrl : '';
+            photoUrl =
+              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
           }
         } else if (isDriveStorageConfigured()) {
           try {
@@ -2120,10 +2131,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             photoUrl = uploaded.imageUrl;
           } catch (err) {
             console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
-            photoUrl = input.photoUrl.length <= 400000 ? input.photoUrl : '';
+            photoUrl =
+              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
           }
         } else {
-          photoUrl = input.photoUrl.length <= 400000 ? input.photoUrl : '';
+          photoUrl =
+            input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
         }
       }
     }
@@ -2329,6 +2342,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       } else if (isR2ObjectKey(value) || isDriveUrl(value)) {
         cleanUpdates.photoUrl = value;
       } else if (value.startsWith('data:image/')) {
+        if (estimateDataUrlBytes(value) > PERMANENT_MEDIA_MAX_BYTES) {
+          throw new Error('Ukuran foto profil maksimal 2 MB.');
+        }
         if (isR2StorageConfigured()) {
           try {
             const key = buildR2ObjectKey('profiles', uid, `avatar_${Date.now()}.jpg`);
@@ -2338,7 +2354,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             }
           } catch (err) {
             console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
-            cleanUpdates.photoUrl = value.length <= 400000 ? value : '';
+            cleanUpdates.photoUrl =
+              value.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? value : '';
           }
         } else if (isDriveStorageConfigured()) {
           try {
@@ -2356,10 +2373,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
             cleanUpdates.photoUrl = uploaded.imageUrl;
           } catch (err) {
             console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
-            cleanUpdates.photoUrl = value.length <= 400000 ? value : '';
+            cleanUpdates.photoUrl =
+              value.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? value : '';
           }
         } else {
-          cleanUpdates.photoUrl = value.length <= 400000 ? value : '';
+          cleanUpdates.photoUrl =
+            value.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? value : '';
         }
       } else {
         cleanUpdates.photoUrl = '';
@@ -2625,6 +2644,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!isJpegDataUrl && !isR2ObjectKey(dataUrl) && !isDriveUrl(dataUrl)) {
       throw new Error('Dokumen harus berupa JPEG terkompresi atau file Cloudflare R2.');
     }
+    if (isJpegDataUrl && estimateDataUrlBytes(dataUrl) > PERMANENT_MEDIA_MAX_BYTES) {
+      throw new Error('Ukuran dokumen KTP/KK maksimal 2 MB.');
+    }
 
     let finalUrl = dataUrl;
     const oldVal = employeeDocuments[uid]?.[kind];
@@ -2640,7 +2662,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         console.warn('Upload dokumen karyawan ke Cloudflare R2 gagal, memakai data lokal:', err);
         if (dataUrl.length > EMPLOYEE_DOC_MAX_CHARS) {
-          throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
+          throw new Error('Ukuran dokumen KTP/KK maksimal 2 MB.');
         }
       }
     } else if (isJpegDataUrl && isDriveStorageConfigured()) {
@@ -2661,11 +2683,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         console.warn('Upload dokumen karyawan ke Google Drive gagal, fallback ke database:', err);
         if (dataUrl.length > EMPLOYEE_DOC_MAX_CHARS) {
-          throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
+          throw new Error('Ukuran dokumen KTP/KK maksimal 2 MB.');
         }
       }
     } else if (isJpegDataUrl && dataUrl.length > EMPLOYEE_DOC_MAX_CHARS) {
-      throw new Error('Dokumen harus berupa JPEG terkompresi di bawah 640 KB.');
+      throw new Error('Ukuran dokumen KTP/KK maksimal 2 MB.');
     }
 
     const uploadedByAdmin = currentUser?.role === 'hrd';

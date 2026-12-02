@@ -95,6 +95,9 @@ export function mapSupabaseAuthError(err: unknown): string {
   if (lower.includes('unable to exchange external code')) {
     return 'Gagal menukar kode OAuth Google di server Supabase. Periksa kecocokan Client ID & Client Secret Google pada Supabase Dashboard (Authentication -> Providers -> Google).';
   }
+  if (lower.includes('flow_state_already_used') || lower.includes('state has already been used')) {
+    return 'Sesi login Google sudah kedaluwarsa atau sudah digunakan (hindari menekan Back/Refresh atau klik ganda saat redirect). Silakan klik Masuk dengan Google lagi.';
+  }
   if (lower.includes('network') || lower.includes('failed to fetch')) {
     return 'Koneksi internet bermasalah. Tidak dapat terhubung ke server Supabase.';
   }

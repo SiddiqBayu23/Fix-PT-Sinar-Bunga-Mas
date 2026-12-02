@@ -19,6 +19,8 @@ import { R2Image } from '../../shared/R2Image';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   EMPLOYEE_DOC_MAX_CHARS,
+  PERMANENT_MEDIA_MAX_BYTES,
+  PROFILE_PHOTO_MAX_CHARS,
   compressImageForFirestore,
 } from '../../utils/mediaCompression';
 import { DeleteEmployeeModal } from './DeleteEmployeeModal';
@@ -54,9 +56,8 @@ import {
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 
-/** Batas unggahan mentah sebelum dikompres (foto kamera ponsel ±3-8 MB). */
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const PROFILE_PHOTO_MAX_CHARS = 300000;
+/** Batas unggahan berkas permanen (Foto Profil, KTP, KK): maksimal 2 MB. */
+const MAX_UPLOAD_BYTES = PERMANENT_MEDIA_MAX_BYTES;
 const DOC_IMAGE_MAX_SIDE = 1200;
 
 const BANK_SUGGESTIONS = ['BCA', 'BRI', 'BNI', 'Mandiri', 'BSI', 'CIMB Niaga', 'Permata', 'BTN'];
@@ -139,7 +140,7 @@ function readImageFile(file: File): Promise<string> {
     return Promise.reject(new Error('Berkas harus berupa gambar (JPG atau PNG).'));
   }
   if (file.size > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new Error('Ukuran gambar maksimal 10 MB.'));
+    return Promise.reject(new Error('Ukuran gambar maksimal 2 MB.'));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1298,22 +1299,22 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
             </div>
           </Section>
 
-          <Section title="Dokumen Gambar" hint="Terenkripsi di Firestore">
+          <Section title="Dokumen Gambar" hint="Cloudflare R2 / Database">
             <div className="space-y-3">
               {renderUploadRow(
                 'photo',
                 'Foto Profil',
-                'Tampil di kartu karyawan.',
+                'Tampil di kartu karyawan, maks. 2 MB.',
                 employee.photoUrl
               )}
-              {renderUploadRow('ktp', 'Scan KTP', 'Terbaca jelas, maks. 640 KB.', documents.ktp)}
-              {renderUploadRow('kk', 'Scan KK', 'Terbaca jelas, maks. 640 KB.', documents.kk)}
+              {renderUploadRow('ktp', 'Scan KTP', 'Terbaca jelas, maks. 2 MB.', documents.ktp)}
+              {renderUploadRow('kk', 'Scan KK', 'Terbaca jelas, maks. 2 MB.', documents.kk)}
             </div>
             <p className="text-[11px] leading-relaxed text-slate-500 rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-start gap-2">
               <IdCard className="w-4 h-4 shrink-0 mt-0.5 text-slate-400" />
               <span>
-                Gambar diperkecil &amp; dikompres otomatis di peramban sebelum disimpan
-                terenkripsi di Firestore. Hanya Admin HRD dan karyawan bersangkutan yang bisa
+                Gambar diperkecil &amp; dikompres otomatis di peramban (maks. 2 MB) sebelum disimpan
+                ke penyimpanan permanen. Hanya Admin HRD dan karyawan bersangkutan yang bisa
                 membuka dokumen ini.
               </span>
             </p>

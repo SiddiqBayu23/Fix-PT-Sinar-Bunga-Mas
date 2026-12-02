@@ -12,7 +12,12 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import { EMPLOYEE_DOC_MAX_CHARS, compressImageForFirestore } from '../../utils/mediaCompression';
+import {
+  EMPLOYEE_DOC_MAX_CHARS,
+  PERMANENT_MEDIA_MAX_BYTES,
+  PROFILE_PHOTO_MAX_CHARS,
+  compressImageForFirestore,
+} from '../../utils/mediaCompression';
 import {
   EDUCATION_LEVELS,
   GENDERS,
@@ -42,8 +47,7 @@ import {
   sanitizeSixteenDigits,
 } from '../../utils/hrisLogic';
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const PROFILE_PHOTO_MAX_CHARS = 300000;
+const MAX_UPLOAD_BYTES = PERMANENT_MEDIA_MAX_BYTES;
 const DOC_IMAGE_MAX_SIDE = 1200;
 
 const BANK_SUGGESTIONS = ['BCA', 'BRI', 'BNI', 'Mandiri', 'BSI', 'CIMB Niaga', 'Permata', 'BTN'];
@@ -98,7 +102,7 @@ function readImageFile(file: File): Promise<string> {
     return Promise.reject(new Error('Berkas harus berupa gambar (JPG atau PNG).'));
   }
   if (file.size > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new Error('Ukuran gambar maksimal 10 MB.'));
+    return Promise.reject(new Error('Ukuran gambar maksimal 2 MB.'));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1243,21 +1247,21 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
               {renderOptionalUpload(
                 'photo',
                 'Foto Profil',
-                'Tampil di kartu karyawan.',
+                'Tampil di kartu karyawan, maks. 2 MB.',
                 photoUrl,
                 () => setPhotoUrl('')
               )}
               {renderOptionalUpload(
                 'ktp',
                 'Scan KTP',
-                'Terbaca jelas, maks. 640 KB.',
+                'Terbaca jelas, maks. 2 MB.',
                 ktpDocUrl,
                 () => setKtpDocUrl('')
               )}
               {renderOptionalUpload(
                 'kk',
                 'Scan KK',
-                'Terbaca jelas, maks. 640 KB.',
+                'Terbaca jelas, maks. 2 MB.',
                 kkDocUrl,
                 () => setKkDocUrl('')
               )}

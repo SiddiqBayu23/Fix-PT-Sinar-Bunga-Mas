@@ -2,7 +2,21 @@ export const BOOTSTRAP_ADMIN_EMAIL = 'fikriramadhan998@gmail.com';
 
 export const PHOTO_MAX_CHARS = 40000;
 const PHOTO_MAX_SIDE = 360;
-export const EMPLOYEE_DOC_MAX_CHARS = 640000;
+/** Batas ukuran berkas permanen (Foto Profil, Foto KTP, Foto KK) di Cloudflare R2: 2 MB. */
+export const PERMANENT_MEDIA_MAX_BYTES = 2 * 1024 * 1024;
+/** Batas panjang Data URL Base64 setara ~2 MB biner untuk fallback database. */
+export const PERMANENT_MEDIA_MAX_DATA_URL_CHARS = 2800000;
+export const PROFILE_PHOTO_MAX_CHARS = 300000;
+export const EMPLOYEE_DOC_MAX_CHARS = PERMANENT_MEDIA_MAX_DATA_URL_CHARS;
+
+/** Menghitung estimasi ukuran byte biner dari string Data URL Base64. */
+export function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return dataUrl.length;
+  const base64 = dataUrl.slice(commaIdx + 1).trim();
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+}
 
 export async function compressImage(
   dataUrl: string,
