@@ -64,9 +64,9 @@ export function consumeOAuthCallbackErrorFromUrl(): string | null {
 
 export function getAuthRedirectUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin;
+    return `${window.location.origin}/`;
   }
-  return 'http://localhost:5173';
+  return 'http://localhost:5174/';
 }
 
 export function mapSupabaseAuthError(err: unknown): string {
@@ -146,4 +146,47 @@ export async function deleteEmployeeAccount(uid: string): Promise<boolean> {
     throw new Error(error.message || 'Gagal menghapus akun karyawan.');
   }
   return true;
+}
+
+export type ServiceConnectionStatus = 'connected' | 'unconfigured' | 'disconnected';
+
+export interface ServiceHealthResult {
+  status: ServiceConnectionStatus;
+  latencyMs?: number;
+  detail: string;
+}
+
+export async function checkSupabaseConnection(signal?: AbortSignal): Promise<ServiceHealthResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      status: 'unconfigured',
+      detail: 'VITE_SUPABASE_URL atau VITE_SUPABASE_ANON_KEY belum dikonfigurasi.',
+    };
+  }
+  const started = performance.now();
+  try {
+    let query = supabase.from('divisions').select('id').limit(1);
+    if (signal) {
+      query = query.abortSignal(signal);
+    }
+    const { error } = await query;
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (error) {
+      return {
+        status: 'disconnected',
+        latencyMs,
+        detail: error.message || 'Gagal terhubung ke database Supabase.',
+      };
+    }
+    return {
+      status: 'connected',
+      latencyMs,
+      detail: 'Database, Auth & RLS aktif',
+    };
+  } catch (err) {
+    return {
+      status: 'disconnected',
+      detail: err instanceof Error ? err.message : 'Koneksi Supabase gagal.',
+    };
+  }
 }

@@ -1050,7 +1050,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           );
           return;
         }
-        handleFirestoreError(err, OperationType.WRITE, empPath);
+        console.error('Supabase DB Error:', OperationType.WRITE, empPath, err);
+        await closeSessionWithNotice(
+          'Gagal menginisialisasi profil Admin HRD di Supabase. Periksa data master & kebijakan RLS.'
+        );
       }
     };
 

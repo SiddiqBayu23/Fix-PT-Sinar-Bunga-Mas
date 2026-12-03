@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,13 +8,18 @@ import {
   ChevronUp,
   ClipboardList,
   Clock,
+  Cloud,
+  Database,
   FileBadge2,
   FileCheck2,
   Info,
+  RefreshCw,
   X,
   XCircle,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import { checkSupabaseConnection, type ServiceHealthResult } from '../supabase';
+import { checkR2Connection } from '../utils/r2Storage';
 import {
   checkScheduleGaps,
   contractRemainingDays,
@@ -81,6 +86,44 @@ export function HomeNotificationPanel({
   const [expanded, setExpanded] = useState(false);
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
 
+  const isHrdAdmin = currentUser?.role === 'hrd';
+  const currentUid = currentUser?.uid ?? '';
+  const [checkingCloud, setCheckingCloud] = useState(false);
+  const [supabaseHealth, setSupabaseHealth] = useState<ServiceHealthResult | null>(null);
+  const [r2Health, setR2Health] = useState<ServiceHealthResult | null>(null);
+  const healthAbortRef = useRef<AbortController | null>(null);
+
+  const runCloudHealthCheck = useCallback(async () => {
+    if (!isHrdAdmin || !currentUid) return;
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+    setCheckingCloud(true);
+    try {
+      const [sbRes, r2Res] = await Promise.all([
+        checkSupabaseConnection(controller.signal),
+        checkR2Connection(currentUid, controller.signal),
+      ]);
+      if (!controller.signal.aborted) {
+        setSupabaseHealth(sbRes);
+        setR2Health(r2Res);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (healthAbortRef.current === controller) {
+        setCheckingCloud(false);
+      }
+    }
+  }, [isHrdAdmin, currentUid]);
+
+  useEffect(() => {
+    if (!isHrdAdmin || !currentUid) return;
+    void runCloudHealthCheck();
+    return () => {
+      healthAbortRef.current?.abort();
+    };
+  }, [isHrdAdmin, currentUid, runCloudHealthCheck]);
   const adminStats = useMemo(() => {
     if (currentUser?.role !== 'hrd') {
       return {
@@ -582,6 +625,72 @@ export function HomeNotificationPanel({
           )}
         </div>
       </div>
+
+      {isHrdAdmin && (
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#0B2453]">
+              Status Koneksi Cloud (Admin)
+            </span>
+            <button
+              type="button"
+              onClick={() => void runCloudHealthCheck()}
+              disabled={checkingCloud}
+              className="text-[11px] font-bold text-[#0B2453] hover:underline disabled:opacity-60 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingCloud ? 'animate-spin' : ''}`} />
+              <span>{checkingCloud ? 'Memeriksa...' : 'Cek Ulang'}</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {(
+              [
+                { label: 'Supabase', Icon: Database, result: supabaseHealth },
+                { label: 'Cloudflare R2', Icon: Cloud, result: r2Health },
+              ] as const
+            ).map(({ label, Icon, result }) => {
+              const st = result?.status;
+              const badgeCls =
+                st === 'connected'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : st === 'unconfigured'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : st === 'disconnected'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200';
+              const statusLabel =
+                st === 'connected'
+                  ? `Terhubung${result?.latencyMs ? ` (${result.latencyMs} ms)` : ''}`
+                  : st === 'unconfigured'
+                    ? 'Belum Dikonfigurasi'
+                    : st === 'disconnected'
+                      ? 'Terputus'
+                      : 'Memeriksa...';
+              return (
+                <div
+                  key={label}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Icon className="w-4 h-4 text-[#0B2453] shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-[#0B2453] truncate">{label}</p>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        {result?.detail ?? 'Menguji sambungan...'}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${badgeCls}`}
+                  >
+                    {statusLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {allItems.length > 1 && (
         <div className="flex flex-wrap items-center gap-1.5">

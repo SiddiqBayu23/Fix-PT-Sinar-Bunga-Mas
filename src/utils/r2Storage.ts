@@ -1,4 +1,4 @@
-import { supabase } from '../supabase';
+import { supabase, type ServiceHealthResult } from '../supabase';
 
 const R2_GATEWAY_URL = (import.meta.env.VITE_R2_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
 
@@ -177,4 +177,45 @@ export function clearR2BlobCache(): void {
   }
   blobUrlCache.clear();
   inflightFetches.clear();
+}
+
+export async function checkR2Connection(
+  uid: string,
+  signal?: AbortSignal
+): Promise<ServiceHealthResult> {
+  if (!isR2StorageConfigured()) {
+    return {
+      status: 'unconfigured',
+      detail: 'VITE_R2_GATEWAY_URL belum diisi (upload fallback Data URL).',
+    };
+  }
+  const started = performance.now();
+  try {
+    const token = await getAccessToken();
+    const probeKey = buildR2ObjectKey('profiles', uid, '_healthcheck.txt');
+    const response = await fetch(`${R2_GATEWAY_URL}/file?key=${encodeURIComponent(probeKey)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (response.ok || response.status === 404) {
+      return {
+        status: 'connected',
+        latencyMs,
+        detail: 'Worker Gateway & Bucket R2 aktif',
+      };
+    }
+    const errBody = (await response.json().catch(() => null)) as { error?: string } | null;
+    return {
+      status: 'disconnected',
+      latencyMs,
+      detail: errBody?.error || `Gateway merespons HTTP ${response.status}.`,
+    };
+  } catch (err) {
+    return {
+      status: 'disconnected',
+      detail: err instanceof Error ? err.message : 'Worker Cloudflare R2 tidak terjangkau.',
+    };
+  }
 }
