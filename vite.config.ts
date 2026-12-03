@@ -14,7 +14,7 @@ function assertVercelSupabaseEnv(env: Record<string, string>): void {
 
   if (!url) {
     problems.push('VITE_SUPABASE_URL kosong');
-  } else if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)) {
+  } else if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(url)) {
     problems.push(`VITE_SUPABASE_URL tidak valid: "${url}" (harus https://<ref>.supabase.co)`);
   }
 
