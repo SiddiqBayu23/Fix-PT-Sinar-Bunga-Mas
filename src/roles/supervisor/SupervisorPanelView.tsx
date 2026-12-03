@@ -2,26 +2,50 @@ import React, { useMemo, useState } from 'react';
 import {
   CalendarClock,
   CalendarDays,
+  Camera,
   CheckCircle2,
   Clock3,
   DoorOpen,
+  FileCheck2,
   History,
+  IdCard,
   Paperclip,
   RefreshCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Timer,
   UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
 import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
+import { AttendanceValidationPanel } from '../../shared/AttendanceValidationPanel';
+import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { R2Image } from '../../shared/R2Image';
-import type { ApprovalStatus } from '../../types/hris';
-import { checkLeaveBackupCoverage, formatRupiah, isIsoDateWithinRange } from '../../utils/hrisLogic';
+import { DocumentValidationPanel } from '../admin/DocumentValidationPanel';
+import { EmployeeDetailPage } from '../admin/EmployeeDetailPage';
+import { NewEmployeePage } from '../admin/NewEmployeePage';
+import { ROLE_LABELS, type ApprovalStatus } from '../../types/hris';
+import {
+  checkLeaveBackupCoverage,
+  formatRupiah,
+  isIsoDateWithinRange,
+  shiftTemplateName,
+} from '../../utils/hrisLogic';
+
+export type SupervisorSubTab =
+  | 'persetujuan'
+  | 'karyawan'
+  | 'validasi-dokumen'
+  | 'absensi'
+  | 'bantu-presensi'
+  | 'jadwal'
+  | 'input-karyawan';
 
 interface SupervisorPanelViewProps {
   /** Opsional: pakai toast global App bila disediakan. */
@@ -31,7 +55,12 @@ interface SupervisorPanelViewProps {
    * memantau/memutuskan antrean tiap supervisor). Default: pengguna yang login.
    */
   supervisorUid?: string;
-  defaultSubTab?: 'persetujuan' | 'jadwal' | 'bantu-presensi';
+  defaultSubTab?: SupervisorSubTab;
+  activeSubTab?: SupervisorSubTab;
+  onChangeSubTab?: (tab: SupervisorSubTab) => void;
+  detailUid?: string | null;
+  onOpenDetail?: (uid: string) => void;
+  onCloseDetail?: () => void;
 }
 
 interface SupervisedItem {
@@ -87,19 +116,29 @@ export function SupervisorPanelView({
   onShowToast,
   supervisorUid,
   defaultSubTab = 'persetujuan',
+  activeSubTab,
+  onChangeSubTab,
+  detailUid,
+  onOpenDetail,
+  onCloseDetail,
 }: SupervisorPanelViewProps) {
   const {
     currentUser,
     employees,
+    attendance,
     leaves,
     overtimes,
     shiftSwaps,
     exitClearances,
     schedules,
+    employeeDocuments,
+    employeeDocumentMeta,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
+    isFirebaseSynced,
+    shiftTemplateFor,
     wibNow,
   } = useHris();
 
@@ -108,11 +147,29 @@ export function SupervisorPanelView({
   const panelOwner =
     employees.find((emp) => emp.uid === meUid) ?? (supervisorUid ? null : currentUser);
   const isOwnPanel = Boolean(currentUser) && meUid === currentUser?.uid;
+  const canAddTeamMember = isOwnPanel && currentUser?.role === 'supervisor';
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<'persetujuan' | 'jadwal' | 'bantu-presensi'>(defaultSubTab);
+  const [internalSubTab, setInternalSubTab] = useState<SupervisorSubTab>(defaultSubTab);
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (tab: SupervisorSubTab) => {
+    setInternalSubTab(tab);
+    onChangeSubTab?.(tab);
+  };
+  const [internalDetailUid, setInternalDetailUid] = useState<string | null>(null);
+  const resolvedDetailUid = detailUid !== undefined ? detailUid : internalDetailUid;
+  const openDetail = (uid: string) => {
+    if (onOpenDetail) onOpenDetail(uid);
+    else setInternalDetailUid(uid);
+  };
+  const closeDetail = () => {
+    if (onCloseDetail) onCloseDetail();
+    else setInternalDetailUid(null);
+  };
+  const [searchEmp, setSearchEmp] = useState('');
   const [leaveBackupChoice, setLeaveBackupChoice] = useState<Record<string, string>>({});
   const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
+
 
   const queue = useMemo(() => {
     const countOwnPending = (items: SupervisedItem[]) =>
@@ -142,6 +199,46 @@ export function SupervisorPanelView({
     [employees, meUid]
   );
 
+
+  const allTeamMembers = useMemo(
+    () => employees.filter((emp) => emp.supervisorUid === meUid),
+    [employees, meUid]
+  );
+
+  const filteredTeamMembers = useMemo(() => {
+    const q = searchEmp.trim().toLowerCase();
+    if (!q) return allTeamMembers;
+    return allTeamMembers.filter(
+      (e) =>
+        e.nik.toLowerCase().includes(q) ||
+        e.name.toLowerCase().includes(q) ||
+        e.email.toLowerCase().includes(q) ||
+        e.position.toLowerCase().includes(q)
+    );
+  }, [allTeamMembers, searchEmp]);
+
+  const pendingDocValidationCount = useMemo(
+    () =>
+      allTeamMembers.filter((emp) => {
+        if (!emp.active) return false;
+        const docs = employeeDocuments[emp.uid] ?? {};
+        const meta = employeeDocumentMeta[emp.uid] ?? {};
+        const ktpWaiting = Boolean(docs.ktp) && (meta.ktp?.validationStatus ?? 'Menunggu') === 'Menunggu';
+        const kkWaiting = Boolean(docs.kk) && (meta.kk?.validationStatus ?? 'Menunggu') === 'Menunggu';
+        return ktpWaiting || kkWaiting;
+      }).length,
+    [allTeamMembers, employeeDocuments, employeeDocumentMeta]
+  );
+
+  const pendingAttendanceCount = useMemo(() => {
+    const teamUidSet = new Set(allTeamMembers.map((e) => e.uid));
+    return attendance.filter(
+      (rec) =>
+        rec.uid !== meUid &&
+        (rec.supervisorUid === meUid || teamUidSet.has(rec.uid)) &&
+        (!rec.adminValidationStatus || rec.adminValidationStatus === 'Menunggu')
+    ).length;
+  }, [allTeamMembers, attendance, meUid]);
   /** Bawahan (dan diri sendiri) yang izin/cuti disetujui mencakup hari ini. */
   const teamOnLeaveToday = useMemo(
     () =>
@@ -203,6 +300,40 @@ export function SupervisorPanelView({
   ].slice(0, 8);
 
   const emptyHint = 'Tidak ada pengajuan bawahan yang perlu diputuskan.';
+
+
+  const detailEmployee = resolvedDetailUid
+    ? allTeamMembers.find((emp) => emp.uid === resolvedDetailUid) ?? null
+    : null;
+
+  if (detailEmployee) {
+    return (
+      <EmployeeDetailPage
+        employee={detailEmployee}
+        onBack={closeDetail}
+        onShowToast={notify}
+      />
+    );
+  }
+
+  if (subTab === 'input-karyawan' && canAddTeamMember) {
+    return (
+      <NewEmployeePage
+        mode="supervisor"
+        backLabel="Kembali ke Data Karyawan"
+        onBack={() => setSubTab('karyawan')}
+        onCreated={(emp) => {
+          setSubTab('karyawan');
+          notify(
+            isFirebaseSynced
+              ? `Anggota tim ${emp.name} (${emp.nik}) berhasil ditambahkan dan siap login.`
+              : `Anggota tim ${emp.name} (${emp.nik}) ditambahkan ke tim Anda (mode lokal, belum tersambung Supabase).`
+          );
+        }}
+        onShowToast={notify}
+      />
+    );
+  }
 
   return (
     <div className="space-y-4 no-print">
@@ -271,8 +402,7 @@ export function SupervisorPanelView({
           </div>
         </div>
       </section>
-
-      {/* Sub-tab Switcher: Persetujuan Tim vs Jadwal & Shift Divisi vs Bantu Presensi */}
+      {/* Sub-tab Switcher */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
         <button
           type="button"
@@ -294,15 +424,51 @@ export function SupervisorPanelView({
 
         <button
           type="button"
-          onClick={() => setSubTab('jadwal')}
+          onClick={() => setSubTab('karyawan')}
           className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'jadwal'
+            subTab === 'karyawan'
               ? 'bg-[#0B2453] text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <CalendarDays className="w-4 h-4" />
-          <span>Jadwal &amp; Shift Divisi</span>
+          <Users className="w-4 h-4" />
+          <span>Data Karyawan ({allTeamMembers.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('validasi-dokumen')}
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            subTab === 'validasi-dokumen'
+              ? 'bg-[#0B2453] text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <FileCheck2 className="w-4 h-4" />
+          <span>Validasi KTP/KK</span>
+          {pendingDocValidationCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-600 text-white font-mono">
+              {pendingDocValidationCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('absensi')}
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            subTab === 'absensi'
+              ? 'bg-[#0B2453] text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <Camera className="w-4 h-4" />
+          <span>Validasi Absensi</span>
+          {pendingAttendanceCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-600 text-white font-mono">
+              {pendingAttendanceCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -317,7 +483,188 @@ export function SupervisorPanelView({
           <UserCheck className="w-4 h-4" />
           <span>Bantu Presensi Staf</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('jadwal')}
+          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            subTab === 'jadwal'
+              ? 'bg-[#0B2453] text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4" />
+          <span>Jadwal &amp; Shift Divisi</span>
+        </button>
+
+        {canAddTeamMember && (
+          <button
+            type="button"
+            onClick={() => setSubTab('input-karyawan')}
+            className="h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] shadow-xs"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Tambah User / Anggota</span>
+          </button>
+        )}
       </div>
+
+      {subTab === 'karyawan' && (
+        <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-xs border border-slate-200/80 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                aria-label="Cari anggota tim"
+                value={searchEmp}
+                onChange={(e) => setSearchEmp(e.target.value)}
+                placeholder="Cari NIK, email, nama, atau jabatan anggota..."
+                className="w-full h-10 rounded-xl border border-slate-200 pl-9 pr-3 text-xs sm:text-sm focus:border-[#0B2453] focus:outline-none"
+              />
+            </div>
+
+            {canAddTeamMember && (
+              <button
+                type="button"
+                onClick={() => setSubTab('input-karyawan')}
+                className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Input Karyawan Baru</span>
+              </button>
+            )}
+          </div>
+
+          {filteredTeamMembers.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-1">
+              <p className="text-xs font-bold text-slate-600">
+                {allTeamMembers.length === 0
+                  ? 'Belum ada anggota tim yang terdaftar di bawah Anda.'
+                  : 'Tidak ada anggota tim yang cocok dengan pencarian.'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {allTeamMembers.length === 0
+                  ? 'Klik Input Karyawan Baru untuk menambahkan anggota divisi Anda.'
+                  : 'Ubah kata kunci pencarian Anda.'}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[960px] text-left text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500 font-bold">
+                    <th className="py-2.5 px-3">NIK</th>
+                    <th className="py-2.5 px-3">Karyawan</th>
+                    <th className="py-2.5 px-3">Divisi</th>
+                    <th className="py-2.5 px-3">Peran</th>
+                    <th className="py-2.5 px-3">Shift</th>
+                    <th className="py-2.5 px-3 text-center">Kuota Izin</th>
+                    <th className="py-2.5 px-3">Status Akun</th>
+                    <th className="py-2.5 px-3">Kontrak</th>
+                    <th className="py-2.5 px-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredTeamMembers.map((emp) => (
+                    <tr key={emp.uid} className="hover:bg-slate-50/70 align-middle">
+                      <td className="py-3 px-3 font-mono font-bold text-[#0B2453] whitespace-nowrap">
+                        {emp.nik}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <EmployeeAvatar
+                            name={emp.name}
+                            photoUrl={emp.photoUrl}
+                            className="w-9 h-9"
+                            textClassName="text-[11px]"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900">{emp.name}</div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {emp.position} &bull; {emp.email}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700">
+                          {emp.division}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700">
+                          {ROLE_LABELS[emp.role]}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="text-[11px] font-semibold text-slate-700">
+                          {shiftTemplateName(emp.shiftCode)}
+                        </div>
+                        <div className="text-[10px] text-slate-500 tabular-nums">
+                          {shiftTemplateFor(emp.shiftCode, emp.division).startTime}–
+                          {shiftTemplateFor(emp.shiftCode, emp.division).endTime}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap text-center">
+                        <span className="font-mono font-bold text-slate-900">
+                          {emp.leaveQuota ?? 12}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-bold"> hari</span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                            emp.active
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {emp.active ? 'Aktif' : 'Non-Aktif'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="text-[11px] font-bold text-[#0B2453]">{emp.contractType}</div>
+                        <div
+                          className={`text-[10px] font-semibold ${
+                            emp.contractSigned ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {emp.contractSigned ? 'TTD Digital' : 'Belum TTD'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openDetail(emp.uid)}
+                          title={`Buka data pribadi, KTP/KK, dan dokumen ${emp.name}`}
+                          aria-label={`Detail karyawan ${emp.name}`}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg text-[11px] font-extrabold bg-[#0B2453] text-white hover:bg-[#163A7A] transition-all cursor-pointer"
+                        >
+                          <IdCard className="w-3 h-3" />
+                          Detail
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {subTab === 'validasi-dokumen' && (
+        <DocumentValidationPanel
+          supervisorUid={meUid}
+          onOpenDetail={openDetail}
+          onShowToast={notify}
+        />
+      )}
+
+      {subTab === 'absensi' && (
+        <AttendanceValidationPanel supervisorUid={meUid} onShowToast={notify} />
+      )}
 
       {subTab === 'jadwal' && (
         <ScheduleCalendarView forcedDivision={panelOwner.division} onShowToast={notify} />
@@ -717,16 +1064,44 @@ export function SupervisorPanelView({
 
       {/* Anggota tim */}
       <section className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3">
-        <SectionHeader
-          icon={<Users className="w-4 h-4" />}
-          title="Anggota Tim"
-          count={0}
-          hint={`${teamMembers.length} bawahan langsung`}
-        />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
+            <span className="text-[#0B2453]">
+              <Users className="w-4 h-4" />
+            </span>
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-[#0B2453]">Anggota Tim</h2>
+              <p className="text-[11px] text-slate-500">{teamMembers.length} bawahan langsung</p>
+            </div>
+          </div>
+          {canAddTeamMember && (
+            <button
+              type="button"
+              onClick={() => setSubTab('input-karyawan')}
+              className="h-9 px-3.5 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Tambah Anggota Tim</span>
+            </button>
+          )}
+        </div>
         {teamMembers.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            Belum ada karyawan yang menunjuk Anda sebagai atasan langsung.
-          </p>
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              Belum ada karyawan yang terhubung ke tim Anda. Anda dapat langsung menambahkan anggota tim baru tanpa melalui menu HRD.
+            </p>
+            {canAddTeamMember && (
+              <button
+                type="button"
+                onClick={() => setSubTab('input-karyawan')}
+                className="h-9 px-3.5 rounded-xl bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Tambah Anggota</span>
+              </button>
+            )}
+          </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {teamMembers.map((emp) => (

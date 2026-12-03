@@ -167,10 +167,19 @@ interface NewEmployeePageProps {
   onBack: () => void;
   onCreated: (employee: Employee) => void;
   onShowToast: (message: string) => void;
+  mode?: 'hrd' | 'supervisor';
+  backLabel?: string;
 }
 
-export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeePageProps) {
+export function NewEmployeePage({
+  onBack,
+  onCreated,
+  onShowToast,
+  mode,
+  backLabel,
+}: NewEmployeePageProps) {
   const {
+    currentUser,
     employees,
     divisions,
     addEmployeeByHrd,
@@ -178,7 +187,15 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
     wibNow,
   } = useHris();
 
-  const initialDivision = divisions[0] ?? '';
+  const isSupervisorMode =
+    mode === 'supervisor' || (mode !== 'hrd' && currentUser?.role === 'supervisor');
+  const availableDivisions = useMemo(() => {
+    if (isSupervisorMode && currentUser?.division) return [currentUser.division];
+    return divisions;
+  }, [isSupervisorMode, currentUser?.division, divisions]);
+
+  const initialDivision =
+    isSupervisorMode && currentUser?.division ? currentUser.division : (divisions[0] ?? '');
   const initialComp = getDivisionCompensationDefaults(initialDivision || 'HRD');
 
   const [form, setForm] = useState<NewEmployeeForm>(() => ({
@@ -188,7 +205,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
     position: '',
     division: initialDivision,
     role: 'employee',
-    supervisorUid: '',
+    supervisorUid: isSupervisorMode && currentUser ? currentUser.uid : '',
     contractType: initialComp.contractType,
     joinDate: wibNow.isoDate,
     contractEnd: addMonthsToIsoDate(wibNow.isoDate, 12),
@@ -228,7 +245,18 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
   const [kkDocUrl, setKkDocUrl] = useState('');
   const [busyImage, setBusyImage] = useState<'photo' | EmployeeDocumentKind | null>(null);
 
-  const activeDivision = divisions.includes(form.division) ? form.division : (divisions[0] ?? '');
+  const activeDivision =
+    isSupervisorMode && currentUser?.division
+      ? currentUser.division
+      : divisions.includes(form.division)
+        ? form.division
+        : (divisions[0] ?? '');
+  const resolvedRole: UserRole = isSupervisorMode ? 'employee' : form.role;
+  const resolvedSupervisorUid = isSupervisorMode
+    ? (currentUser?.uid ?? '')
+    : resolvedRole === 'employee'
+      ? form.supervisorUid
+      : '';
 
   const supervisorCandidates = useMemo(
     () => employees.filter((emp) => emp.role === 'supervisor' && emp.division === activeDivision && emp.active),
@@ -406,8 +434,8 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
         name: form.name.trim(),
         position: form.position.trim(),
         division: activeDivision,
-        role: form.role,
-        supervisorUid: form.role === 'employee' ? form.supervisorUid : '',
+        role: resolvedRole,
+        supervisorUid: resolvedSupervisorUid,
         contractType: form.contractType,
         joinDate: form.joinDate,
         contractEnd: form.contractType === 'PKWTT' ? '2099-12-31' : form.contractEnd,
@@ -553,7 +581,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             <button
               type="button"
               onClick={onBack}
-              aria-label="Kembali ke Data Karyawan"
+              aria-label={backLabel ?? (isSupervisorMode ? 'Kembali ke Panel Tim' : 'Kembali ke Data Karyawan')}
               className="h-9 w-9 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 inline-flex items-center justify-center cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -561,12 +589,19 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             <div className="min-w-0">
               <p className="text-[10px] font-extrabold uppercase tracking-wide text-[#F3CA62] inline-flex items-center gap-1.5">
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>Menu Admin &bull; Input Karyawan Baru</span>
+                <span>
+                  {isSupervisorMode
+                    ? 'Menu Supervisor • Tambah Anggota Tim'
+                    : 'Menu Admin • Input Karyawan Baru'}
+                </span>
               </p>
-              <h2 className="text-lg sm:text-xl font-extrabold">Registrasi Karyawan Lengkap</h2>
+              <h2 className="text-lg sm:text-xl font-extrabold">
+                {isSupervisorMode ? 'Tambah Anggota Tim Baru' : 'Registrasi Karyawan Lengkap'}
+              </h2>
               <p className="text-xs text-white/75 mt-0.5">
-                Semua kolom identitas, kontak, keluarga, rekening bank, kontak darurat, PTKP, dan NPWP
-                wajib diisi lengkap. Input jadwal jaga tidak dilakukan di halaman ini.
+                {isSupervisorMode
+                  ? `Anggota baru otomatis masuk ke Divisi ${activeDivision} dengan Anda sebagai atasan langsung. Kolom data pribadi bersifat opsional dan dapat dilengkapi karyawan nanti.`
+                  : 'Semua kolom identitas, kontak, keluarga, rekening bank, kontak darurat, PTKP, dan NPWP wajib diisi lengkap. Input jadwal jaga tidak dilakukan di halaman ini.'}
               </p>
             </div>
           </div>
@@ -581,7 +616,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </button>
             <button
               type="submit"
-              disabled={saving || divisions.length === 0 || !activeDivision}
+              disabled={saving || !activeDivision || (!isSupervisorMode && divisions.length === 0)}
               className="h-10 px-4 rounded-xl bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
             >
               <Save className="w-4 h-4" />
@@ -601,7 +636,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
         </div>
       )}
 
-      {divisions.length === 0 && (
+      {!isSupervisorMode && divisions.length === 0 && (
         <div
           role="alert"
           className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-900"
@@ -678,17 +713,23 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   placeholder="mis. Staff Operasional"
                 />
               </Field>
-              <Field id="new-division" label="Divisi" error={errors.division}>
+              <Field
+                id="new-division"
+                label="Divisi"
+                hint={isSupervisorMode ? 'Otomatis mengikuti divisi Anda.' : undefined}
+                error={errors.division}
+              >
                 <select
                   id="new-division"
                   value={activeDivision}
+                  disabled={isSupervisorMode}
                   onChange={(e) => handleDivisionChange(e.target.value as Division)}
-                  className={errors.division ? selectErrorClass : selectClass}
+                  className={`${errors.division ? selectErrorClass : selectClass} disabled:bg-slate-100 disabled:text-slate-600`}
                 >
-                  {divisions.length === 0 ? (
+                  {availableDivisions.length === 0 ? (
                     <option value="">-- Belum ada divisi --</option>
                   ) : (
-                    divisions.map((div) => (
+                    availableDivisions.map((div) => (
                       <option key={div} value={div}>
                         {div}
                       </option>
@@ -696,19 +737,26 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                   )}
                 </select>
               </Field>
-              <Field id="new-role" label="Peran Akun">
+              <Field
+                id="new-role"
+                label="Peran Akun"
+                hint={isSupervisorMode ? 'Supervisor hanya dapat menambahkan akun Karyawan.' : undefined}
+              >
                 <select
                   id="new-role"
-                  value={form.role}
+                  value={resolvedRole}
+                  disabled={isSupervisorMode}
                   onChange={(e) => {
                     const nextRole = e.target.value as UserRole;
                     setForm((prev) => ({ ...prev, role: nextRole, supervisorUid: '' }));
                   }}
-                  className={selectClass}
+                  className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-600`}
                 >
                   <option value="employee">Karyawan</option>
-                  <option value="supervisor">Supervisor</option>
-                  {activeDivision === 'HRD' && <option value="hrd">Admin HRD</option>}
+                  {!isSupervisorMode && <option value="supervisor">Supervisor</option>}
+                  {!isSupervisorMode && activeDivision === 'HRD' && (
+                    <option value="hrd">Admin HRD</option>
+                  )}
                 </select>
               </Field>
               <Field
@@ -716,24 +764,34 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
                 label="Atasan Langsung"
                 required={false}
                 hint={
-                  form.role === 'employee'
-                    ? 'Opsional; kosong berarti pengajuan langsung ke HRD.'
-                    : 'Supervisor/HRD tidak memakai atasan langsung.'
+                  isSupervisorMode
+                    ? 'Otomatis diarahkan kepada Anda agar langsung terhubung ke tim Anda.'
+                    : resolvedRole === 'employee'
+                      ? 'Opsional; kosong berarti pengajuan langsung ke HRD.'
+                      : 'Supervisor/HRD tidak memakai atasan langsung.'
                 }
               >
                 <select
                   id="new-supervisor"
-                  value={form.supervisorUid}
-                  disabled={form.role !== 'employee'}
+                  value={resolvedSupervisorUid}
+                  disabled={isSupervisorMode || resolvedRole !== 'employee'}
                   onChange={(e) => setValue('supervisorUid', e.target.value)}
-                  className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-400`}
+                  className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-600`}
                 >
-                  <option value="">Langsung ke HRD</option>
-                  {supervisorCandidates.map((sup) => (
-                    <option key={sup.uid} value={sup.uid}>
-                      {sup.name} — {sup.position}
+                  {isSupervisorMode && currentUser ? (
+                    <option value={currentUser.uid}>
+                      {currentUser.name} — {currentUser.position}
                     </option>
-                  ))}
+                  ) : (
+                    <>
+                      <option value="">Langsung ke HRD</option>
+                      {supervisorCandidates.map((sup) => (
+                        <option key={sup.uid} value={sup.uid}>
+                          {sup.name} — {sup.position}
+                        </option>
+                      ))}
+                    </>
+                  )}
                 </select>
               </Field>
               <Field id="new-contract-type" label="Jenis Kontrak">
@@ -1181,64 +1239,73 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
             </div>
           </Section>
 
-          <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, opsional">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field
-                id="new-base-salary"
-                label="Gaji Pokok (Rp)"
-                required={false}
-                hint={formatRupiah(Number(form.baseSalary.replace(/[^0-9]/g, '') || 0))}
-                error={errors.baseSalary}
-              >
-                <input
+          {isSupervisorMode ? (
+            <Section title="Kompensasi &amp; Slip Gaji" hint="Dikelola Admin HRD">
+              <p className="text-xs text-slate-600 leading-relaxed rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                Komponen gaji pokok dan tunjangan otomatis memakai standar bawaan Divisi{' '}
+                <strong>{activeDivision}</strong> dan dapat disesuaikan kapan saja oleh Admin HRD.
+              </p>
+            </Section>
+          ) : (
+            <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, opsional">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field
                   id="new-base-salary"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.baseSalary)}
-                  onChange={(e) => setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))}
-                  className={`${errors.baseSalary ? inputErrorClass : inputClass} font-mono font-bold`}
-                />
-              </Field>
-              <Field
-                id="new-position-allowance"
-                label="Tunjangan Jabatan (Rp)"
-                required={false}
-                hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-                error={errors.positionAllowance}
-              >
-                <input
+                  label="Gaji Pokok (Rp)"
+                  required={false}
+                  hint={formatRupiah(Number(form.baseSalary.replace(/[^0-9]/g, '') || 0))}
+                  error={errors.baseSalary}
+                >
+                  <input
+                    id="new-base-salary"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.baseSalary)}
+                    onChange={(e) => setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))}
+                    className={`${errors.baseSalary ? inputErrorClass : inputClass} font-mono font-bold`}
+                  />
+                </Field>
+                <Field
                   id="new-position-allowance"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.positionAllowance)}
-                  onChange={(e) =>
-                    setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                  }
-                  className={`${errors.positionAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
-                />
-              </Field>
-              <Field
-                id="new-meal-allowance"
-                label="Tunjangan Makan &amp; Transport (Rp)"
-                required={false}
-                hint={formatRupiah(
-                  Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                )}
-                error={errors.mealTransportAllowance}
-              >
-                <input
+                  label="Tunjangan Jabatan (Rp)"
+                  required={false}
+                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
+                  error={errors.positionAllowance}
+                >
+                  <input
+                    id="new-position-allowance"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.positionAllowance)}
+                    onChange={(e) =>
+                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
+                    }
+                    className={`${errors.positionAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
+                  />
+                </Field>
+                <Field
                   id="new-meal-allowance"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.mealTransportAllowance)}
-                  onChange={(e) =>
-                    setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                  }
-                  className={`${errors.mealTransportAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
-                />
-              </Field>
-            </div>
-          </Section>
+                  label="Tunjangan Makan &amp; Transport (Rp)"
+                  required={false}
+                  hint={formatRupiah(
+                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
+                  )}
+                  error={errors.mealTransportAllowance}
+                >
+                  <input
+                    id="new-meal-allowance"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.mealTransportAllowance)}
+                    onChange={(e) =>
+                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
+                    }
+                    className={`${errors.mealTransportAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
+                  />
+                </Field>
+              </div>
+            </Section>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -1293,7 +1360,7 @@ export function NewEmployeePage({ onBack, onCreated, onShowToast }: NewEmployeeP
           </button>
           <button
             type="submit"
-            disabled={saving || divisions.length === 0 || !activeDivision}
+            disabled={saving || !activeDivision || (!isSupervisorMode && divisions.length === 0)}
             className="h-10 px-4 rounded-xl bg-[#0B2453] text-white text-xs font-bold hover:bg-[#163A7A] disabled:opacity-60 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Save className="w-4 h-4" />

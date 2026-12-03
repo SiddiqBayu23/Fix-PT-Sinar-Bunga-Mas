@@ -69,6 +69,13 @@ export function getAuthRedirectUrl(): string {
   return 'http://localhost:5174/';
 }
 
+export function getAuthResetPasswordUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/reset-password`;
+  }
+  return 'http://localhost:5174/reset-password';
+}
+
 export function mapSupabaseAuthError(err: unknown): string {
   const msg =
     err instanceof Error
@@ -86,8 +93,14 @@ export function mapSupabaseAuthError(err: unknown): string {
   if (lower.includes('user banned') || lower.includes('banned')) {
     return 'Akun Anda sedang dinonaktifkan oleh Admin HRD.';
   }
+  if (lower.includes('email rate limit') || lower.includes('over_email_send_rate_limit')) {
+    return 'Batas kirim email Supabase tercapai (maks. 2 email/jam tanpa Custom SMTP). Tunggu beberapa saat atau minta tautan reset dari Admin HRD.';
+  }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
     return 'Terlalu banyak percobaan login. Tunggu beberapa saat lalu coba lagi.';
+  }
+  if (lower.includes('otp_expired') || lower.includes('token has expired') || lower.includes('invalid token')) {
+    return 'Tautan reset kata sandi sudah kedaluwarsa atau pernah dipakai. Silakan minta tautan baru.';
   }
   if (lower.includes('already registered') || lower.includes('already exists')) {
     return 'Email ini sudah terdaftar.';
@@ -111,19 +124,68 @@ function requireSupabase(): SupabaseClient {
   return supabase;
 }
 
+async function extractEdgeFunctionError(error: unknown, fallback: string): Promise<string> {
+  if (error !== null && typeof error === 'object' && 'context' in error) {
+    const ctx = (error as { context?: unknown }).context;
+    if (ctx && typeof ctx === 'object' && 'json' in ctx && typeof (ctx as Response).json === 'function') {
+      try {
+        const body = (await (ctx as Response).clone().json()) as { error?: unknown; message?: unknown };
+        if (typeof body?.error === 'string' && body.error.trim()) return body.error.trim();
+        if (typeof body?.message === 'string' && body.message.trim()) return body.message.trim();
+      } catch {
+        // fallback below
+      }
+    }
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+export interface ProvisionEmployeeResult {
+  uid: string;
+  nik?: string;
+  dbProvisioned: boolean;
+}
+
 export async function provisionEmployeeAccount(
   email: string,
   password: string,
-  displayName: string
-): Promise<string> {
+  displayName: string,
+  options?: {
+    redirectTo?: string;
+    employee?: Record<string, unknown>;
+    profile?: Record<string, unknown>;
+  }
+): Promise<ProvisionEmployeeResult> {
   const client = requireSupabase();
-  const { data, error } = await client.functions.invoke<{ uid: string }>('provision-employee', {
-    body: { email, password, displayName },
+  const { data, error } = await client.functions.invoke<{
+    uid: string;
+    nik?: string;
+    dbProvisioned?: boolean;
+  }>('provision-employee', {
+    body: {
+      email,
+      password,
+      displayName,
+      ...(options?.redirectTo ? { redirectTo: options.redirectTo } : {}),
+      ...(options?.employee ? { employee: options.employee } : {}),
+      ...(options?.profile ? { profile: options.profile } : {}),
+    },
   });
   if (error || !data?.uid) {
-    throw new Error(error?.message || 'Gagal membuat akun karyawan.');
+    const message = await extractEdgeFunctionError(error, 'Gagal membuat akun karyawan.');
+    if (message.includes('bukan administrator HRD')) {
+      throw new Error(
+        'Edge Function provision-employee di server Supabase masih versi lama (khusus HRD). Silakan deploy ulang supabase/functions/provision-employee ke Supabase agar Supervisor dapat menambahkan user.'
+      );
+    }
+    throw new Error(message);
   }
-  return data.uid;
+  return {
+    uid: data.uid,
+    nik: data.nik,
+    dbProvisioned: Boolean(data.dbProvisioned),
+  };
 }
 
 export async function setEmployeeActiveAccount(uid: string, active: boolean): Promise<boolean> {
@@ -146,6 +208,44 @@ export async function deleteEmployeeAccount(uid: string): Promise<boolean> {
     throw new Error(error.message || 'Gagal menghapus akun karyawan.');
   }
   return true;
+}
+
+export async function verifyRecoveryTokenHash(
+  tokenHash: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const client = requireSupabase();
+  const { error } = await client.auth.verifyOtp({
+    token_hash: tokenHash,
+    type: 'recovery',
+  });
+  if (error) {
+    return { ok: false, error: mapSupabaseAuthError(error) };
+  }
+  return { ok: true };
+}
+
+export interface EmployeePasswordResetResult {
+  email: string;
+  emailSent: boolean;
+  emailError?: string;
+  recoveryLink?: string;
+}
+
+export async function requestEmployeePasswordReset(
+  uid: string,
+  redirectTo: string
+): Promise<EmployeePasswordResetResult> {
+  const client = requireSupabase();
+  const { data, error } = await client.functions.invoke<EmployeePasswordResetResult>(
+    'reset-employee-password',
+    {
+      body: { uid, redirectTo },
+    }
+  );
+  if (error || !data?.email) {
+    throw new Error(error?.message || 'Gagal memproses reset kata sandi karyawan.');
+  }
+  return data;
 }
 
 export type ServiceConnectionStatus = 'connected' | 'unconfigured' | 'disconnected';

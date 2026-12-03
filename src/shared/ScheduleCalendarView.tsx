@@ -24,7 +24,14 @@ import {
   formatIndonesianDateFromIso,
   getShiftRostersForDate,
   resolveDivisionShiftRule,
+  resolveShiftTolerance,
 } from '../utils/hrisLogic';
+
+const CUSTOM_SESSION_PRESETS = [
+  { label: 'Lembur Sore', name: 'Lembur', startTime: '17:00', endTime: '21:00' },
+  { label: 'Lembur Malam', name: 'Lembur Malam', startTime: '20:00', endTime: '23:00' },
+  { label: 'Sesi Khusus', name: 'Sesi Khusus', startTime: '09:00', endTime: '15:00' },
+] as const;
 
 interface ScheduleCalendarViewProps {
   /** Jika diberikan, batasi divisi ke divisi ini (untuk peran supervisor). HRD dapat memilih semua. */
@@ -39,8 +46,10 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     employees,
     schedules,
     divisionShiftRules,
+    shiftTemplates,
     shiftTemplateFor,
     wibNow,
+    saveCustomDivisionSession,
     saveShiftRoster,
     deleteScheduleEntry,
   } = useHris();
@@ -52,6 +61,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
   const [selectedDivision, setSelectedDivision] = useState<string>(
     supervisorDivision ?? 'all'
   );
+  const [formDivisionOverride, setFormDivisionOverride] = useState<Division>('');
 
   // Navigasi kalender bulanan
   const [currentYear, setCurrentYear] = useState<number>(() => {
@@ -68,6 +78,16 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
 
   // Form input jadwal shift untuk tanggal terpilih
   const [formShiftCode, setFormShiftCode] = useState<ShiftCode>('PAGI');
+  const [sessionMode, setSessionMode] = useState<'preset' | 'custom'>('preset');
+  const [customSessionEditingCode, setCustomSessionEditingCode] = useState<ShiftCode | null>(null);
+  const [customSessionName, setCustomSessionName] = useState('Lembur');
+  const [customStartTime, setCustomStartTime] = useState('17:00');
+  const [customEndTime, setCustomEndTime] = useState('21:00');
+  const [customLateInMin, setCustomLateInMin] = useState(10);
+  const [customEarlyOutMin, setCustomEarlyOutMin] = useState(15);
+  const [customLateOutMin, setCustomLateOutMin] = useState(15);
+  const [formLocation, setFormLocation] = useState('');
+  const [formNotes, setFormNotes] = useState('');
   const [formPrimaryUids, setFormPrimaryUids] = useState<string[]>([]);
   const [formBackupUid, setFormBackupUid] = useState<string>('');
   /** Rincian peringatan jadwal dibuka manual agar banner tidak menutupi kalender. */
@@ -106,8 +126,11 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
   const effectiveDivisionForForm = useMemo(() => {
     if (supervisorDivision) return supervisorDivision;
     if (selectedDivision !== 'all') return selectedDivision;
+    if (formDivisionOverride && availableDivisions.includes(formDivisionOverride)) {
+      return formDivisionOverride;
+    }
     return availableDivisions[0] ?? 'HRD';
-  }, [supervisorDivision, selectedDivision, availableDivisions]);
+  }, [supervisorDivision, selectedDivision, formDivisionOverride, availableDivisions]);
 
   // Daftar shift yang diizinkan untuk divisi form
   const allowedShifts = useMemo(() => {
@@ -230,13 +253,42 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     });
   };
 
+  const openCustomSessionBuilder = (editCode?: ShiftCode) => {
+    if (editCode) {
+      const tpl = shiftTemplateFor(editCode, effectiveDivisionForForm);
+      const rule = resolveDivisionShiftRule(effectiveDivisionForForm, divisionShiftRules);
+      const tol = resolveShiftTolerance(editCode, rule);
+      setCustomSessionEditingCode(editCode);
+      setCustomSessionName(tpl.name);
+      setCustomStartTime(tpl.startTime);
+      setCustomEndTime(tpl.endTime);
+      setCustomLateInMin(tol.lateInMinutes);
+      setCustomEarlyOutMin(tol.earlyOutMinutes);
+      setCustomLateOutMin(tol.lateOutMinutes);
+    } else {
+      setCustomSessionEditingCode(null);
+      setCustomSessionName('Lembur');
+      setCustomStartTime('17:00');
+      setCustomEndTime('21:00');
+      setCustomLateInMin(10);
+      setCustomEarlyOutMin(15);
+      setCustomLateOutMin(15);
+    }
+    setSessionMode('custom');
+  };
+
   const startEditRoster = (roster: (typeof rostersOnSelectedDate)[number]) => {
     if (isHrd && !forcedDivision) {
       setSelectedDivision(roster.division);
     }
+    setSessionMode('preset');
+    setCustomSessionEditingCode(null);
     setFormShiftCode(roster.shiftCode);
     setFormPrimaryUids(roster.primaryStaff.map((s) => s.uid));
     setFormBackupUid(roster.backupStaff?.uid ?? '');
+    const primaryEntry = roster.entries.find((ent) => !ent.isBackup) ?? roster.entries[0];
+    setFormLocation(primaryEntry?.location ?? '');
+    setFormNotes(primaryEntry?.notes ?? '');
     setEditingRoster({
       date: selectedDate,
       division: roster.division,
@@ -248,8 +300,12 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
 
   const cancelEditRoster = () => {
     setEditingRoster(null);
+    setSessionMode('preset');
+    setCustomSessionEditingCode(null);
     setFormPrimaryUids([]);
     setFormBackupUid('');
+    setFormLocation('');
+    setFormNotes('');
   };
 
   const handleSaveRoster = async (e: React.FormEvent) => {
@@ -257,6 +313,16 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     if (formPrimaryUids.length === 0) {
       onShowToast?.('Pilih minimal 1 staf untuk bertugas jaga.');
       return;
+    }
+    if (sessionMode === 'custom') {
+      if (customSessionName.trim().length < 2) {
+        onShowToast?.('Nama sesi custom minimal 2 karakter (mis. Lembur).');
+        return;
+      }
+      if (!customStartTime || !customEndTime) {
+        onShowToast?.('Jam mulai dan jam selesai sesi custom wajib diisi.');
+        return;
+      }
     }
     if (!formBackupUid) {
       const confirmNoBackup = window.confirm(
@@ -266,12 +332,38 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     }
 
     setIsSaving(true);
+    let shiftCodeToSave = activeFormShiftCode;
+    let savedSessionLabel = shiftTemplateFor(activeFormShiftCode, effectiveDivisionForForm).name;
+
+    if (sessionMode === 'custom') {
+      const sessionRes = await saveCustomDivisionSession({
+        division: effectiveDivisionForForm,
+        name: customSessionName,
+        startTime: customStartTime,
+        endTime: customEndTime,
+        toleranceMinutes: customLateInMin,
+        earlyOutMinutes: customEarlyOutMin,
+        lateOutMinutes: customLateOutMin,
+        existingCode: customSessionEditingCode ?? undefined,
+      });
+      if (!sessionRes.ok) {
+        setIsSaving(false);
+        onShowToast?.(sessionRes.error);
+        return;
+      }
+      shiftCodeToSave = sessionRes.code;
+      savedSessionLabel = `${sessionRes.template.name} (${sessionRes.template.startTime}–${sessionRes.template.endTime})`;
+      setFormShiftCode(sessionRes.code);
+    }
+
     const res = await saveShiftRoster({
       date: selectedDate,
       division: effectiveDivisionForForm,
-      shiftCode: activeFormShiftCode,
+      shiftCode: shiftCodeToSave,
       primaryUids: formPrimaryUids,
       backupUid: formBackupUid || undefined,
+      location: formLocation.trim() || undefined,
+      notes: formNotes.trim() || undefined,
     });
 
     if (res.ok && editingRoster && editingRoster.date === selectedDate) {
@@ -288,11 +380,15 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     if (res.ok) {
       const actionLabel = editingRoster ? 'diperbarui' : 'disimpan';
       onShowToast?.(
-        `Jadwal shift ${activeFormShiftCode} tanggal ${selectedDate} berhasil ${actionLabel} (${res.created} staf).`
+        `Jadwal ${savedSessionLabel} tanggal ${selectedDate} berhasil ${actionLabel} (${res.created} staf).`
       );
       setEditingRoster(null);
+      setSessionMode('preset');
+      setCustomSessionEditingCode(null);
       setFormPrimaryUids([]);
       setFormBackupUid('');
+      setFormLocation('');
+      setFormNotes('');
     } else {
       onShowToast?.(res.error ?? 'Gagal menyimpan jadwal.');
     }
@@ -624,7 +720,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                       <div className="flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-[#C69214]" />
                         <span className="text-sm font-extrabold text-[#0B2453]">
-                          {roster.shiftCode} ({tpl.startTime}–{tpl.endTime} WIB)
+                          {tpl.name} ({tpl.startTime}–{tpl.endTime} WIB)
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -793,6 +889,32 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
             </div>
           )}
           <form onSubmit={handleSaveRoster} className="space-y-4">
+            {isHrd && !forcedDivision && availableDivisions.length > 0 && (
+              <div>
+                <label className="block text-xs font-bold text-[#0B2453] mb-1">
+                  Divisi Penugasan
+                </label>
+                <select
+                  aria-label="Divisi Penugasan"
+                  value={effectiveDivisionForForm}
+                  onChange={(e) => {
+                    const nextDiv = e.target.value;
+                    setFormDivisionOverride(nextDiv);
+                    if (selectedDivision !== 'all') setSelectedDivision(nextDiv);
+                    setFormPrimaryUids([]);
+                    setFormBackupUid('');
+                    setEditingRoster(null);
+                  }}
+                  className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                >
+                  {availableDivisions.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-[#0B2453] mb-1">
@@ -810,23 +932,227 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0B2453] mb-1">
-                  Pilih Shift
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-[#0B2453]">
+                    Pilih Shift / Sesi ({effectiveDivisionForForm})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (sessionMode === 'custom') {
+                        setSessionMode('preset');
+                        setCustomSessionEditingCode(null);
+                      } else {
+                        openCustomSessionBuilder();
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-lg border cursor-pointer transition-colors ${
+                      sessionMode === 'custom'
+                        ? 'bg-slate-100 text-slate-700 border-slate-300'
+                        : 'bg-amber-50 text-[#9B710D] border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    {sessionMode === 'custom' ? (
+                      <>
+                        <X className="w-3 h-3" />
+                        <span>Pakai Shift Standar</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3 h-3" />
+                        <span>Sesi Custom</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {sessionMode === 'preset' ? (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Pilih Shift atau Sesi"
+                      value={activeFormShiftCode}
+                      onChange={(e) => setFormShiftCode(e.target.value as ShiftCode)}
+                      className="flex-1 h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold focus:border-[#0B2453] focus:outline-none"
+                    >
+                      {allowedShifts.map((code) => {
+                        const tpl = shiftTemplateFor(code, effectiveDivisionForForm);
+                        const isCustomTpl = shiftTemplates.some((t) => t.code === code && t.custom);
+                        return (
+                          <option key={code} value={code}>
+                            {tpl.name} ({tpl.startTime}–{tpl.endTime})
+                            {isCustomTpl ? ' • Custom' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {shiftTemplates.some((t) => t.code === activeFormShiftCode && t.custom) && (
+                      <button
+                        type="button"
+                        title="Ubah jam sesi custom ini"
+                        onClick={() => openCustomSessionBuilder(activeFormShiftCode)}
+                        className="h-10 px-2.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#9B710D] text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Ubah</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="h-10 rounded-xl border border-amber-300 bg-amber-50/70 px-3 flex items-center justify-between text-xs font-extrabold text-amber-900">
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Clock className="w-3.5 h-3.5 text-[#C69214] shrink-0" />
+                      {customSessionEditingCode
+                        ? `Edit Sesi: ${customSessionName}`
+                        : `Sesi Custom Baru (${customStartTime}–${customEndTime})`}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {sessionMode === 'custom' && (
+              <div className="rounded-2xl border border-amber-300 bg-amber-50/50 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[#0B2453] flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-[#C69214]" />
+                    <span>
+                      {customSessionEditingCode
+                        ? 'Ubah Pengaturan Sesi Custom'
+                        : 'Buat Sesi Custom (Contoh: Lembur / Sesi Khusus)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {CUSTOM_SESSION_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setCustomSessionName(preset.name);
+                          setCustomStartTime(preset.startTime);
+                          setCustomEndTime(preset.endTime);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white border border-amber-200 hover:border-[#C69214] text-[10px] font-bold text-[#0B2453] cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-1">
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Nama Sesi *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={customSessionName}
+                      onChange={(e) => setCustomSessionName(e.target.value)}
+                      placeholder="mis. Lembur"
+                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Jam Mulai *
+                    </label>
+                    <input
+                      type="time"
+                      value={customStartTime}
+                      onChange={(e) => setCustomStartTime(e.target.value)}
+                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 font-mono text-xs font-bold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Jam Selesai *
+                    </label>
+                    <input
+                      type="time"
+                      value={customEndTime}
+                      onChange={(e) => setCustomEndTime(e.target.value)}
+                      className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 font-mono text-xs font-bold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      Telat Masuk (mnt)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={720}
+                      value={customLateInMin}
+                      onChange={(e) => setCustomLateInMin(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      Pulang Awal (mnt)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={720}
+                      value={customEarlyOutMin}
+                      onChange={(e) => setCustomEarlyOutMin(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                      Telat Pulang (mnt)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={720}
+                      value={customLateOutMin}
+                      onChange={(e) => setCustomLateOutMin(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                  Sesi custom ini akan disimpan untuk Divisi <strong>{effectiveDivisionForForm}</strong>{' '}
+                  dan langsung dipakai staf terjadwal saat melakukan absensi masuk &amp; pulang.
+                </p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1 inline-flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-[#C69214]" />
+                  <span>Lokasi Penugasan (Opsional)</span>
                 </label>
-                <select
-                  value={activeFormShiftCode}
-                  onChange={(e) => setFormShiftCode(e.target.value as ShiftCode)}
-                  className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold focus:border-[#0B2453] focus:outline-none"
-                >
-                  {allowedShifts.map((code) => {
-                    const tpl = shiftTemplateFor(code, effectiveDivisionForForm);
-                    return (
-                      <option key={code} value={code}>
-                        {tpl.name} ({tpl.startTime}–{tpl.endTime})
-                      </option>
-                    );
-                  })}
-                </select>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={formLocation}
+                  onChange={(e) => setFormLocation(e.target.value)}
+                  placeholder="Default: Kantor PT Sinar Bunga Mas"
+                  className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0B2453] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Catatan Sesi (Opsional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={formNotes}
+                  onChange={(e) => setFormNotes(e.target.value)}
+                  placeholder="mis. Lembur tutup buku / event"
+                  className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0B2453] focus:outline-none"
+                />
               </div>
             </div>
 

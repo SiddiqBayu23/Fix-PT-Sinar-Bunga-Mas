@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   IdCard,
   ImagePlus,
   KeyRound,
@@ -244,6 +246,13 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     ktp: '',
     kk: '',
   });
+  const [resetResult, setResetResult] = useState<{
+    email: string;
+    emailSent: boolean;
+    emailError?: string;
+    recoveryLink?: string;
+  } | null>(null);
+  const [copiedResetLink, setCopiedResetLink] = useState(false);
 
   useEffect(() => {
     const meta = employeeDocumentMeta[employee.uid] ?? {};
@@ -262,6 +271,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     employee.division,
     divisionShiftRules
   ).allowedShiftCodes;
+  const isHrdActor = currentUser?.role === 'hrd';
   const supervisorCandidates = employees.filter(
     (emp) => emp.role === 'supervisor' && emp.division === employee.division && emp.uid !== employee.uid
   );
@@ -385,15 +395,33 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     });
   };
 
-  /** Admin HRD mengirim tautan reset kata sandi ke email karyawan. */
+  /** Admin HRD mengirim email reset dan menghasilkan tautan reset 1x pakai untuk karyawan. */
   const handleResetPassword = async () => {
     if (resetting) return;
-    const confirmed = window.confirm(`Kirim tautan reset kata sandi ke email ${employee.email}?`);
+    const confirmed = window.confirm(
+      `Kirim email & buat tautan reset kata sandi untuk ${employee.email}?`
+    );
     if (!confirmed) return;
     setResetting(true);
+    setResetResult(null);
+    setCopiedResetLink(false);
     try {
       const res = await resetUserPassword(employee.uid);
-      onShowToast(res.ok ? `Tautan reset kata sandi dikirim ke ${employee.email}.` : res.error);
+      if (!res.ok) {
+        onShowToast(res.error);
+        return;
+      }
+      setResetResult({
+        email: employee.email,
+        emailSent: res.emailSent,
+        emailError: res.emailError,
+        recoveryLink: res.recoveryLink,
+      });
+      onShowToast(
+        res.emailSent
+          ? `Tautan reset kata sandi dikirim ke ${employee.email}.`
+          : `Tautan reset 1x pakai dibuat untuk ${employee.email} (pengiriman email dibatasi).`
+      );
     } finally {
       setResetting(false);
     }
@@ -768,43 +796,47 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleResetPassword()}
-              disabled={resetting}
-              title={`Kirim tautan reset kata sandi ke ${employee.email}`}
-              className="h-10 px-3 rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 text-xs font-bold text-white inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>{resetting ? 'Memproses...' : 'Reset Sandi'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleActive}
-              disabled={isSelf || applying === 'active'}
-              title={isSelf ? 'Akun Anda sendiri tidak bisa dinonaktifkan.' : undefined}
-              className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer ${
-                employee.active
-                  ? 'border-rose-300/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-50'
-                  : 'border-emerald-300/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-50'
-              }`}
-            >
-              {employee.active ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
-              <span>{employee.active ? 'Nonaktifkan' : 'Aktifkan'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDeleteError(null);
-                setConfirmDeleteOpen(true);
-              }}
-              disabled={!deleteDecision.allowed || applying !== null || deleting}
-              title={!deleteDecision.allowed ? deleteDecision.message : `Hapus permanen user ${employee.name}`}
-              className="h-10 px-3 rounded-xl border border-rose-300/60 bg-rose-600/25 hover:bg-rose-600/40 text-xs font-bold text-rose-50 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Hapus User</span>
-            </button>
+            {isHrdActor && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleResetPassword()}
+                  disabled={resetting}
+                  title={`Kirim tautan reset kata sandi ke ${employee.email}`}
+                  className="h-10 px-3 rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 text-xs font-bold text-white inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{resetting ? 'Memproses...' : 'Reset Sandi'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleActive}
+                  disabled={isSelf || applying === 'active'}
+                  title={isSelf ? 'Akun Anda sendiri tidak bisa dinonaktifkan.' : undefined}
+                  className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer ${
+                    employee.active
+                      ? 'border-rose-300/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-50'
+                      : 'border-emerald-300/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-50'
+                  }`}
+                >
+                  {employee.active ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+                  <span>{employee.active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDeleteOpen(true);
+                  }}
+                  disabled={!deleteDecision.allowed || applying !== null || deleting}
+                  title={!deleteDecision.allowed ? deleteDecision.message : `Hapus permanen user ${employee.name}`}
+                  className="h-10 px-3 rounded-xl border border-rose-300/60 bg-rose-600/25 hover:bg-rose-600/40 text-xs font-bold text-rose-50 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Hapus User</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => void handleSave()}
@@ -817,6 +849,63 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </div>
         </div>
       </section>
+
+      {resetResult && (
+        <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-extrabold text-[#0B2453]">
+              {resetResult.emailSent
+                ? `Email reset dikirim ke ${resetResult.email}`
+                : `Email otomatis tidak terkirim (${resetResult.emailError || 'limit/SMTP'}), gunakan tautan 1x pakai di bawah`}
+            </p>
+            <button
+              type="button"
+              onClick={() => setResetResult(null)}
+              className="text-[11px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+          {resetResult.recoveryLink && (
+            <div className="space-y-2">
+              <p className="text-[11px] text-slate-700">
+                Tautan khusus halaman reset kata sandi (berlaku 1x pakai di browser/HP karyawan):
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={resetResult.recoveryLink}
+                  className="flex-1 h-9 rounded-xl border border-amber-300 bg-white px-3 text-[11px] font-mono text-slate-700"
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(resetResult.recoveryLink ?? '').then(() => {
+                      setCopiedResetLink(true);
+                      onShowToast('Tautan reset kata sandi disalin.');
+                    });
+                  }}
+                  className="h-9 px-3 rounded-xl bg-[#0B2453] hover:bg-[#143470] text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedResetLink ? 'Tersalin' : 'Salin Tautan'}</span>
+                </button>
+                <a
+                  href={resetResult.recoveryLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-9 px-3 rounded-xl border border-amber-300 bg-white hover:bg-amber-100 text-[#0B2453] font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka Halaman</span>
+                </a>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
         <div className="xl:col-span-2 space-y-4">
@@ -1119,60 +1208,62 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
             </div>
           </Section>
 
-          <Section title="Kompensasi & Slip Gaji" hint="Disimpan lewat tombol Simpan Data">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Field
-                id="detail-base-salary"
-                label="Gaji Pokok (Rp)"
-                hint={formatRupiah(Number(form.baseSalary.replace(/[^0-9]/g, '') || 0))}
-              >
-                <input
+          {isHrdActor && (
+            <Section title="Kompensasi & Slip Gaji" hint="Disimpan lewat tombol Simpan Data">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field
                   id="detail-base-salary"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.baseSalary)}
-                  onChange={(e) =>
-                    setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-              </Field>
-              <Field
-                id="detail-position-allowance"
-                label="Tunjangan Jabatan (Rp)"
-                hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-              >
-                <input
+                  label="Gaji Pokok (Rp)"
+                  hint={formatRupiah(Number(form.baseSalary.replace(/[^0-9]/g, '') || 0))}
+                >
+                  <input
+                    id="detail-base-salary"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.baseSalary)}
+                    onChange={(e) =>
+                      setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))
+                    }
+                    className={`${inputClass} font-mono font-bold`}
+                  />
+                </Field>
+                <Field
                   id="detail-position-allowance"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.positionAllowance)}
-                  onChange={(e) =>
-                    setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-              </Field>
-              <Field
-                id="detail-meal-allowance"
-                label="Tunjangan Makan & Transport (Rp)"
-                hint={formatRupiah(
-                  Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                )}
-              >
-                <input
+                  label="Tunjangan Jabatan (Rp)"
+                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
+                >
+                  <input
+                    id="detail-position-allowance"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.positionAllowance)}
+                    onChange={(e) =>
+                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
+                    }
+                    className={`${inputClass} font-mono font-bold`}
+                  />
+                </Field>
+                <Field
                   id="detail-meal-allowance"
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.mealTransportAllowance)}
-                  onChange={(e) =>
-                    setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-              </Field>
-            </div>
-          </Section>
+                  label="Tunjangan Makan & Transport (Rp)"
+                  hint={formatRupiah(
+                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
+                  )}
+                >
+                  <input
+                    id="detail-meal-allowance"
+                    type="text"
+                    inputMode="numeric"
+                    value={formatThousands(form.mealTransportAllowance)}
+                    onChange={(e) =>
+                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
+                    }
+                    className={`${inputClass} font-mono font-bold`}
+                  />
+                </Field>
+              </div>
+            </Section>
+          )}
         </div>
 
         <div className="space-y-4">
@@ -1183,9 +1274,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   id="detail-division"
                   aria-label={`Ubah divisi ${employee.name}`}
                   value={employee.division}
-                  disabled={applying !== null}
+                  disabled={!isHrdActor || applying !== null}
                   onChange={(e) => handleDivisionChange(e.target.value as Division)}
-                  className={selectClass}
+                  className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-500`}
                 >
                   {(divisions.includes(employee.division)
                     ? divisions
@@ -1202,9 +1293,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   id="detail-role"
                   aria-label={`Ubah peran ${employee.name}`}
                   value={employee.role}
-                  disabled={applying !== null}
+                  disabled={!isHrdActor || applying !== null}
                   onChange={(e) => handleRoleChange(e.target.value as UserRole)}
-                  className={selectClass}
+                  className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-500`}
                 >
                   <option value="employee">Karyawan</option>
                   <option value="supervisor">Supervisor</option>
@@ -1224,7 +1315,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   id="detail-supervisor"
                   aria-label={`Ubah atasan langsung ${employee.name}`}
                   value={employee.supervisorUid}
-                  disabled={employee.role !== 'employee' || applying !== null}
+                  disabled={!isHrdActor || employee.role !== 'employee' || applying !== null}
                   onChange={(e) => handleSupervisorChange(e.target.value)}
                   className={`${selectClass} disabled:bg-slate-100 disabled:text-slate-400`}
                 >
@@ -1260,9 +1351,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   max={60}
                   key={`quota_${employee.uid}_${employee.leaveQuota ?? 12}`}
                   defaultValue={employee.leaveQuota ?? 12}
-                  disabled={applying === 'quota'}
+                  disabled={!isHrdActor || applying === 'quota'}
                   onBlur={(e) => handleQuotaCommit(e.target.value)}
-                  className={`${inputClass} font-bold font-mono`}
+                  className={`${inputClass} font-bold font-mono disabled:bg-slate-100 disabled:text-slate-500`}
                 />
               </Field>
               <Field

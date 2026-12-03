@@ -20,11 +20,14 @@ type DocFilter = 'ALL' | 'MENUNGGU' | 'DITOLAK' | 'BELUM_UNGGAH' | 'VALID';
 interface DocumentValidationPanelProps {
   onOpenDetail?: (uid: string) => void;
   onShowToast: (message: string) => void;
+  /** Jika diisi (mode Supervisor), hanya menampilkan dokumen bawahan supervisor tersebut. */
+  supervisorUid?: string;
 }
 
 export function DocumentValidationPanel({
   onOpenDetail,
   onShowToast,
+  supervisorUid,
 }: DocumentValidationPanelProps) {
   const {
     employees,
@@ -41,7 +44,11 @@ export function DocumentValidationPanel({
 
   const rows = useMemo(() => {
     return employees
-      .filter((emp) => emp.active)
+      .filter((emp) => {
+        if (!emp.active) return false;
+        if (supervisorUid) return emp.supervisorUid === supervisorUid;
+        return true;
+      })
       .map((emp) => {
         const docs = employeeDocuments[emp.uid] ?? {};
         const meta = employeeDocumentMeta[emp.uid] ?? {};
@@ -49,7 +56,7 @@ export function DocumentValidationPanel({
         return { emp, docs, meta, summary };
       })
       .sort((a, b) => a.emp.name.localeCompare(b.emp.name));
-  }, [employees, employeeDocuments, employeeDocumentMeta]);
+  }, [employees, employeeDocuments, employeeDocumentMeta, supervisorUid]);
 
   const counts = useMemo(() => {
     let menunggu = 0;

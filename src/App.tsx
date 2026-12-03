@@ -14,13 +14,14 @@ import { ErrorBoundary } from './shared/ErrorBoundary';
 import { HeaderBar } from './shared/HeaderBar';
 import { HrdView, type HrdSubTab } from './roles/admin/HrdView';
 import { LoginView } from './shared/LoginView';
+import { ResetPasswordView } from './shared/ResetPasswordView';
 import { ScheduleView } from './roles/karyawan/ScheduleView';
 import { SbumBadgeIcon } from './shared/SbumLogo';
 import { SettingsView } from './shared/SettingsView';
 import { StarryBackdrop } from './shared/StarryBackdrop';
 import { SubmissionsView } from './roles/karyawan/SubmissionsView';
 import { SupervisorDashboardView } from './roles/supervisor/SupervisorDashboardView';
-import { SupervisorPanelView } from './roles/supervisor/SupervisorPanelView';
+import { SupervisorPanelView, type SupervisorSubTab } from './roles/supervisor/SupervisorPanelView';
 import { PresensiView } from './shared/PresensiView';
 import { HrisProvider, useHris } from './context/HrisContext';
 import type {
@@ -35,6 +36,7 @@ function HrisShell() {
     authReady,
     firebaseUser,
     needsEmailVerification,
+    isPasswordRecovery,
     currentUser,
     leaves,
     overtimes,
@@ -49,6 +51,7 @@ function HrisShell() {
   const [submissionSubTab, setSubmissionSubTab] = useState<SubmissionSubTab>('izin');
   const [documentSubTab, setDocumentSubTab] = useState<DocumentSubTab>('slip');
   const [hrdSubTab, setHrdSubTab] = useState<HrdSubTab>('persetujuan');
+  const [supervisorSubTab, setSupervisorSubTab] = useState<SupervisorSubTab>('persetujuan');
   const [employeeSearchSeed, setEmployeeSearchSeed] = useState('');
   const [attendanceModalMode, setAttendanceModalMode] = useState<'in' | 'out' | null>(null);
   const [employeeDetailUid, setEmployeeDetailUid] = useState<string | null>(null);
@@ -151,9 +154,8 @@ function HrisShell() {
   useEffect(() => {
     // Sesi berakhir: entri riwayat tab lama dibuang supaya back di layar login
     // langsung keluar aplikasi, bukan memutar ulang tab sesi sebelumnya.
-    if (!sessionActive) resetNavToBase();
-  }, [sessionActive, resetNavToBase]);
-
+    if (!sessionActive && !isPasswordRecovery) resetNavToBase();
+  }, [sessionActive, isPasswordRecovery, resetNavToBase]);
   // Badge = pengajuan yang memang bisa diputuskan user ini (HRD: semua, supervisor: bawahan se-divisi).
   const pendingApprovalsCount = useMemo(
     () =>
@@ -194,7 +196,26 @@ function HrisShell() {
   };
 
   // Auth Firebase belum selesai dipulihkan atau profil karyawan sedang dimuat.
-  if (!authReady || (firebaseUser && !needsEmailVerification && !currentUser)) {
+  if (!authReady) {
+    return (
+      <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
+        <StarryBackdrop />
+        <div className="relative z-10 rounded-3xl bg-white/90 border border-slate-200 px-6 py-5 shadow-lg flex flex-col items-center gap-3.5">
+          <SbumBadgeIcon className="w-14 h-14" />
+          <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
+            <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
+            <span>Menghubungkan ke Cloud HRIS PT Sinar Bunga Mas...</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isPasswordRecovery) {
+    return <ResetPasswordView />;
+  }
+
+  if (firebaseUser && !needsEmailVerification && !currentUser) {
     return (
       <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
         <StarryBackdrop />
@@ -275,8 +296,8 @@ function HrisShell() {
             />
           ) : isSupervisor ? (
             <SupervisorDashboardView
-              onOpenPanel={() => {
-                setHrdSubTab('persetujuan');
+              onOpenPanel={(sub = 'persetujuan') => {
+                setSupervisorSubTab(sub);
                 handleSelectTab('hrd');
               }}
               onNavigateTab={handleSelectTab}
@@ -337,7 +358,14 @@ function HrisShell() {
         )}
 
         {safeActiveTab === 'hrd' && isSupervisor && (
-          <SupervisorPanelView onShowToast={showToast} />
+          <SupervisorPanelView
+            onShowToast={showToast}
+            activeSubTab={supervisorSubTab}
+            onChangeSubTab={setSupervisorSubTab}
+            detailUid={employeeDetailUid}
+            onOpenDetail={openEmployeeDetail}
+            onCloseDetail={closeEmployeeDetail}
+          />
         )}
 
         {safeActiveTab === 'pengaturan' && <SettingsView />}

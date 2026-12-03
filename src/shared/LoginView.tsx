@@ -393,13 +393,21 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => switchMode('form')}
-                    className="w-full text-xs font-semibold text-[#0B2453] hover:underline cursor-pointer"
-                  >
-                    Kembali ke halaman masuk
-                  </button>
+                  <div className="space-y-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('form')}
+                      className="w-full text-xs font-semibold text-[#0B2453] hover:underline cursor-pointer"
+                    >
+                      Kembali ke halaman masuk
+                    </button>
+                    <a
+                      href="/reset-password"
+                      className="block w-full text-[11px] font-semibold text-slate-500 hover:text-[#0B2453] hover:underline"
+                    >
+                      Buka halaman khusus reset kata sandi (/reset-password)
+                    </a>
+                  </div>
                 )}
 
                 <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-400">

@@ -1356,6 +1356,10 @@ export async function setDoc(
     return;
   }
   if (ref.col === 'appSettings' && ref.id === 'shift_config') {
+    const scopedDivision =
+      typeof data.scopedDivision === 'string' && data.scopedDivision.trim()
+        ? data.scopedDivision.trim()
+        : null;
     const divisionsList = Array.isArray(data.divisions) ? (data.divisions as string[]) : [];
     const customTemplates = Array.isArray(data.customShiftTemplates)
       ? (data.customShiftTemplates as Array<Record<string, unknown>>)
@@ -1367,30 +1371,34 @@ export async function setDoc(
       ? (data.divisionShiftRules as Array<Record<string, unknown>>)
       : [];
 
-    // 1. Sync divisions (upsert active, soft-deactivate removed divisions so FKs don't break)
-    const { data: existingDivs } = await client.from('divisions').select('id, name');
-    const activeNamesLower = new Set(divisionsList.map((n) => n.trim().toLowerCase()));
-    for (const divName of divisionsList) {
-      const clean = divName.trim();
-      if (!clean) continue;
-      const existing = (existingDivs ?? []).find(
-        (d) => String(d.name).trim().toLowerCase() === clean.toLowerCase()
-      );
-      await client.from('divisions').upsert(
-        {
-          id: existing?.id ?? divisionSlug(clean),
-          name: clean,
-          is_active: true,
-        },
-        { onConflict: 'name' }
-      );
-    }
-    for (const d of existingDivs ?? []) {
-      if (!activeNamesLower.has(String(d.name).trim().toLowerCase())) {
-        await client.from('divisions').update({ is_active: false }).eq('id', d.id);
+    // 1. Sync divisions (hanya untuk full admin sync, bukan saat supervisor update divisinya sendiri)
+    if (!scopedDivision) {
+      const { data: existingDivs } = await client.from('divisions').select('id, name');
+      const activeNamesLower = new Set(divisionsList.map((n) => n.trim().toLowerCase()));
+      for (const divName of divisionsList) {
+        const clean = divName.trim();
+        if (!clean) continue;
+        const existing = (existingDivs ?? []).find(
+          (d) => String(d.name).trim().toLowerCase() === clean.toLowerCase()
+        );
+        await client.from('divisions').upsert(
+          {
+            id: existing?.id ?? divisionSlug(clean),
+            name: clean,
+            is_active: true,
+          },
+          { onConflict: 'name' }
+        );
       }
+      for (const d of existingDivs ?? []) {
+        if (!activeNamesLower.has(String(d.name).trim().toLowerCase())) {
+          await client.from('divisions').update({ is_active: false }).eq('id', d.id);
+        }
+      }
+      await refreshDivisionCache();
+    } else {
+      await refreshDivisionCache();
     }
-    await refreshDivisionCache();
 
     // 2. Sync shift_templates (custom + hidden status for built-ins)
     const { data: existingShifts } = await client.from('shift_templates').select('code, is_custom');
@@ -1398,7 +1406,7 @@ export async function setDoc(
     for (const tpl of customTemplates) {
       const code = String(tpl.code ?? '');
       if (!code) continue;
-      await client.from('shift_templates').upsert(
+      const { error: tplErr } = await client.from('shift_templates').upsert(
         {
           code,
           name: String(tpl.name ?? code),
@@ -1413,17 +1421,20 @@ export async function setDoc(
         },
         { onConflict: 'code' }
       );
+      if (tplErr) throw tplErr;
     }
-    for (const s of existingShifts ?? []) {
-      if (s.is_custom && !customCodes.has(s.code)) {
-        await Promise.resolve(client.from('shift_templates').delete().eq('code', s.code)).catch(
-          () => undefined
-        );
-      } else if (!s.is_custom) {
-        await client
-          .from('shift_templates')
-          .update({ is_hidden: hiddenCodes.has(s.code) })
-          .eq('code', s.code);
+    if (!scopedDivision) {
+      for (const s of existingShifts ?? []) {
+        if (s.is_custom && !customCodes.has(s.code)) {
+          await Promise.resolve(client.from('shift_templates').delete().eq('code', s.code)).catch(
+            () => undefined
+          );
+        } else if (!s.is_custom) {
+          await client
+            .from('shift_templates')
+            .update({ is_hidden: hiddenCodes.has(s.code) })
+            .eq('code', s.code);
+        }
       }
     }
 
@@ -1432,7 +1443,12 @@ export async function setDoc(
       ...(existingShifts ?? []).map((s) => String(s.code)),
       ...Array.from(customCodes),
     ]);
-    for (const rule of rules) {
+    const targetRules = scopedDivision
+      ? rules.filter(
+          (r) => String(r.division ?? '').trim().toLowerCase() === scopedDivision.toLowerCase()
+        )
+      : rules;
+    for (const rule of targetRules) {
       const divName = String(rule.division ?? '').trim();
       if (!divName) continue;
       const divId = await resolveDivisionId(divName);
@@ -1454,7 +1470,11 @@ export async function setDoc(
         }
       >;
 
-      await client.from('division_shift_rules').delete().eq('division_id', divId);
+      const { error: delRuleErr } = await client
+        .from('division_shift_rules')
+        .delete()
+        .eq('division_id', divId);
+      if (delRuleErr) throw delRuleErr;
       if (allowed.length > 0) {
         const rows = allowed.map((code) => {
           const times = shiftTimes[code];
@@ -1472,7 +1492,8 @@ export async function setDoc(
             late_out_minutes: tol?.lateOutMinutes ?? null,
           };
         });
-        await client.from('division_shift_rules').insert(rows);
+        const { error: insRuleErr } = await client.from('division_shift_rules').insert(rows);
+        if (insRuleErr) throw insRuleErr;
       }
     }
     return;

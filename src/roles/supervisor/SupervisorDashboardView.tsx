@@ -8,8 +8,11 @@ import {
   ClipboardCheck,
   ClipboardList,
   Clock3,
+  FileCheck2,
   FileText,
   ShieldCheck,
+  UserCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
@@ -18,10 +21,11 @@ import { checkScheduleGaps } from '../../utils/hrisLogic';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
 import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
 import { TodoListWidget } from '../../shared/TodoListWidget';
+import type { SupervisorSubTab } from './SupervisorPanelView';
 
 interface SupervisorDashboardViewProps {
-  /** Buka panel persetujuan tim (tab 'hrd'). */
-  onOpenPanel: () => void;
+  /** Buka panel tim (tab 'hrd') pada sub-tab tertentu (default: 'persetujuan'). */
+  onOpenPanel: (subTab?: SupervisorSubTab) => void;
   onNavigateTab: (tab: MainTab) => void;
   onNavigateSubmission: (subTab: SubmissionSubTab) => void;
   onOpenAttendance: (mode: 'in' | 'out') => void;
@@ -124,18 +128,53 @@ export function SupervisorDashboardView({
     onClick: () => void;
   }> = [
     {
+      label: 'Data Karyawan',
+      sub: `${team.filter((e) => e.active).length} anggota tim`,
+      icon: <Users className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-slate-50 border-slate-200/80',
+      onClick: () => onOpenPanel('karyawan'),
+    },
+    {
+      label: 'Validasi KTP/KK',
+      sub: 'Dokumen anggota tim',
+      icon: <FileCheck2 className="w-5 h-5 text-emerald-700" />,
+      accent: 'bg-emerald-50/70 border-emerald-200/80',
+      onClick: () => onOpenPanel('validasi-dokumen'),
+    },
+    {
+      label: 'Validasi Absensi',
+      sub: 'Foto selfie & GPS tim',
+      icon: <Camera className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-slate-50 border-slate-200/80',
+      onClick: () => onOpenPanel('absensi'),
+    },
+    {
+      label: 'Bantu Presensi Staf',
+      sub: 'Absen masuk/pulang staf',
+      icon: <UserCheck className="w-5 h-5 text-[#C69214]" />,
+      accent: 'bg-[#FFF8E6] border-[#F3D88B]',
+      onClick: () => onOpenPanel('bantu-presensi'),
+    },
+    {
+      label: 'Tambah Anggota',
+      sub: `Tambah user divisi ${currentUser.division}`,
+      icon: <UserPlus className="w-5 h-5 text-[#0B2453]" />,
+      accent: 'bg-[#FFF8E6] border-[#F3D88B]',
+      onClick: () => onOpenPanel('input-karyawan'),
+    },
+    {
       label: 'Jadwal Divisi',
       sub: gapWarnings.length > 0 ? `${gapWarnings.length} peringatan` : 'Atur jadwal & backup',
       icon: <CalendarDays className="w-5 h-5 text-[#C69214]" />,
       accent: gapWarnings.length > 0 ? 'bg-amber-50 border-amber-300' : 'bg-slate-50 border-slate-200/80',
-      onClick: onOpenPanel,
+      onClick: () => onOpenPanel('jadwal'),
     },
     {
       label: 'Persetujuan Tim',
       sub: `${teamPending} menunggu`,
       icon: <ClipboardCheck className="w-5 h-5 text-[#0B2453]" />,
       accent: 'bg-amber-50 border-amber-200/80',
-      onClick: onOpenPanel,
+      onClick: () => onOpenPanel('persetujuan'),
     },
     {
       label: 'Jadwal Saya',
@@ -175,7 +214,7 @@ export function SupervisorDashboardView({
         onNavigateToContract={() => onNavigateTab('dokumen')}
         onNavigateToShiftSwap={() => onNavigateSubmission('shift')}
         onNavigateToLeaves={() => onNavigateSubmission('izin')}
-        onOpenSupervisorPanel={onOpenPanel}
+        onOpenSupervisorPanel={() => onOpenPanel('persetujuan')}
       />
       <section className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -224,7 +263,14 @@ export function SupervisorDashboardView({
             </button>
             <button
               type="button"
-              onClick={onOpenPanel}
+              onClick={() => onOpenPanel('input-karyawan')}
+              className="shrink-0 h-9 px-3.5 rounded-xl bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Tambah User
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPanel('persetujuan')}
               className="shrink-0 h-9 px-3.5 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               Panel Tim <ArrowRight className="w-3.5 h-3.5" />
@@ -300,7 +346,7 @@ export function SupervisorDashboardView({
           </div>
           <button
             type="button"
-            onClick={onOpenPanel}
+            onClick={() => onOpenPanel('jadwal')}
             className="px-3 py-1.5 rounded-xl bg-[#0B2453] text-white text-xs font-bold shrink-0 hover:bg-[#163A7A] cursor-pointer"
           >
             Atur Jadwal
@@ -308,7 +354,7 @@ export function SupervisorDashboardView({
         </section>
       )}
 
-      <section aria-label="Aksi cepat supervisor" className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <section aria-label="Aksi cepat supervisor" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
         {quickActions.map((action) => (
           <button
             key={action.label}
@@ -324,26 +370,46 @@ export function SupervisorDashboardView({
       </section>
 
       <section className="rounded-3xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
             <Users className="w-4 h-4 text-[#0B2453]" />
             <h2 className="text-sm sm:text-base font-extrabold text-[#0B2453]">Tim Saya</h2>
           </div>
-          <button
-            type="button"
-            onClick={onOpenPanel}
-            className="text-xs font-bold text-[#0B2453] hover:text-[#163A7A] inline-flex items-center gap-1 cursor-pointer"
-          >
-            Kelola persetujuan <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onOpenPanel('input-karyawan')}
+              className="h-8 px-3 rounded-xl bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Tambah Anggota</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPanel('persetujuan')}
+              className="text-xs font-bold text-[#0B2453] hover:text-[#163A7A] inline-flex items-center gap-1 cursor-pointer"
+            >
+              Kelola persetujuan <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {team.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            Belum ada karyawan yang menunjuk Anda sebagai atasan langsung. Minta HRD mengisi kolom
-            &quot;Atasan Langsung&quot; pada data karyawan agar pengajuan mereka masuk ke panel Anda.
-          </p>
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              Belum ada karyawan yang terhubung ke tim Anda. Klik <strong>Tambah Anggota</strong>{' '}
+              untuk mendaftarkan karyawan baru langsung ke tim Anda tanpa melalui menu HRD.
+            </p>
+            <button
+              type="button"
+              onClick={() => onOpenPanel('input-karyawan')}
+              className="h-9 px-3.5 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Tambah Anggota</span>
+            </button>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">

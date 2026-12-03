@@ -4,8 +4,10 @@ import {
   consumeOAuthCallbackErrorFromUrl,
   deleteEmployeeAccount,
   getAuthRedirectUrl,
+  getAuthResetPasswordUrl,
   mapSupabaseAuthError,
   provisionEmployeeAccount,
+  requestEmployeePasswordReset,
   setEmployeeActiveAccount,
   supabase,
   toAppAuthUser,
@@ -96,6 +98,7 @@ import type {
   ShiftConfigSnapshot,
 } from '../utils/hrisLogic';
 import {
+  BUILTIN_SHIFT_CODES,
   DEFAULT_ATTENDANCE_LOCATION,
   DEFAULT_PAYROLL_SETTINGS,
   DEFAULT_SHIFT_SWAP_POLICY,
@@ -303,6 +306,8 @@ interface HrisContextValue {
   firebaseUser: AppAuthUser | null;
   isFirebaseSynced: boolean;
   needsEmailVerification: boolean;
+  isPasswordRecovery: boolean;
+  completePasswordRecovery: () => void;
   /**
    * Pesan bila akun yang baru login ternyata sudah dinonaktifkan HRD di menu Data Karyawan:
    * sesi Firebase ditutup dan LoginView menampilkan alasan ini.
@@ -329,10 +334,12 @@ interface HrisContextValue {
   refreshAuthUser: () => AsyncResult<{ verified: boolean }>;
   changePassword: (newPassword: string) => AsyncResult;
   /**
-   * Reset kata sandi karyawan oleh Admin HRD: tautan reset dikirim ke email
-   * karyawan karena mengubah sandi user lain butuh Firebase Admin SDK.
+   * Reset kata sandi karyawan oleh Admin HRD: mengirim email reset dan menghasilkan
+   * tautan recovery 1x pakai via Edge Function reset-employee-password.
    */
-  resetUserPassword: (uid: string) => AsyncResult<{ username: string }>;
+  resetUserPassword: (
+    uid: string
+  ) => AsyncResult<{ username: string; emailSent: boolean; emailError?: string; recoveryLink?: string }>;
   logout: () => Promise<void>;
   /** Hak persetujuan pengajuan: HRD semua; supervisor hanya pengajuan yang dirutekan ke dirinya (supervisorUid). */
   canReview: (ownerUid: string, routedSupervisorUid?: string) => boolean;
@@ -499,6 +506,22 @@ interface HrisContextValue {
   deleteShiftTemplate: (code: ShiftCode) => ShiftTemplateResult;
   /** Pulihkan shift bawaan yang sudah dihapus agar bisa dipakai lagi. */
   restoreShiftTemplate: (code: ShiftCode) => ShiftTemplateResult;
+  /**
+   * Tambah atau perbarui sesi custom (mis. Lembur) langsung untuk divisi tertentu;
+   * dapat diakses oleh Supervisor (divisi sendiri) maupun Admin HRD.
+   */
+  saveCustomDivisionSession: (input: {
+    division: Division;
+    name: string;
+    startTime: string;
+    endTime: string;
+    toleranceMinutes?: number;
+    earlyOutMinutes?: number;
+    lateOutMinutes?: number;
+    existingCode?: ShiftCode;
+  }) => Promise<
+    { ok: true; code: ShiftCode; template: ShiftTemplate } | { ok: false; error: string }
+  >;
   /** Simpan seluruh penugasan jaga shift (staf utama 1 atau lebih, serta 1 orang backup cadangan). */
   saveShiftRoster: (input: {
     date: string;
@@ -601,8 +624,21 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<AppAuthUser | null>(null);
   const [profileReady, setProfileReady] = useState(false);
-  const [accountDisabledNotice, setAccountDisabledNotice] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const path = window.location.pathname.replace(/\/+$/, '');
+    const search = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(
+      window.location.hash.startsWith('#') ? window.location.hash.slice(1) : ''
+    );
+    return (
+      path === '/reset-password' ||
+      search.get('type') === 'recovery' ||
+      hash.get('type') === 'recovery'
+    );
+  });
   const [selfRole, setSelfRole] = useState<UserRole | null>(null);
+  const [accountDisabledNotice, setAccountDisabledNotice] = useState<string | null>(null);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
@@ -792,7 +828,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     });
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       if (verifyingInteractiveLoginRef.current) return;
       const appUser = toAppAuthUser(session?.user);
       setFirebaseUser(appUser);
@@ -815,7 +854,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const syncShiftConfigToFirestore = useCallback(
     async (
       partial: Partial<ShiftConfigSnapshot>,
-      updatedByName?: string
+      updatedByName?: string,
+      options?: { scopedDivision?: Division }
     ) => {
       const merged = normalizeShiftConfigSetting({
         ...shiftConfigRef.current,
@@ -826,6 +866,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       try {
         await setDoc(doc(db, 'appSettings', 'shift_config'), {
           ...merged,
+          ...(options?.scopedDivision ? { scopedDivision: options.scopedDivision } : {}),
           updatedBy: sanitizeString(updatedByName ?? firebaseUser?.displayName ?? 'HRD', 100),
           updatedAt: serverTimestamp(),
         });
@@ -1249,17 +1290,27 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         parts.set(key, readAll(snap));
         emit(Array.from(parts.values()));
       };
-      unsubs.push(
-        onSnapshot(query(collection(db, colName), where('uid', '==', uid)), track('own'), onError)
-      );
-      if (scope === 'supervised' && supervised) {
+      if (scope === 'supervised' && supervised && colName === 'attendance') {
         unsubs.push(
           onSnapshot(
-            query(collection(db, colName), where('supervisorUid', '==', uid)),
+            collection(db, 'attendance'),
             track('supervised'),
             onError
           )
         );
+      } else {
+        unsubs.push(
+          onSnapshot(query(collection(db, colName), where('uid', '==', uid)), track('own'), onError)
+        );
+        if (scope === 'supervised' && supervised) {
+          unsubs.push(
+            onSnapshot(
+              query(collection(db, colName), where('supervisorUid', '==', uid)),
+              track('supervised'),
+              onError
+            )
+          );
+        }
       }
       if (colName === 'shiftSwaps') {
         unsubs.push(
@@ -1348,7 +1399,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     };
     unsubs.push(
       onSnapshot(
-        scope === 'all'
+        scope === 'all' || scope === 'supervised'
           ? collection(db, 'employeeDocuments')
           : query(collection(db, 'employeeDocuments'), where('uid', '==', uid)),
         readDocuments,
@@ -1368,7 +1419,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
-    // Data pribadi (KTP/KK, bank, kontak darurat): HRD memuat semuanya, karyawan hanya miliknya.
+    // Data pribadi (KTP/KK, bank, kontak darurat): HRD memuat semuanya, supervisor bawahan, karyawan hanya miliknya.
     const readProfiles = (snap: { docs: Array<{ id: string; data: () => unknown }> }) => {
       const next: Record<string, EmployeePersonalData> = {};
       for (const docSnap of snap.docs) {
@@ -1379,7 +1430,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     };
     unsubs.push(
       onSnapshot(
-        scope === 'all'
+        scope === 'all' || scope === 'supervised'
           ? collection(db, 'employeeProfiles')
           : query(collection(db, 'employeeProfiles'), where('uid', '==', uid)),
         readProfiles,
@@ -1910,7 +1961,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: getAuthRedirectUrl(),
+        redirectTo: getAuthResetPasswordUrl(),
       });
       if (error) return { ok: false, error: mapSupabaseAuthError(error) };
       return { ok: true };
@@ -1982,17 +2033,40 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Supabase belum dikonfigurasi.' };
     }
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(emp.email, {
-        redirectTo: getAuthRedirectUrl(),
-      });
-      if (error) return { ok: false, error: mapSupabaseAuthError(error) };
-      return { ok: true, username };
-    } catch (err) {
-      return { ok: false, error: mapSupabaseAuthError(err) };
+      const res = await requestEmployeePasswordReset(emp.uid, getAuthResetPasswordUrl());
+      return {
+        ok: true,
+        username,
+        emailSent: res.emailSent,
+        emailError: res.emailError,
+        recoveryLink: res.recoveryLink,
+      };
+    } catch {
+      try {
+        const { error } = await supabase.auth.resetPasswordForEmail(emp.email, {
+          redirectTo: getAuthResetPasswordUrl(),
+        });
+        if (error) return { ok: false, error: mapSupabaseAuthError(error) };
+        return { ok: true, username, emailSent: true };
+      } catch (err) {
+        return { ok: false, error: mapSupabaseAuthError(err) };
+      }
     }
   };
 
+  const completePasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/reset-password')) {
+      try {
+        window.history.replaceState({}, document.title, '/');
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
   const logout = async () => {
+    setIsPasswordRecovery(false);
     clearR2BlobCache();
     clearSensitiveSessionData(true);
     if (supabase) {
@@ -2000,8 +2074,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // HRD Admin creating a directory employee record by email
+  // HRD Admin or Supervisor creating a directory employee record by email
   const addEmployeeByHrd: HrisContextValue['addEmployeeByHrd'] = async (input) => {
+    const isSupervisorActor = currentUser?.role === 'supervisor';
+    if (currentUser && currentUser.role !== 'hrd' && !isSupervisorActor) {
+      return { ok: false, error: 'Anda tidak memiliki izin untuk menambahkan karyawan baru.' };
+    }
+
     const cleanEmail = sanitizeString(input.email, 120).toLowerCase();
     const cleanName = sanitizeString(input.name, 100);
     if (!isValidEmailAddress(cleanEmail) || cleanName.length < 2) {
@@ -2011,38 +2090,52 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: `Email ${cleanEmail} sudah terdaftar di direktori karyawan.` };
     }
 
-    const role: UserRole = input.role ?? (input.division === 'HRD' ? 'hrd' : 'employee');
-    if (role === 'hrd' && input.division !== 'HRD') {
+    const targetDivision = isSupervisorActor ? currentUser.division : input.division;
+    if (isSupervisorActor && input.division && input.division !== currentUser.division) {
+      return {
+        ok: false,
+        error: `Supervisor hanya dapat menambahkan anggota pada divisi ${currentUser.division}.`,
+      };
+    }
+
+    const role: UserRole = isSupervisorActor
+      ? 'employee'
+      : (input.role ?? (targetDivision === 'HRD' ? 'hrd' : 'employee'));
+    if (role === 'hrd' && targetDivision !== 'HRD') {
       return { ok: false, error: 'Role HRD hanya berlaku untuk divisi HRD.' };
     }
     // Hanya karyawan (employee) yang memiliki atasan langsung supervisor di divisi yang sama.
-    const supervisorUid = role === 'employee' ? (input.supervisorUid ?? '') : '';
-    if (supervisorUid) {
+    const supervisorUid = isSupervisorActor
+      ? currentUser.uid
+      : role === 'employee'
+        ? (input.supervisorUid ?? '')
+        : '';
+    if (supervisorUid && !isSupervisorActor) {
       const supervisor = employees.find((e) => e.uid === supervisorUid);
       if (
         !supervisor ||
         supervisor.role !== 'supervisor' ||
-        supervisor.division !== input.division ||
+        supervisor.division !== targetDivision ||
         supervisor.active === false
       ) {
         return { ok: false, error: 'Atasan langsung harus supervisor aktif di divisi yang sama.' };
       }
     }
-    if (!divisions.includes(input.division)) {
+    if (!divisions.includes(targetDivision) && !(isSupervisorActor && targetDivision === currentUser.division)) {
       return {
         ok: false,
-        error: `Divisi ${input.division} belum terdaftar. Tambahkan divisi terlebih dahulu.`,
+        error: `Divisi ${targetDivision} belum terdaftar. Tambahkan divisi terlebih dahulu.`,
       };
     }
-    const shiftCode = input.shiftCode ?? defaultShiftForDivision(input.division, divisionShiftRules);
-    if (!isShiftAllowedForDivision(input.division, shiftCode, divisionShiftRules)) {
-      const rule = resolveDivisionShiftRule(input.division, divisionShiftRules);
+    const shiftCode = input.shiftCode ?? defaultShiftForDivision(targetDivision, divisionShiftRules);
+    if (!isShiftAllowedForDivision(targetDivision, shiftCode, divisionShiftRules)) {
+      const rule = resolveDivisionShiftRule(targetDivision, divisionShiftRules);
       const allowedLabels = rule.allowedShiftCodes
-        .map((code) => shiftTemplateForDivision(code, input.division, divisionShiftRules).label ?? code)
+        .map((code) => shiftTemplateForDivision(code, targetDivision, divisionShiftRules).label ?? code)
         .join(' | ');
       return {
         ok: false,
-        error: `Shift untuk divisi ${input.division} harus salah satu dari: ${allowedLabels}.`,
+        error: `Shift untuk divisi ${targetDivision} harus salah satu dari: ${allowedLabels}.`,
       };
     }
 
@@ -2061,17 +2154,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     ) {
       return { ok: false, error: 'Ukuran foto profil maksimal 2 MB.' };
     }
-    let empUid = `emp_${Date.now()}`;
 
-    // Akun login dibuat lebih dulu agar uid Auth = id dokumen employees/{uid}.
-    try {
-      empUid = await provisionEmployeeAccount(cleanEmail, initialPassword, cleanName);
-    } catch (err) {
-      return { ok: false, error: mapFirebaseAuthError(err) };
-    }
-
-    const nik = generateEmployeeNik(input.division, empUid);
-    const comp = getDivisionCompensationDefaults(input.division);
+    const comp = getDivisionCompensationDefaults(targetDivision);
     const defaultContractEnd = `${nowWib.year + 1}-${String(nowWib.month + 1).padStart(2, '0')}-${String(nowWib.day).padStart(2, '0')}`;
     const joinDate =
       input.joinDate && isValidIsoDateString(input.joinDate) ? input.joinDate.trim() : nowWib.isoDate;
@@ -2090,84 +2174,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       const num = Math.round(Number(raw));
       return Number.isFinite(num) ? Math.min(max, Math.max(0, num)) : fallback;
     };
-    const baseSalary = sanitizeMoney(input.baseSalary, 500_000_000, comp.baseSalary);
-    const positionAllowance = sanitizeMoney(
-      input.positionAllowance,
-      200_000_000,
-      comp.positionAllowance
-    );
-    const mealTransportAllowance = sanitizeMoney(
-      input.mealTransportAllowance,
-      100_000_000,
-      comp.mealTransportAllowance
-    );
+    const baseSalary = isSupervisorActor
+      ? comp.baseSalary
+      : sanitizeMoney(input.baseSalary, 500_000_000, comp.baseSalary);
+    const positionAllowance = isSupervisorActor
+      ? comp.positionAllowance
+      : sanitizeMoney(input.positionAllowance, 200_000_000, comp.positionAllowance);
+    const mealTransportAllowance = isSupervisorActor
+      ? comp.mealTransportAllowance
+      : sanitizeMoney(input.mealTransportAllowance, 100_000_000, comp.mealTransportAllowance);
     const leaveQuota =
       input.leaveQuota !== undefined && Number.isFinite(Number(input.leaveQuota))
         ? Math.min(60, Math.max(0, Math.trunc(Number(input.leaveQuota))))
         : 12;
-
-    let photoUrl = '';
-    if (input.photoUrl) {
-      if (isR2ObjectKey(input.photoUrl) || isDriveUrl(input.photoUrl)) {
-        photoUrl = input.photoUrl;
-      } else if (input.photoUrl.startsWith('data:image/')) {
-        if (isR2StorageConfigured()) {
-          try {
-            const key = buildR2ObjectKey('profiles', empUid, `avatar_${Date.now()}.jpg`);
-            photoUrl = await uploadDataUrlToR2(input.photoUrl, key);
-          } catch (err) {
-            console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
-            photoUrl =
-              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
-          }
-        } else if (isDriveStorageConfigured()) {
-          try {
-            const uploaded = await uploadToGoogleDrive({
-              category: 'PROFILE',
-              fileName: `${nik}_${empUid}_profil.jpg`,
-              base64Data: input.photoUrl,
-              mimeType: 'image/jpeg',
-              uid: empUid,
-              refTab: '01_Employees',
-              refId: empUid,
-            });
-            photoUrl = uploaded.imageUrl;
-          } catch (err) {
-            console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
-            photoUrl =
-              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
-          }
-        } else {
-          photoUrl =
-            input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
-        }
-      }
-    }
-
-    const newEmp: Employee = {
-      uid: empUid,
-      nik,
-      name: cleanName,
-      position: sanitizeString(input.position || `Staff ${input.division}`, 80),
-      division: input.division,
-      role,
-      supervisorUid,
-      shiftCode,
-      email: cleanEmail,
-      phone: sanitizeString(input.phone ?? '', 30),
-      address: sanitizeString(input.address ?? '', 240),
-      joinDate,
-      contractType,
-      contractEnd,
-      contractSigned: false,
-      contractSignedAt: '',
-      baseSalary,
-      positionAllowance,
-      mealTransportAllowance,
-      leaveQuota,
-      active: true,
-      ...(photoUrl ? { photoUrl } : {}),
-    };
 
     const cleanPersonal: EmployeePersonalData = {};
     if (input.ktpNumber !== undefined) cleanPersonal.ktpNumber = sanitizeSixteenDigits(input.ktpNumber);
@@ -2228,7 +2247,52 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       cleanPersonal.npwpNumber = sanitizeNpwpDigits(input.npwpNumber);
     }
 
+    const cleanPosition = sanitizeString(input.position || `Staff ${targetDivision}`, 80);
+    const cleanPhone = sanitizeString(input.phone ?? '', 30);
+    const cleanAddress = sanitizeString(input.address ?? '', 240);
+
+    const needsDeferredMediaUpload = Boolean(
+      input.photoUrl &&
+        input.photoUrl.startsWith('data:image/') &&
+        (isR2StorageConfigured() || isDriveStorageConfigured())
+    );
+    const initialPhotoUrl =
+      input.photoUrl && !needsDeferredMediaUpload
+        ? isR2ObjectKey(input.photoUrl) || isDriveUrl(input.photoUrl)
+          ? input.photoUrl
+          : input.photoUrl.startsWith('data:image/') &&
+              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS
+            ? input.photoUrl
+            : ''
+        : '';
+
     if (!isFirebaseSynced) {
+      const empUid = `emp_${Date.now()}`;
+      const nik = generateEmployeeNik(targetDivision, empUid);
+      const newEmp: Employee = {
+        uid: empUid,
+        nik,
+        name: cleanName,
+        position: cleanPosition,
+        division: targetDivision,
+        role,
+        supervisorUid,
+        shiftCode,
+        email: cleanEmail,
+        phone: cleanPhone,
+        address: cleanAddress,
+        joinDate,
+        contractType,
+        contractEnd,
+        contractSigned: false,
+        contractSignedAt: '',
+        baseSalary,
+        positionAllowance,
+        mealTransportAllowance,
+        leaveQuota,
+        active: true,
+        ...(initialPhotoUrl ? { photoUrl: initialPhotoUrl } : {}),
+      };
       setEmployees((prev) => [...prev, newEmp]);
       if (Object.keys(cleanPersonal).length > 0) {
         setEmployeePersonal((prev) => ({
@@ -2239,32 +2303,142 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true, employee: { ...newEmp, ...cleanPersonal } };
     }
 
+    let empUid = '';
+    let serverNik = '';
+    let dbProvisioned = false;
+
+    // Akun login + baris database dibuat lebih dulu agar uid Auth = id dokumen employees/{uid}
+    // dan R2/document upload untuk bawahan langsung lolos verifikasi supervisor_uid.
+    try {
+      const provisioned = await provisionEmployeeAccount(cleanEmail, initialPassword, cleanName, {
+        redirectTo: getAuthRedirectUrl(),
+        employee: {
+          position: cleanPosition,
+          division: targetDivision,
+          role,
+          supervisorUid,
+          shiftCode,
+          phone: cleanPhone,
+          address: cleanAddress,
+          joinDate,
+          contractType,
+          contractEnd,
+          baseSalary,
+          positionAllowance,
+          mealTransportAllowance,
+          leaveQuota,
+          photoUrl: initialPhotoUrl,
+        },
+        profile: Object.keys(cleanPersonal).length > 0 ? { ...cleanPersonal } : undefined,
+      });
+      empUid = provisioned.uid;
+      serverNik = provisioned.nik ?? '';
+      dbProvisioned = provisioned.dbProvisioned;
+    } catch (err) {
+      return { ok: false, error: mapFirebaseAuthError(err) };
+    }
+
+    const nik = serverNik || generateEmployeeNik(targetDivision, empUid);
+    const newEmp: Employee = {
+      uid: empUid,
+      nik,
+      name: cleanName,
+      position: cleanPosition,
+      division: targetDivision,
+      role,
+      supervisorUid,
+      shiftCode,
+      email: cleanEmail,
+      phone: cleanPhone,
+      address: cleanAddress,
+      joinDate,
+      contractType,
+      contractEnd,
+      contractSigned: false,
+      contractSignedAt: '',
+      baseSalary,
+      positionAllowance,
+      mealTransportAllowance,
+      leaveQuota,
+      active: true,
+      ...(initialPhotoUrl ? { photoUrl: initialPhotoUrl } : {}),
+    };
+
     const empPath = `employees/${empUid}`;
     try {
-      await setDoc(doc(db, 'employees', empUid), {
-        ...newEmp,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (newEmp.role === 'hrd' && currentUser) {
-        try {
-          await setDoc(doc(db, 'admins', empUid), {
-            uid: empUid,
-            email: cleanEmail,
-            grantedBy: currentUser.uid,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Abaikan bila grant /admins gagal atau sudah ada.
+      if (!dbProvisioned) {
+        await setDoc(doc(db, 'employees', empUid), {
+          ...newEmp,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        if (newEmp.role === 'hrd' && currentUser) {
+          try {
+            await setDoc(doc(db, 'admins', empUid), {
+              uid: empUid,
+              email: cleanEmail,
+              grantedBy: currentUser.uid,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Abaikan bila grant /admins gagal atau sudah ada.
+          }
+        }
+        if (Object.keys(cleanPersonal).length > 0) {
+          await setDoc(
+            doc(db, 'employeeProfiles', empUid),
+            { ...cleanPersonal, uid: empUid, updatedAt: serverTimestamp() },
+            { merge: true }
+          );
         }
       }
-      if (Object.keys(cleanPersonal).length > 0) {
-        await setDoc(
-          doc(db, 'employeeProfiles', empUid),
-          { ...cleanPersonal, uid: empUid, updatedAt: serverTimestamp() },
-          { merge: true }
-        );
+
+      if (needsDeferredMediaUpload && input.photoUrl) {
+        let uploadedPhotoUrl = '';
+        if (isR2StorageConfigured()) {
+          try {
+            const key = buildR2ObjectKey('profiles', empUid, `avatar_${Date.now()}.jpg`);
+            uploadedPhotoUrl = await uploadDataUrlToR2(input.photoUrl, key);
+          } catch (err) {
+            console.warn('Upload foto profil ke Cloudflare R2 gagal, memakai data lokal:', err);
+            uploadedPhotoUrl =
+              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
+          }
+        } else if (isDriveStorageConfigured()) {
+          try {
+            const uploaded = await uploadToGoogleDrive({
+              category: 'PROFILE',
+              fileName: `${nik}_${empUid}_profil.jpg`,
+              base64Data: input.photoUrl,
+              mimeType: 'image/jpeg',
+              uid: empUid,
+              refTab: '01_Employees',
+              refId: empUid,
+            });
+            uploadedPhotoUrl = uploaded.imageUrl;
+          } catch (err) {
+            console.warn('Upload foto profil ke Google Drive gagal, fallback ke database:', err);
+            uploadedPhotoUrl =
+              input.photoUrl.length <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS ? input.photoUrl : '';
+          }
+        }
+        if (uploadedPhotoUrl) {
+          newEmp.photoUrl = uploadedPhotoUrl;
+          await updateDoc(doc(db, 'employees', empUid), {
+            photoUrl: uploadedPhotoUrl,
+            updatedAt: serverTimestamp(),
+          }).catch((err) => {
+            console.warn('Gagal memperbarui photoUrl karyawan setelah upload:', err);
+          });
+        }
       }
+
+      setEmployees((prev) =>
+        prev.some((e) => e.uid === empUid)
+          ? prev
+          : [...prev, newEmp].sort((a, b) => a.nik.localeCompare(b.nik))
+      );
+
       return { ok: true, employee: { ...newEmp, ...cleanPersonal } };
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, empPath);
@@ -2637,9 +2811,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     kind,
     dataUrl
   ) => {
+    const targetEmployee = employees.find((e) => e.uid === uid);
+    const isSupervisorOfTarget =
+      currentUser?.role === 'supervisor' &&
+      (targetEmployee?.supervisorUid === currentUser.uid || !targetEmployee);
     if (
       isFirebaseSynced &&
-      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd'))
+      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd' && !isSupervisorOfTarget))
     ) {
       throw new Error('Anda tidak berhak mengubah dokumen karyawan ini.');
     }
@@ -2741,8 +2919,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     status,
     notes = ''
   ) => {
-    if (!currentUser || currentUser.role !== 'hrd') {
-      throw new Error('Hanya Admin HRD yang dapat memvalidasi dokumen karyawan.');
+    const targetEmp = employees.find((e) => e.uid === uid);
+    const isSupervisorOfTarget =
+      currentUser?.role === 'supervisor' && targetEmp?.supervisorUid === currentUser.uid;
+    if (!currentUser || (currentUser.role !== 'hrd' && !isSupervisorOfTarget)) {
+      throw new Error('Hanya Admin HRD atau Supervisor tim yang dapat memvalidasi dokumen karyawan.');
     }
     const dataUrl = employeeDocuments[uid]?.[kind];
     if (!dataUrl) {
@@ -2783,9 +2964,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     uid,
     kind
   ) => {
+    const delTargetEmp = employees.find((e) => e.uid === uid);
+    const isSupOfDelTarget =
+      currentUser?.role === 'supervisor' && delTargetEmp?.supervisorUid === currentUser.uid;
     if (
       isFirebaseSynced &&
-      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd'))
+      (!currentUser || (currentUser.uid !== uid && currentUser.role !== 'hrd' && !isSupOfDelTarget))
     ) {
       throw new Error('Anda tidak berhak menghapus dokumen karyawan ini.');
     }
@@ -4514,10 +4698,21 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  // Validasi Absensi oleh HRD/Admin (Foto & GPS)
+  // Validasi Absensi oleh HRD/Admin atau Supervisor tim (Foto & GPS)
   const validateAttendance: HrisContextValue['validateAttendance'] = async (recordId, status, notes) => {
-    if (!currentUser || currentUser.role !== 'hrd') return;
+    if (!currentUser) return;
+    const targetRec = attendance.find((a) => a.id === recordId);
+    const targetEmp = targetRec ? employees.find((e) => e.uid === targetRec.uid) : undefined;
+    const isHrdActor = currentUser.role === 'hrd';
+    const isSupervisorActor =
+      currentUser.role === 'supervisor' &&
+      Boolean(targetRec) &&
+      targetRec?.uid !== currentUser.uid &&
+      (targetRec?.supervisorUid === currentUser.uid || targetEmp?.supervisorUid === currentUser.uid);
+    if (!isHrdActor && !isSupervisorActor) return;
+
     const nowWib = getWibComponents(new Date());
+    const prevRecord = targetRec;
     setAttendance((prev) =>
       prev.map((a) =>
         a.id === recordId
@@ -4541,7 +4736,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        console.warn('Gagal menyimpan validasi absensi ke Firestore:', err);
+        if (prevRecord) {
+          setAttendance((prev) => prev.map((a) => (a.id === recordId ? prevRecord : a)));
+        }
+        handleFirestoreError(err, OperationType.UPDATE, `attendance/${recordId}`);
       }
     }
   };
@@ -4923,11 +5121,122 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       : [...divisionShiftRules, updated];
     setDivisionShiftRules(nextRules);
     saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
-    await syncShiftConfigToFirestore({ divisionShiftRules: nextRules }, currentUser.name);
+    await syncShiftConfigToFirestore(
+      { divisionShiftRules: nextRules },
+      currentUser.name,
+      isSupervisor && !isHrd ? { scopedDivision: division } : undefined
+    );
     if (patch.allowShiftSwap !== undefined) {
       await setDivisionShiftSwapAllowed(division, patch.allowShiftSwap);
     }
     return { ok: true };
+  };
+
+  /** Tambah/perbarui sesi custom (mis. Lembur) untuk divisi tertentu (Supervisor & Admin HRD). */
+  const saveCustomDivisionSession: HrisContextValue['saveCustomDivisionSession'] = async (
+    input
+  ) => {
+    if (!currentUser) return { ok: false, error: 'Sesi tidak aktif.' };
+    const isHrd = currentUser.role === 'hrd';
+    const isSupervisor = currentUser.role === 'supervisor';
+    if (!isHrd && (!isSupervisor || currentUser.division !== input.division)) {
+      return {
+        ok: false,
+        error: `Hanya Admin HRD atau Supervisor divisi ${input.division} yang dapat mengatur sesi custom.`,
+      };
+    }
+
+    const currentCustom = shiftConfigRef.current.customShiftTemplates;
+    const currentRules = shiftConfigRef.current.divisionShiftRules;
+    const cleanName = input.name.trim().replace(/\s+/g, ' ');
+
+    const editingCustom =
+      input.existingCode && currentCustom.some((tpl) => tpl.code === input.existingCode)
+        ? currentCustom.find((tpl) => tpl.code === input.existingCode)!
+        : currentCustom.find(
+            (tpl) => tpl.name.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+
+    const takenCodes = Array.from(
+      new Set([...BUILTIN_SHIFT_CODES, ...currentCustom.map((tpl) => tpl.code)])
+    );
+    const built = buildShiftTemplate(
+      {
+        name: cleanName,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        toleranceMinutes: input.toleranceMinutes ?? 10,
+        earlyOutMinutes: input.earlyOutMinutes ?? 15,
+        lateOutMinutes: input.lateOutMinutes ?? 15,
+      },
+      takenCodes,
+      editingCustom?.code
+    );
+    if (!built.ok) return built;
+
+    const template = built.template;
+    const nextCustom = editingCustom
+      ? currentCustom.map((tpl) => (tpl.code === template.code ? template : tpl))
+      : [...currentCustom, template];
+
+    registerShiftTemplates(nextCustom);
+    saveStoredJson(LOCAL_SHIFT_TEMPLATES_KEY, nextCustom);
+    setCustomShiftTemplates(nextCustom);
+
+    const baseRule = resolveDivisionShiftRule(input.division, currentRules);
+    const nextAllowed = baseRule.allowedShiftCodes.includes(template.code)
+      ? baseRule.allowedShiftCodes
+      : [...baseRule.allowedShiftCodes, template.code];
+
+    const nowWib = getWibComponents(new Date());
+    const updatedRule: DivisionShiftRule = {
+      ...baseRule,
+      division: input.division,
+      allowedShiftCodes: nextAllowed,
+      shiftTimes: {
+        ...(baseRule.shiftTimes ?? {}),
+        [template.code]: {
+          startTime: template.startTime,
+          endTime: template.endTime,
+        },
+      },
+      shiftTolerances: {
+        ...(baseRule.shiftTolerances ?? {}),
+        [template.code]: {
+          earlyInMinutes: DEFAULT_SHIFT_TOLERANCE.earlyInMinutes,
+          lateInMinutes: template.toleranceMinutes,
+          earlyOutMinutes: template.earlyOutMinutes,
+          lateOutMinutes: template.lateOutMinutes,
+        },
+      },
+      updatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+    };
+
+    const nextRules = currentRules.some(
+      (r) => r.division.trim().toLowerCase() === input.division.trim().toLowerCase()
+    )
+      ? currentRules.map((r) =>
+          r.division.trim().toLowerCase() === input.division.trim().toLowerCase()
+            ? updatedRule
+            : r
+        )
+      : [...currentRules, updatedRule];
+
+    setDivisionShiftRules(nextRules);
+    saveStoredJson(LOCAL_DIVISION_SHIFT_RULES_KEY, nextRules);
+    shiftConfigRef.current = {
+      ...shiftConfigRef.current,
+      customShiftTemplates: nextCustom,
+      divisionShiftRules: nextRules,
+    };
+
+    await syncShiftConfigToFirestore(
+      { customShiftTemplates: nextCustom, divisionShiftRules: nextRules },
+      currentUser.name,
+      isSupervisor && !isHrd ? { scopedDivision: input.division } : undefined
+    );
+
+    return { ok: true, code: template.code, template };
   };
 
 
@@ -5277,7 +5586,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
       return { ok: false, error: 'Tanggal jadwal tidak valid.' };
     }
-    if (!isShiftAllowedForDivision(input.division, input.shiftCode, divisionShiftRules)) {
+    if (!isShiftAllowedForDivision(input.division, input.shiftCode, shiftConfigRef.current.divisionShiftRules)) {
       return {
         ok: false,
         error: `Shift ${shiftTemplateName(input.shiftCode)} tidak berlaku untuk divisi ${input.division}.`,
@@ -6647,6 +6956,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     refreshAuthUser,
     changePassword,
     resetUserPassword,
+    isPasswordRecovery,
+    completePasswordRecovery,
     logout,
     canReview,
     addEmployeeByHrd,
@@ -6694,6 +7005,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     updateShiftTemplate,
     deleteShiftTemplate,
     restoreShiftTemplate,
+    saveCustomDivisionSession,
     saveShiftRoster,
     deleteScheduleEntry,
     clearAllSchedules,
