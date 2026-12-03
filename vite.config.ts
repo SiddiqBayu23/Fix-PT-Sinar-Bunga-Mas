@@ -4,20 +4,48 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 
-// Gagalkan build di Vercel bila kunci Supabase tidak tersedia, supaya bundle
-// tidak pernah ter-deploy dengan isSupabaseConfigured = false.
-const REQUIRED_VERCEL_ENV = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'];
+// Gagalkan build di Vercel bila env Supabase kosong ATAU salah format. Tanpa ini,
+// nilai yang salah (mis. label "publishable key" ikut ter-paste) tetap ter-deploy
+// dan aplikasi hanya menampilkan "Invalid API key" / "Supabase belum dikonfigurasi".
+function assertVercelSupabaseEnv(env: Record<string, string>): void {
+  const problems: string[] = [];
+  const url = (env.VITE_SUPABASE_URL ?? '').trim();
+  const key = (env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+
+  if (!url) {
+    problems.push('VITE_SUPABASE_URL kosong');
+  } else if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)) {
+    problems.push(`VITE_SUPABASE_URL tidak valid: "${url}" (harus https://<ref>.supabase.co)`);
+  }
+
+  if (!key) {
+    problems.push('VITE_SUPABASE_ANON_KEY kosong');
+  } else if (/\s/.test(key)) {
+    problems.push(
+      `VITE_SUPABASE_ANON_KEY mengandung spasi: "${key.slice(0, 24)}…" ` +
+        '(label seperti "publishable key" ikut ter-paste; isi hanya nilainya)'
+    );
+  } else if (key.startsWith('sb_secret_')) {
+    problems.push('VITE_SUPABASE_ANON_KEY berisi secret key; frontend hanya boleh memakai publishable/anon key');
+  } else if (!/^(sb_publishable_|eyJ)/.test(key)) {
+    problems.push(
+      `VITE_SUPABASE_ANON_KEY tidak dikenali: "${key.slice(0, 24)}…" ` +
+        '(harus diawali "sb_publishable_" atau JWT "eyJ…")'
+    );
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `Build dibatalkan karena environment variable Supabase salah:\n  - ${problems.join('\n  - ')}\n` +
+        'Perbaiki di Vercel -> Project Settings -> Environment Variables untuk environment yang sedang ' +
+        'dibangun (Production/Preview), lalu redeploy.'
+    );
+  }
+}
 
 export default defineConfig(({mode}) => {
   if (process.env.VERCEL) {
-    const env = loadEnv(mode, process.cwd(), '');
-    const missing = REQUIRED_VERCEL_ENV.filter((key) => !env[key]?.trim());
-    if (missing.length > 0) {
-      throw new Error(
-        `Build dibatalkan: ${missing.join(', ')} kosong. Isi di Vercel -> Project Settings -> ` +
-          'Environment Variables untuk environment yang sedang dibangun (Production/Preview), lalu redeploy.'
-      );
-    }
+    assertVercelSupabaseEnv(loadEnv(mode, process.cwd(), ''));
   }
   return {
     plugins: [
