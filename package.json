@@ -40,5 +40,8 @@
     "@typescript-eslint/typescript-estree": "8.57.2",
     "@typescript-eslint/parser": "8.57.2",
     "@typescript-eslint/utils": "8.57.2"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
