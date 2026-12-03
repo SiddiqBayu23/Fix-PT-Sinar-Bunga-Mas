@@ -120,9 +120,6 @@ export function AdminUserPayrollDetailPage({
   const [bpjsTkPercent, setBpjsTkPercent] = useState(
     String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
   );
-  const [pph21Percent, setPph21Percent] = useState(
-    String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100)
-  );
   const [latePerMinuteInput, setLatePerMinuteInput] = useState(
     String(savedEffectiveSettings.lateDeductionPerMinute)
   );
@@ -172,7 +169,6 @@ export function AdminUserPayrollDetailPage({
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
     );
-    setPph21Percent(String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100));
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
@@ -213,7 +209,6 @@ export function AdminUserPayrollDetailPage({
     workDaysTarget: rawWorkDaysOverride,
     bpjsKesehatanRate: parseDecimal(bpjsKesPercent, 0, 100, 0) / 100,
     bpjsKetenagakerjaanRate: parseDecimal(bpjsTkPercent, 0, 100, 0) / 100,
-    pph21Rate: parseDecimal(pph21Percent, 0, 100, 0) / 100,
     lateDeductionPerMinute: parseDigits(latePerMinuteInput, 1_000_000),
     overtimeRateMode: overtimeMode,
     overtimeHourlyMultiplier: parseDecimal(overtimeMultiplierInput, 0, 10, 1.5),
@@ -267,7 +262,6 @@ export function AdminUserPayrollDetailPage({
       rawWorkDaysOverride,
       bpjsKesPercent,
       bpjsTkPercent,
-      pph21Percent,
       latePerMinuteInput,
       overtimeMode,
       overtimeMultiplierInput,
@@ -315,9 +309,6 @@ export function AdminUserPayrollDetailPage({
     Math.abs(
       (draftUserConfig.bpjsKetenagakerjaanRate ?? 0) -
         savedEffectiveSettings.bpjsKetenagakerjaanRate
-    ) > 0.0001 ||
-    Math.abs(
-      (draftUserConfig.pph21Rate ?? 0) - (savedEffectiveSettings.pph21Rate ?? 0)
     ) > 0.0001 ||
     draftUserConfig.lateDeductionPerMinute !== savedEffectiveSettings.lateDeductionPerMinute ||
     draftUserConfig.overtimeRateMode !== savedEffectiveSettings.overtimeRateMode ||
@@ -427,7 +418,6 @@ export function AdminUserPayrollDetailPage({
     rawWorkDaysOverride,
     bpjsKesPercent,
     bpjsTkPercent,
-    pph21Percent,
     overtimeMode,
     overtimeMultiplierInput,
     overtimeSessionRateInput,
@@ -491,7 +481,6 @@ export function AdminUserPayrollDetailPage({
     setBpjsTkPercent(
       String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
     );
-    setPph21Percent(String(Math.round((savedEffectiveSettings.pph21Rate ?? 0) * 10000) / 100));
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
@@ -901,25 +890,19 @@ export function AdminUserPayrollDetailPage({
                 />
               </label>
 
-              <label className="block space-y-1">
+              <div className="space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
                 <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>PPh 21 (%)</span>
-                  <span className="font-mono text-rose-700">
-                    {formatRupiah(
-                      Math.round(slip.grossPay * (draftUserConfig.pph21Rate ?? 0))
-                    )}
-                  </span>
+                  <span>PPh 21 TER (otomatis)</span>
+                  <span className="font-mono text-rose-700">{formatRupiah(slip.pph21)}</span>
                 </span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  value={pph21Percent}
-                  onChange={(e) => setPph21Percent(e.target.value)}
-                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
-                />
-              </label>
+                <span className="block text-[11px] font-semibold text-[#0B2453]">
+                  {slip.pph21Ter ?? '-'} &bull; PTKP {slip.pph21Ptkp ?? '-'}
+                </span>
+                <span className="block text-[10px] text-slate-500">
+                  Bruto {formatRupiah(slip.grossPay)} &times; tarif efektif. PTKP diambil dari
+                  Data Karyawan &rarr; Detail Karyawan.
+                </span>
+              </div>
 
               <label className="block space-y-1">
                 <span className="text-[11px] font-bold text-slate-600 block">

@@ -32,6 +32,7 @@ import type {
   UserRole,
   WibComponents,
 } from '../types/hris';
+import { computeMonthlyPph21, resolveEmployeePtkp } from './pph21';
 
 export const MIN_ATTENDANCE_RADIUS_METERS = 10;
 export const MAX_ATTENDANCE_RADIUS_METERS = 1000;
@@ -1547,7 +1548,6 @@ export function buildRecentPayslipPeriods(
 export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   bpjsKesehatanRate: 0.01,
   bpjsKetenagakerjaanRate: 0.02,
-  pph21Rate: 0,
   lateDeductionPerMinute: 1000,
   overtimeRateMode: 'perJam',
   overtimeHourlyMultiplier: 1.5,
@@ -1721,7 +1721,6 @@ export function resolveEffectivePayrollSettings(
       bpjsKesehatanRate: userConfig?.bpjsKesehatanRate ?? globalSettings.bpjsKesehatanRate,
       bpjsKetenagakerjaanRate:
         userConfig?.bpjsKetenagakerjaanRate ?? globalSettings.bpjsKetenagakerjaanRate,
-      pph21Rate: userConfig?.pph21Rate ?? globalSettings.pph21Rate ?? 0,
       lateDeductionPerMinute:
         userConfig?.lateDeductionPerMinute ?? globalSettings.lateDeductionPerMinute,
       overtimeRateMode: userConfig?.overtimeRateMode ?? globalSettings.overtimeRateMode,
@@ -1994,8 +1993,11 @@ export function calculatePayslip(
   earnings.push(...extraEarnings);
 
   const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
-  const pph21Rate = effectiveSettings.pph21Rate ?? 0;
-  const pph21 = hasActivity ? Math.round(grossPay * pph21Rate) : 0;
+  // PPh 21 metode TER (PP 58/2023 jo. PMK 168/2023): bruto bulanan x tarif efektif
+  // sesuai PTKP karyawan. Sama dengan perhitungan halaman "Kertas Kerja PPh 21".
+  const pph21Ptkp = resolveEmployeePtkp(employee);
+  const { category: pph21Ter, amount: pph21Amount } = computeMonthlyPph21(pph21Ptkp, grossPay);
+  const pph21 = hasActivity ? Math.round(pph21Amount) : 0;
 
   const deductions: PayslipLineItem[] = [];
   if (bpjsKesehatan > 0) {
@@ -2016,7 +2018,7 @@ export function calculatePayslip(
   }
   deductions.push({
     code: 'PPH21',
-    label: `PPh 21 (${formatRatePercent(pph21Rate)})`,
+    label: `PPh 21 (${pph21Ter}, PTKP ${pph21Ptkp})`,
     amount: pph21,
     kind: 'deduction',
   });
@@ -2062,6 +2064,8 @@ export function calculatePayslip(
     bpjsKesehatan,
     bpjsKetenagakerjaan,
     pph21,
+    pph21Ter,
+    pph21Ptkp,
     lateMinutesTotal,
     lateDeduction,
     totalDeductions,

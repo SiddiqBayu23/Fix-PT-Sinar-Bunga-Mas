@@ -68,6 +68,7 @@ import {
   UNREGISTERED_ACCOUNT_NOTICE,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
+import { computeMonthlyPph21 } from './pph21';
 import type {
   AttendanceRecord,
   Division,
@@ -1437,7 +1438,7 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
   assert.equal(inv.totalBpuInInvoice, 0);
   assert.equal(inv.managementFee, Math.round(inv.totalBiayaTenagaKerja * 0.08));
 
-  // PPh 21 pada slip gaji (5% dari total penerimaan bruto)
+  // PPh 21 slip gaji: TER bulanan sesuai PTKP karyawan (PP 58/2023), bukan tarif rata
   const pphSlip = calculatePayslip(
     dseSemarang,
     '2026-09',
@@ -1446,15 +1447,48 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     [],
     [],
     nexaSettings,
-    { ...userConfigs[dseSemarang.uid], pph21Rate: 0.05 }
+    userConfigs[dseSemarang.uid]
   );
-  const expectedPph = Math.round(pphSlip.grossPay * 0.05);
-  assert.equal(pphSlip.pph21, expectedPph);
+  assert.equal(pphSlip.pph21Ptkp, 'TK/0'); // PTKP turunan karena status kawin/anak kosong
+  assert.equal(pphSlip.pph21Ter, 'TER A');
+  assert.equal(pphSlip.pph21, Math.round(computeMonthlyPph21('TK/0', pphSlip.grossPay).amount));
   assert.equal(
-    pphSlip.deductions.some((d) => d.code === 'PPH21' && d.amount === expectedPph),
+    pphSlip.deductions.some((d) => d.code === 'PPH21' && d.amount === pphSlip.pph21),
     true
   );
-  assert.equal(pphSlip.netPay, pphSlip.grossPay - expectedPph);
+  assert.equal(pphSlip.netPay, pphSlip.grossPay - pphSlip.pph21);
+
+  // Karyawan PTKP K/2 dengan bruto 20 juta -> TER B, potongan = bruto x tarif efektif
+  const highEarner: Employee = {
+    ...sampleEmployee,
+    uid: 'uid_mgr_pph',
+    baseSalary: 20_000_000,
+    positionAllowance: 0,
+    mealTransportAllowance: 0,
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    ptkpStatus: 'K/2',
+  };
+  const highSlip = calculatePayslip(
+    highEarner,
+    '2026-09',
+    'September 2026',
+    [makeAtt(highEarner.uid, '2026-09-10', 'Valid')],
+    [],
+    [],
+    nexaSettings,
+    { workDaysTarget: 1, bpjsKesehatanRate: 0, bpjsKetenagakerjaanRate: 0 }
+  );
+  const highExpected = Math.round(computeMonthlyPph21('K/2', highSlip.grossPay).amount);
+  assert.equal(highSlip.grossPay, 20_000_000);
+  assert.equal(highSlip.pph21Ter, 'TER B');
+  assert.equal(highSlip.pph21Ptkp, 'K/2');
+  assert.equal(highSlip.pph21, highExpected);
+  assert.equal(highExpected, Math.round(20_000_000 * 0.08));
+  assert.equal(
+    highSlip.deductions.some((d) => d.code === 'PPH21' && d.amount === highExpected),
+    true
+  );
   assert.equal(inv.dppNilaiLain, Math.round((inv.managementFee * 11) / 12));
   assert.equal(inv.ppnAmount, Math.round(inv.dppNilaiLain * 0.12));
   assert.equal(inv.pph23Amount, Math.round(inv.managementFee * 0.02));

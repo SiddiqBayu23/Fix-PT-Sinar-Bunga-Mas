@@ -508,7 +508,12 @@ export interface PayslipBreakdown {
   grossPay: number;
   bpjsKesehatan: number;
   bpjsKetenagakerjaan: number;
+  /** PPh 21 bulan ini: bruto bulanan x tarif efektif (TER) sesuai PTKP karyawan. */
   pph21: number;
+  /** Kategori TER yang dipakai memotong PPh 21 (PP 58/2023 jo. PMK 168/2023). */
+  pph21Ter?: 'TER A' | 'TER B' | 'TER C';
+  /** PTKP karyawan yang menjadi dasar kategori TER tersebut. */
+  pph21Ptkp?: PtkpStatus;
   lateMinutesTotal: number;
   lateDeduction: number;
   totalDeductions: number;
@@ -628,8 +633,6 @@ export interface PayrollSettings {
   bpjsKesehatanRate: number;
   /** Potongan BPJS Ketenagakerjaan (JHT+JP) sebagai fraksi gaji pokok. */
   bpjsKetenagakerjaanRate: number;
-  /** Tarif potongan PPh 21 sebagai fraksi dari total penerimaan bruto (0 = nonaktif). */
-  pph21Rate?: number;
   /** Denda keterlambatan per menit (Rp). */
   lateDeductionPerMinute: number;
   /** Insentif lembur dihitung per jam atau per sesi pengajuan. */
@@ -669,7 +672,6 @@ export interface UserPayrollConfig {
   workDaysTarget: number;
   bpjsKesehatanRate?: number;
   bpjsKetenagakerjaanRate?: number;
-  pph21Rate?: number;
   lateDeductionPerMinute?: number;
   overtimeRateMode?: OvertimeRateMode;
   overtimeHourlyMultiplier?: number;

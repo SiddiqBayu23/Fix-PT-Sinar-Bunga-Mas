@@ -18,6 +18,12 @@ import {
   calculatePayslip,
   formatRupiah,
 } from './hrisLogic';
+import { DATA_GAP_LABELS, checkEmployeeData } from './pph21DataCheck';
+import { derivePtkpStatus } from './pph21';
+import {
+  summarizeKertasKerjaPph21,
+  type KertasKerjaPph21Row,
+} from './pph21KertasKerja';
 
 /** MIME SpreadsheetML; dipakai semua unduhan agar Excel langsung membuka berkas .xls. */
 export const EXCEL_MIME = 'application/vnd.ms-excel;charset=utf-8;';
@@ -309,6 +315,162 @@ export function buildEmployeesExcel(employees: Employee[]): string {
         e.ptkpStatus ?? '',
         e.npwpNumber ?? '',
       ]),
+    },
+  ]);
+}
+
+/** Daftar kelengkapan data karyawan aplikasi untuk PPh 21 (satu baris per karyawan). */
+export function buildPph21GapExcel(employees: Employee[]): string {
+  return renderExcelWorkbook([
+    {
+      name: 'Kelengkapan PPh 21',
+      headers: [
+        'NIK',
+        'Nama Lengkap',
+        'Jabatan',
+        'Divisi',
+        'Status Aktif',
+        'NIK KTP',
+        'NPWP',
+        'Status Kawin',
+        'Jumlah Anak',
+        'PTKP',
+        'PTKP Seharusnya',
+        'Gaji Pokok',
+        'Tunjangan Jabatan',
+        'Tunjangan Makan & Transport',
+        'Kekurangan Data',
+      ],
+      rows: employees.map((e) => [
+        e.nik,
+        e.name,
+        e.position,
+        e.division,
+        e.active ? 'Aktif' : 'Nonaktif',
+        e.ktpNumber ?? '',
+        e.npwpNumber ?? '',
+        e.maritalStatus ?? '',
+        e.childrenCount ?? 0,
+        e.ptkpStatus ?? '',
+        e.maritalStatus ? derivePtkpStatus(e.maritalStatus, e.childrenCount ?? 0) : '',
+        e.baseSalary,
+        e.positionAllowance,
+        e.mealTransportAllowance,
+        checkEmployeeData(e)
+          .map((key) => DATA_GAP_LABELS[key])
+          .join('; '),
+      ]),
+    },
+  ]);
+}
+
+/**
+ * Workbook "Kertas Kerja PPh 21" (SpreadsheetML .xls) dari data aplikasi:
+ * sheet perhitungan per karyawan + sheet rekap per PTKP/TER.
+ */
+export function buildKertasKerjaPph21Excel(
+  rows: KertasKerjaPph21Row[],
+  periodLabel: string
+): string {
+  const totals = summarizeKertasKerjaPph21(rows);
+  const percent = (rate: number) => `${Number((rate * 100).toFixed(4))}%`;
+
+  const perPtkp = new Map<string, { jumlah: number; bruto: number; pph: number }>();
+  rows.forEach((row) => {
+    const key = `${row.ptkp} / ${row.ter}`;
+    const current = perPtkp.get(key) ?? { jumlah: 0, bruto: 0, pph: 0 };
+    current.jumlah += 1;
+    current.bruto += row.brutoBulan;
+    current.pph += row.pphBulan;
+    perPtkp.set(key, current);
+  });
+
+  return renderExcelWorkbook([
+    {
+      name: 'Kertas Kerja PPh 21',
+      title: `Kertas Kerja PPh 21 — ${periodLabel} (data aplikasi)`,
+      headers: [
+        'No',
+        'NIK',
+        'Nama Karyawan',
+        'Jabatan',
+        'Divisi',
+        'Status',
+        'PTKP',
+        'TER',
+        'Tarif TER',
+        'Hadir',
+        'Target HK',
+        'Gaji Pokok/bln',
+        'Tunjangan/bln',
+        'Bruto/bln',
+        'Bruto/setahun',
+        'PPh 21/bln',
+        'PPh 21/setahun',
+        'BPJS Kesehatan',
+        'BPJS TK (JHT/JP)',
+        'Potongan Lain',
+        'Take Home/bln',
+      ],
+      rows: [
+        ...rows.map((row) => [
+          row.no,
+          row.emp.nik,
+          row.emp.name,
+          row.emp.position,
+          row.emp.division,
+          row.emp.active ? 'Aktif' : 'Nonaktif',
+          row.ptkp,
+          row.ter,
+          percent(row.rate),
+          row.attendanceDays,
+          row.workDaysTarget,
+          row.gajiPokokBulan,
+          row.tunjanganBulan,
+          row.brutoBulan,
+          row.brutoSetahun,
+          row.pphBulan,
+          row.pphSetahun,
+          row.bpjsKesBulan,
+          row.bpjsTkBulan,
+          row.potonganLainBulan,
+          row.diterimaBulan,
+        ]),
+        [
+          'TOTAL',
+          `${totals.karyawan} karyawan`,
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          '',
+          totals.gajiPokokBulan,
+          totals.tunjanganBulan,
+          totals.brutoBulan,
+          totals.brutoSetahun,
+          totals.pphBulan,
+          totals.pphSetahun,
+          totals.bpjsKesBulan,
+          totals.bpjsTkBulan,
+          totals.potonganLainBulan,
+          totals.diterimaBulan,
+        ],
+      ],
+    },
+    {
+      name: 'Rekap PTKP dan TER',
+      title: `Rekap PTKP & TER — ${periodLabel}`,
+      headers: ['PTKP / TER', 'Jumlah Karyawan', 'Bruto/bln', 'PPh 21/bln'],
+      rows: [
+        ...[...perPtkp.entries()]
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([key, value]) => [key, value.jumlah, value.bruto, value.pph]),
+        ['TOTAL', totals.karyawan, totals.brutoBulan, totals.pphBulan],
+      ],
     },
   ]);
 }

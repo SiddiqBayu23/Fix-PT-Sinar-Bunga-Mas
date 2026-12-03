@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Building2,
+  Calculator,
   CalendarDays,
   Camera,
   CheckCircle2,
@@ -49,6 +50,7 @@ import { DeleteEmployeeModal } from './DeleteEmployeeModal';
 import { ExportAllPanel } from './ExportAllPanel';
 import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
+import { KertasKerjaPph21Panel } from './KertasKerjaPph21Panel';
 import { NewEmployeePage } from './NewEmployeePage';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
 import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
@@ -62,6 +64,7 @@ export type HrdSubTab =
   | 'bantu-presensi'
   | 'jadwal'
   | 'payroll'
+  | 'kertas-kerja-pph21'
   | 'invoice'
   | 'lokasi'
   | 'kontrak'
@@ -332,6 +335,11 @@ export function HrdView({
               id: 'payroll',
               label: 'Slip Gaji',
               icon: <Wallet className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'kertas-kerja-pph21',
+              label: 'Kertas Kerja PPh 21',
+              icon: <Calculator className="w-4 h-4 shrink-0" />,
             },
             {
               id: 'invoice',
@@ -946,6 +954,9 @@ export function HrdView({
 
       {/* SUBTAB 5: SLIP GAJI PER KARYAWAN */}
       {subTab === 'payroll' && <AdminPayrollPanel onShowToast={showToast} />}
+
+      {/* SUBTAB 5a: KERTAS KERJA PPh 21 (dihitung dari data aplikasi) */}
+      {subTab === 'kertas-kerja-pph21' && <KertasKerjaPph21Panel />}
 
       {/* SUBTAB 5b: INVOICE TAGIHAN KLIEN (KHUSUS ADMIN) */}
       {subTab === 'invoice' && <AdminInvoicePanel onShowToast={showToast} />}

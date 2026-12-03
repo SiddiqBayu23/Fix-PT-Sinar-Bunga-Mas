@@ -754,7 +754,6 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
     const payrollSettings: Record<string, unknown> = {
       bpjsKesehatanRate: num(ps.bpjs_kesehatan_rate, 0.01),
       bpjsKetenagakerjaanRate: num(ps.bpjs_ketenagakerjaan_rate, 0.02),
-      pph21Rate: num(ps.pph21_rate, 0),
       lateDeductionPerMinute: num(ps.late_deduction_per_minute, 0),
       overtimeRateMode: ps.overtime_rate_mode ?? 'perJam',
       overtimeHourlyMultiplier: num(ps.overtime_hourly_multiplier, 1.5),
@@ -843,7 +842,6 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
         cfg?.bpjs_ketenagakerjaan_rate === null || cfg?.bpjs_ketenagakerjaan_rate === undefined
           ? undefined
           : num(cfg.bpjs_ketenagakerjaan_rate),
-      pph21Rate: cfg?.pph21_rate === null || cfg?.pph21_rate === undefined ? undefined : num(cfg.pph21_rate),
       lateDeductionPerMinute:
         cfg?.late_deduction_per_minute === null || cfg?.late_deduction_per_minute === undefined
           ? undefined
@@ -1115,7 +1113,6 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
           bpjsKesehatanRate: r.bpjs_kesehatan_rate === null ? undefined : num(r.bpjs_kesehatan_rate),
           bpjsKetenagakerjaanRate:
             r.bpjs_ketenagakerjaan_rate === null ? undefined : num(r.bpjs_ketenagakerjaan_rate),
-          pph21Rate: r.pph21_rate === null ? undefined : num(r.pph21_rate),
           lateDeductionPerMinute:
             r.late_deduction_per_minute === null ? undefined : num(r.late_deduction_per_minute),
           overtimeRateMode: r.overtime_rate_mode ?? undefined,
@@ -1302,7 +1299,6 @@ export async function setDoc(
         work_days_target: num(data.workDaysTarget, 26),
         bpjs_kesehatan_rate: data.bpjsKesehatanRate ?? null,
         bpjs_ketenagakerjaan_rate: data.bpjsKetenagakerjaanRate ?? null,
-        pph21_rate: data.pph21Rate ?? null,
         late_deduction_per_minute: data.lateDeductionPerMinute ?? null,
         overtime_rate_mode: data.overtimeRateMode ?? null,
         overtime_hourly_multiplier: data.overtimeHourlyMultiplier ?? null,
@@ -1505,7 +1501,6 @@ export async function setDoc(
         id: 1,
         bpjs_kesehatan_rate: num(ps.bpjsKesehatanRate, 0.01),
         bpjs_ketenagakerjaan_rate: num(ps.bpjsKetenagakerjaanRate, 0.02),
-        pph21_rate: num(ps.pph21Rate, 0),
         late_deduction_per_minute: num(ps.lateDeductionPerMinute, 0),
         overtime_rate_mode: ps.overtimeRateMode ?? 'perJam',
         overtime_hourly_multiplier: num(ps.overtimeHourlyMultiplier, 1.5),
