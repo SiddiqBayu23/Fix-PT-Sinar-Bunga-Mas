@@ -41,10 +41,13 @@ import {
   type EmployeeGender,
   type HrdEditableEmployeeFields,
   type MaritalStatus,
+  type PtkpScheme,
   type PtkpStatus,
   type ShiftCode,
+  type TaxEmploymentStatus,
   type UserRole,
 } from '../../types/hris';
+import { derivePtkpStatus } from '../../utils/pph21';
 import {
   calculateAge,
   evaluateEmployeeDeletion,
@@ -78,6 +81,9 @@ interface DetailForm {
   projectName: string;
   maritalStatus: string;
   childrenCount: string;
+  dependentsOthers: string;
+  ptkpScheme: string;
+  taxEmploymentStatus: string;
   bankName: string;
   bankAccountNumber: string;
   bankAccountName: string;
@@ -110,7 +116,13 @@ function initialForm(employee: Employee): DetailForm {
     workRegion: employee.workRegion ?? '',
     projectName: employee.projectName ?? '',
     maritalStatus: employee.maritalStatus ?? '',
-    childrenCount: String(employee.childrenCount ?? 0),
+    childrenCount:
+      employee.childrenCount === null || employee.childrenCount === undefined
+        ? ''
+        : String(employee.childrenCount),
+    dependentsOthers: String(employee.dependentsOthers ?? 0),
+    ptkpScheme: employee.ptkpScheme ?? 'otomatis',
+    taxEmploymentStatus: employee.taxEmploymentStatus ?? 'tetap',
     bankName: employee.bankName ?? '',
     bankAccountNumber: employee.bankAccountNumber ?? '',
     bankAccountName: employee.bankAccountName ?? '',
@@ -267,6 +279,18 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
 
   const documents = employeeDocuments[employee.uid] ?? {};
   const age = calculateAge(form.birthDate, wibNow.isoDate);
+  // Total tanggungan yang dihitung pajak (anak + tanggungan lain, dibatasi 3).
+  const dependentTotal = Math.min(
+    3,
+    Math.max(
+      0,
+      Math.trunc(Number(form.childrenCount || 0)) + Math.trunc(Number(form.dependentsOthers || 0))
+    )
+  );
+  const derivedPtkpStatus: PtkpStatus =
+    form.ptkpScheme === 'MT'
+      ? 'TK/0'
+      : derivePtkpStatus(form.maritalStatus as MaritalStatus | '', dependentTotal);
   const allowedShiftCodes = resolveDivisionShiftRule(
     employee.division,
     divisionShiftRules
@@ -521,9 +545,14 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast('Tanggal lahir tidak boleh di masa depan.');
       return;
     }
-    const childrenCount = Math.trunc(Number(form.childrenCount || '0'));
-    if (!Number.isFinite(childrenCount) || childrenCount < 0 || childrenCount > 20) {
-      onShowToast('Jumlah anak harus 0 sampai 20.');
+    const childrenCount = form.childrenCount.trim() === '' ? null : Math.trunc(Number(form.childrenCount));
+    if (childrenCount !== null && (!Number.isFinite(childrenCount) || childrenCount < 0 || childrenCount > 20)) {
+      onShowToast('Jumlah anak harus 0 sampai 20 (kosongkan bila belum diisi).');
+      return;
+    }
+    const dependentsOthers = Math.trunc(Number(form.dependentsOthers || '0'));
+    if (!Number.isFinite(dependentsOthers) || dependentsOthers < 0 || dependentsOthers > 20) {
+      onShowToast('Jumlah tanggungan lain harus 0 sampai 20.');
       return;
     }
     const bankAccountNumber = form.bankAccountNumber.replace(/[^0-9]/g, '').slice(0, 30);
@@ -544,7 +573,24 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     if (form.maritalStatus !== (employee.maritalStatus ?? '')) {
       next.maritalStatus = form.maritalStatus as MaritalStatus | '';
     }
-    if (childrenCount !== (employee.childrenCount ?? 0)) next.childrenCount = childrenCount;
+    if (childrenCount !== (employee.childrenCount ?? null)) next.childrenCount = childrenCount;
+    if (dependentsOthers !== (employee.dependentsOthers ?? 0)) next.dependentsOthers = dependentsOthers;
+    if (form.ptkpScheme !== (employee.ptkpScheme ?? 'otomatis')) {
+      next.ptkpScheme = form.ptkpScheme as PtkpScheme;
+    }
+    if (form.taxEmploymentStatus !== (employee.taxEmploymentStatus ?? 'tetap')) {
+      next.taxEmploymentStatus = form.taxEmploymentStatus as TaxEmploymentStatus;
+    }
+    // Menyimpan perubahan data keluarga sekaligus menandai sudah diverifikasi HRD, sehingga
+    // panel Kertas Kerja PPh 21 berhenti menandai "jumlah tanggungan belum diverifikasi".
+    if (
+      next.childrenCount !== undefined ||
+      next.dependentsOthers !== undefined ||
+      next.maritalStatus !== undefined ||
+      next.ptkpScheme !== undefined
+    ) {
+      next.familyVerifiedAt = `${wibNow.isoDate} ${wibNow.timeFull} WIB`;
+    }
     if (text(form.bankName) !== (employee.bankName ?? '')) next.bankName = text(form.bankName);
     if (bankAccountNumber !== (employee.bankAccountNumber ?? '')) {
       next.bankAccountNumber = bankAccountNumber;
@@ -1040,7 +1086,11 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   placeholder="mis. Project Nexa Titan"
                 />
               </Field>
-              <Field id="detail-ptkp" label="Status PTKP" hint="Status pajak Penghasilan Tidak Kena Pajak.">
+              <Field
+                id="detail-ptkp"
+                label="Status PTKP"
+                hint={`Turunan dari pernikahan + tanggungan: ${derivedPtkpStatus}.`}
+              >
                 <select
                   id="detail-ptkp"
                   value={form.ptkpStatus}
@@ -1053,6 +1103,46 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                       {PTKP_LABELS[code]}
                     </option>
                   ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setValue('ptkpStatus', derivedPtkpStatus)}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 cursor-pointer"
+                >
+                  Isi dari pernikahan + tanggungan
+                </button>
+              </Field>
+              <Field
+                id="detail-ptkp-scheme"
+                label="Skema PTKP"
+                hint="MT = karyawati menikah yang penghasilannya digabung suami (PTKP TK/0)."
+              >
+                <select
+                  id="detail-ptkp-scheme"
+                  value={form.ptkpScheme}
+                  onChange={(e) => setValue('ptkpScheme', e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="otomatis">Otomatis (pernikahan + tanggungan)</option>
+                  <option value="TK">TK (tidak kawin)</option>
+                  <option value="K">K (kawin)</option>
+                  <option value="MT">MT (digabung suami)</option>
+                </select>
+              </Field>
+              <Field
+                id="detail-tax-status"
+                label="Status Pegawai (Pajak)"
+                hint="Pegawai tidak tetap dihitung memakai tarif Pasal 17, bukan TER bulanan."
+              >
+                <select
+                  id="detail-tax-status"
+                  value={form.taxEmploymentStatus}
+                  onChange={(e) => setValue('taxEmploymentStatus', e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="tetap">Pegawai tetap (TER bulanan)</option>
+                  <option value="tidak_tetap">Pegawai tidak tetap (Pasal 17)</option>
+                  <option value="bukan_pegawai">Bukan pegawai</option>
                 </select>
               </Field>
               <Field id="detail-npwp" label="NPWP" hint="15 atau 16 digit angka.">
@@ -1123,7 +1213,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   ))}
                 </select>
               </Field>
-              <Field id="detail-children" label="Jumlah Anak" hint="0 sampai 20.">
+              <Field id="detail-children" label="Jumlah Anak" hint="0 sampai 20. Kosongkan bila belum diisi HRD.">
                 <input
                   id="detail-children"
                   type="number"
@@ -1133,8 +1223,30 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   value={form.childrenCount}
                   onChange={(e) => setValue('childrenCount', e.target.value)}
                   className={inputClass}
+                  placeholder="mis. 2"
                 />
               </Field>
+              <Field
+                id="detail-dependents"
+                label="Tanggungan Lain"
+                hint="Orang tua/adik yang ditanggung; total tanggungan pajak dihitung maksimal 3."
+              >
+                <input
+                  id="detail-dependents"
+                  type="number"
+                  min={0}
+                  max={20}
+                  step={1}
+                  value={form.dependentsOthers}
+                  onChange={(e) => setValue('dependentsOthers', e.target.value)}
+                  className={inputClass}
+                />
+              </Field>
+              <p className="sm:col-span-2 text-[11px] text-slate-500">
+                Total tanggungan untuk PTKP: <strong>{dependentTotal} orang</strong> (anak +
+                tanggungan lain, maksimal 3). Menyimpan perubahan keluarga menandai data ini sudah
+                diverifikasi HRD.
+              </p>
             </div>
           </Section>
 

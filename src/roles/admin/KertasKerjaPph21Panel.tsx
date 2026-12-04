@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calculator, ChevronDown, Download, Info, Search, ShieldAlert } from 'lucide-react';
 import type {
   AttendanceRecord,
@@ -11,7 +11,7 @@ import type {
   WibComponents,
 } from '../../types/hris';
 import { useHris } from '../../context/HrisContext';
-import { buildRecentPayslipPeriods, formatRupiah } from '../../utils/hrisLogic';
+import { buildRecentPayslipPeriods, formatNominal, formatRupiah } from '../../utils/hrisLogic';
 import {
   EXCEL_MIME,
   buildKertasKerjaPph21Excel,
@@ -35,6 +35,8 @@ import {
   summarizeKertasKerjaPph21,
   type KertasKerjaPph21Row,
 } from '../../utils/pph21KertasKerja';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
+import type { EmployeePeriodIncome } from '../../types/hris';
 
 /**
  * Kertas Kerja PPh 21 (halaman HRD).
@@ -52,8 +54,48 @@ function percentLabel(rate: number): string {
   return `${String(Number((rate * 100).toFixed(4))).replace('.', ',')}%`;
 }
 
-const MONEY_CELL = 'px-3 py-2.5 text-right font-mono text-[11px] tabular-nums text-slate-700 whitespace-nowrap';
-const MONEY_HEAD = 'px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-wide';
+/* ---------------------------------------------------------------------------
+ * Kelas tabel kertas kerja (19 kolom: kepala dua baris, kolom identitas dibekukan
+ * saat digulir mendatar, baris total dibekukan di bawah saat digulir tegak).
+ * ------------------------------------------------------------------------- */
+const HEAD_GROUP =
+  'pph21-sticky-group sticky top-0 z-20 h-8 border-b border-white/15 bg-[#0B2453] px-3 text-left text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#F4CE6A] whitespace-nowrap';
+const HEAD_BASE =
+  'sticky top-8 z-20 border-b border-white/15 bg-[#123163] px-3 py-2 align-bottom text-[10px] font-extrabold uppercase tracking-wide text-white';
+const HEAD_LEFT = `${HEAD_BASE} text-left whitespace-nowrap`;
+const HEAD_CENTER = `${HEAD_BASE} text-center whitespace-nowrap`;
+const HEAD_RIGHT = `${HEAD_BASE} text-right`;
+const HEAD_EDGE = 'border-l';
+/** Z di atas sel kepala lain supaya tetap menutup kolom yang bergeser saat digulir mendatar. */
+const HEAD_FROZEN_NO =
+  'sticky left-0 top-8 z-30 w-12 min-w-12 border-b border-white/15 bg-[#123163] px-3 py-2 align-bottom text-left text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap text-white';
+const HEAD_FROZEN_NAME =
+  'sticky left-12 top-8 z-30 min-w-[168px] border-b border-r border-white/15 bg-[#123163] px-3 py-2 align-bottom text-left text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap text-white shadow-[7px_0_9px_-9px_rgba(0,0,0,0.55)]';
+
+const ROW_TONE = 'odd:bg-white even:bg-[#F7FAFD] hover:bg-[#EFF5FE]';
+const CELL = 'border-b border-slate-100 px-3 py-2.5 align-middle text-slate-700';
+const CELL_CENTER = 'border-b border-slate-100 px-3 py-2.5 align-middle text-center';
+const CELL_FROZEN =
+  'sticky left-0 z-10 min-w-12 border-b border-slate-100 bg-inherit px-3 py-2.5 align-middle text-slate-500';
+const CELL_FROZEN_NAME =
+  'sticky left-12 z-10 border-b border-r border-slate-200 bg-inherit px-3 py-2.5 align-middle shadow-[7px_0_9px_-9px_rgba(15,23,42,0.6)]';
+
+const FOOT =
+  'pph21-sticky-foot sticky bottom-0 z-20 border-t-2 border-slate-300 bg-[#EEF3FA] px-3 py-3 align-middle whitespace-nowrap';
+
+/**
+ * Sel nominal: rata kanan, font mono, satu baris. `tone` menambah ketebalan/warna;
+ * `edge` menambah garis pemisah kelompok kolom di sisi kiri.
+ */
+function moneyCell(tone: string, edge = false): string {
+  const border = edge ? 'border-l border-slate-200' : 'border-slate-100';
+  return `border-b ${border} px-3 py-2.5 align-middle text-right font-mono text-[11px] tabular-nums whitespace-nowrap ${tone}`;
+}
+
+/** Sel total (tfoot) yang mengikuti tinggi kolom nominal. */
+function footCell(tone: string, edge = false): string {
+  return `pph21-sticky-foot sticky bottom-0 z-20 border-t-2 ${edge ? 'border-l ' : ''}border-slate-300 bg-[#EEF3FA] px-3 py-3 align-middle text-right font-mono text-[11px] font-extrabold tabular-nums whitespace-nowrap ${tone}`;
+}
 
 const TER_CATEGORIES: TerCategory[] = ['TER A', 'TER B', 'TER C'];
 
@@ -113,6 +155,23 @@ export function KertasKerjaPph21View({
   );
   const [periodKey, setPeriodKey] = useState(periods[0].key);
   const period = periods.find((item) => item.key === periodKey) ?? periods[0];
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+
+  // Penghasilan periodik (THR/bonus/insentif) dimuat dari tabel employee_period_incomes
+  // setiap kali periode berganti; kegagalan baca tidak menghalangi sisa halaman.
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(period.key)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [period.key]);
 
   const rows = useMemo(
     () =>
@@ -123,6 +182,7 @@ export function KertasKerjaPph21View({
         payslipComponents,
         payrollSettings,
         userPayrollConfigs,
+        periodIncomes,
         periodKey: period.key,
         periodLabel: period.label,
       }),
@@ -135,6 +195,7 @@ export function KertasKerjaPph21View({
       payslipComponents,
       payrollSettings,
       userPayrollConfigs,
+      periodIncomes,
     ]
   );
 
@@ -189,9 +250,10 @@ export function KertasKerjaPph21View({
     { label: 'Karyawan', value: `${filteredRows.length} orang`, hint: `Data aplikasi, periode ${period.label}` },
     { label: 'Total Gaji Pokok (acuan)', value: formatRupiah(totals.gajiPokokBulan), hint: 'Gaji pokok bulanan per karyawan' },
     { label: 'Total Tunjangan (acuan)', value: formatRupiah(totals.tunjanganBulan), hint: 'Jabatan + makan & transport' },
-    { label: 'Penghasilan Bruto (bulan)', value: formatRupiah(totals.brutoBulan), hint: 'Nilai slip periode ini' },
-    { label: 'Penghasilan Bruto (setahun)', value: formatRupiah(totals.brutoSetahun), hint: 'Proyeksi 12 x bruto bulan ini' },
-    { label: 'Total PPh 21 (bulan)', value: formatRupiah(totals.pphBulan), hint: 'Tarif efektif rata-rata (TER)' },
+    { label: 'Penghasilan Bruto (bulan)', value: formatRupiah(totals.brutoBulan), hint: 'Nilai slip periode ini, termasuk THR/bonus' },
+    { label: 'Penghasilan Bruto (setahun)', value: formatRupiah(totals.brutoSetahun), hint: 'Penghasilan rutin x 12 + THR/bonus' },
+    { label: 'Premi Pemberi Kerja (bulan)', value: formatRupiah(totals.premiPemberiKerjaBulan), hint: 'JKK/JKM/Kes perusahaan; menambah dasar pajak' },
+    { label: 'Total PPh 21 (bulan)', value: formatRupiah(totals.pphBulan), hint: 'TER bulanan (atau Pasal 17) atas bruto + premi' },
   ];
 
   return (
@@ -323,64 +385,79 @@ export function KertasKerjaPph21View({
               Daftar Perhitungan per Karyawan
             </h3>
             <p className="text-[11px] text-slate-500">
-              Kolom setahun = proyeksi 12 bulan dari bruto periode ini. Take home = bruto -
-              PPh 21 - BPJS - potongan lain.
+              Nominal dalam Rupiah. Bruto/bln termasuk THR/bonus; premi pemberi kerja (JKK/JKM/Kes)
+              menambah dasar pajak tetapi bukan take home. Kolom setahun = penghasilan rutin x 12 +
+              THR/bonus. NPWP/NIK ada di ekspor Excel. Judul kolom dan kolom karyawan tetap terlihat
+              saat tabel digulir.
             </p>
           </div>
-          <span className="text-[11px] font-bold text-slate-500">{filteredRows.length} baris</span>
+          <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+            {filteredRows.length} baris
+          </span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1680px] text-left text-xs">
-            <thead className="bg-[#0B2453] text-white">
+        <div className="overflow-auto max-h-[70vh] print:max-h-none print:overflow-visible">
+          <table className="w-full min-w-[1720px] border-separate border-spacing-0 text-left text-xs print:min-w-0">
+            <thead>
               <tr>
-                <th colSpan={8} className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide border-b border-white/15">
+                <th colSpan={8} className={HEAD_GROUP}>
                   Identitas &amp; PTKP
                 </th>
-                <th colSpan={5} className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide border-b border-l border-white/15">
+                <th colSpan={5} className={`${HEAD_GROUP} ${HEAD_EDGE}`}>
                   Penghasilan
                 </th>
-                <th colSpan={4} className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide border-b border-l border-white/15">
-                  Perhitungan PPh 21
+                <th colSpan={4} className={`${HEAD_GROUP} ${HEAD_EDGE}`}>
+                  PPh 21 (TER) &amp; Premi
                 </th>
-                <th colSpan={2} className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide border-b border-l border-white/15">
-                  Potongan
+                <th colSpan={5} className={`${HEAD_GROUP} ${HEAD_EDGE}`}>
+                  Potongan &amp; Penerimaan
                 </th>
               </tr>
               <tr>
-                <th className="px-3 py-2 text-left text-[10px] font-extrabold uppercase tracking-wide">No</th>
-                <th className="px-3 py-2 text-left text-[10px] font-extrabold uppercase tracking-wide">Nama / NIK</th>
-                <th className="px-3 py-2 text-left text-[10px] font-extrabold uppercase tracking-wide">Jabatan</th>
-                <th className="px-3 py-2 text-left text-[10px] font-extrabold uppercase tracking-wide">Divisi</th>
-                <th className="px-3 py-2 text-center text-[10px] font-extrabold uppercase tracking-wide">Status</th>
-                <th className="px-3 py-2 text-center text-[10px] font-extrabold uppercase tracking-wide">PTKP</th>
-                <th className="px-3 py-2 text-center text-[10px] font-extrabold uppercase tracking-wide">TER</th>
-                <th className="px-3 py-2 text-center text-[10px] font-extrabold uppercase tracking-wide">Hadir</th>
-                <th className={MONEY_HEAD}>Gaji Pokok/bln</th>
-                <th className={MONEY_HEAD}>Tunjangan/bln</th>
-                <th className={MONEY_HEAD}>Bruto/bln</th>
-                <th className={MONEY_HEAD}>Bruto/setahun</th>
-                <th className={MONEY_HEAD}>Tarif TER</th>
-                <th className={MONEY_HEAD}>PPh 21/bln</th>
-                <th className={MONEY_HEAD}>PPh 21/setahun</th>
-                <th className={MONEY_HEAD}>BPJS Kes</th>
-                <th className={MONEY_HEAD}>BPJS TK (JHT/JP)</th>
-                <th className={MONEY_HEAD}>Potongan Lain</th>
-                <th className={MONEY_HEAD}>Take Home/bln</th>
+                <th className={HEAD_FROZEN_NO}>No</th>
+                <th className={HEAD_FROZEN_NAME}>Nama / NIK</th>
+                <th className={`${HEAD_LEFT} min-w-[132px]`}>Jabatan</th>
+                <th className={`${HEAD_LEFT} min-w-[120px]`}>Divisi</th>
+                <th className={HEAD_CENTER}>Status</th>
+                <th className={HEAD_CENTER}>PTKP</th>
+                <th className={HEAD_CENTER}>TER</th>
+                <th className={HEAD_CENTER}>Hadir</th>
+                <th className={`${HEAD_RIGHT} ${HEAD_EDGE}`}>Gaji Pokok (Rp)</th>
+                <th className={HEAD_RIGHT}>Tunjangan (Rp)</th>
+                <th className={HEAD_RIGHT}>THR/Bonus (Rp)</th>
+                <th className={HEAD_RIGHT}>Bruto/bln (Rp)</th>
+                <th className={HEAD_RIGHT}>Bruto/thn (Rp)</th>
+                <th className={`${HEAD_RIGHT} ${HEAD_EDGE}`}>Tarif TER</th>
+                <th className={HEAD_RIGHT}>Premi Pemberi Kerja (Rp)</th>
+                <th className={HEAD_RIGHT}>PPh 21/bln (Rp)</th>
+                <th className={HEAD_RIGHT}>PPh 21/thn (Rp)</th>
+                <th className={`${HEAD_RIGHT} ${HEAD_EDGE}`}>BPJS Kes (Rp)</th>
+                <th className={HEAD_RIGHT}>JHT (Rp)</th>
+                <th className={HEAD_RIGHT}>JP (Rp)</th>
+                <th className={HEAD_RIGHT}>Pot. Lain (Rp)</th>
+                <th className={HEAD_RIGHT}>Take Home (Rp)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody>
               {filteredRows.map((row) => (
-                <tr key={row.emp.uid} className="hover:bg-slate-50/70 align-middle">
-                  <td className="px-3 py-2.5 text-slate-500">{row.no}</td>
-                  <td className="px-3 py-2.5">
+                <tr key={row.emp.uid} className={ROW_TONE}>
+                  <td className={CELL_FROZEN}>{row.no}</td>
+                  <td className={CELL_FROZEN_NAME}>
                     <p className="font-bold text-[#0B2453] whitespace-nowrap">{row.emp.name}</p>
                     <p className="font-mono text-[10px] text-slate-400">{row.emp.nik || '—'}</p>
                   </td>
-                  <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{row.emp.position}</td>
-                  <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{row.emp.division}</td>
-                  <td className="px-3 py-2.5 text-center">
+                  <td className={CELL}>
+                    <span className="block max-w-[180px] truncate" title={row.emp.position}>
+                      {row.emp.position}
+                    </span>
+                  </td>
+                  <td className={CELL}>
+                    <span className="block max-w-[150px] truncate" title={row.emp.division}>
+                      {row.emp.division}
+                    </span>
+                  </td>
+                  <td className={CELL_CENTER}>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
                         row.emp.active
                           ? 'bg-emerald-50 text-emerald-700'
                           : 'bg-slate-100 text-slate-500'
@@ -389,56 +466,78 @@ export function KertasKerjaPph21View({
                       {row.emp.active ? 'Aktif' : 'Nonaktif'}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 text-center">
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-extrabold text-slate-700">
+                  <td className={CELL_CENTER}>
+                    <span className="inline-block whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-extrabold text-slate-700">
                       {row.ptkp}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 text-center">
-                    <span className="rounded-full bg-[#EAF2FD] px-2 py-0.5 text-[11px] font-extrabold text-[#1B3F82]">
-                      {row.ter}
+                  <td className={CELL_CENTER}>
+                    <span
+                      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                        row.metode === 'pasal17'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-[#EAF2FD] text-[#1B3F82]'
+                      }`}
+                      title={
+                        row.metode === 'pasal17'
+                          ? 'Pegawai tidak tetap: tarif Pasal 17'
+                          : `TER kategori ${row.ter}`
+                      }
+                    >
+                      {row.metode === 'pasal17' ? 'Pasal 17' : row.ter}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 text-center font-mono text-[11px] tabular-nums text-slate-600">
+                  <td className={`${CELL_CENTER} font-mono text-[11px] tabular-nums text-slate-600`}>
                     {row.attendanceDays}/{row.workDaysTarget}
                   </td>
-                  <td className={MONEY_CELL}>{formatRupiah(row.gajiPokokBulan)}</td>
-                  <td className={MONEY_CELL}>{formatRupiah(row.tunjanganBulan)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-slate-900`}>{formatRupiah(row.brutoBulan)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-slate-900`}>{formatRupiah(row.brutoSetahun)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-[#8A5E00]`}>{percentLabel(row.rate)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-rose-700`}>{formatRupiah(row.pphBulan)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-rose-700`}>{formatRupiah(row.pphSetahun)}</td>
-                  <td className={MONEY_CELL}>{formatRupiah(row.bpjsKesBulan)}</td>
-                  <td className={MONEY_CELL}>{formatRupiah(row.bpjsTkBulan)}</td>
-                  <td className={MONEY_CELL}>{formatRupiah(row.potonganLainBulan)}</td>
-                  <td className={`${MONEY_CELL} font-bold text-emerald-700`}>{formatRupiah(row.diterimaBulan)}</td>
+                  <td className={moneyCell('text-slate-700', true)}>{formatNominal(row.gajiPokokBulan)}</td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.tunjanganBulan)}</td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.penghasilanLainBulan)}</td>
+                  <td className={moneyCell('font-bold text-slate-900')}>{formatNominal(row.brutoBulan)}</td>
+                  <td className={moneyCell('font-bold text-slate-900')}>{formatNominal(row.brutoSetahun)}</td>
+                  <td className={moneyCell('font-bold text-[#8A5E00]', true)}>
+                    {row.metode === 'pasal17' ? '—' : percentLabel(row.rate)}
+                  </td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.premiPemberiKerjaBulan)}</td>
+                  <td className={moneyCell('font-bold text-rose-700')}>{formatNominal(row.pphBulan)}</td>
+                  <td className={moneyCell('font-bold text-rose-700')}>{formatNominal(row.pphSetahun)}</td>
+                  <td className={moneyCell('text-slate-700', true)}>{formatNominal(row.bpjsKesBulan)}</td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.jhtBulan)}</td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.jpBulan)}</td>
+                  <td className={moneyCell('text-slate-700')}>{formatNominal(row.potonganLainBulan)}</td>
+                  <td className={moneyCell('font-bold text-emerald-700')}>{formatNominal(row.diterimaBulan)}</td>
                 </tr>
               ))}
               {filteredRows.length === 0 && (
                 <tr>
-                  <td colSpan={19} className="px-3 py-8 text-center text-xs text-slate-500">
+                  <td colSpan={22} className="px-3 py-10 text-center text-xs text-slate-500">
                     Tidak ada karyawan yang cocok dengan filter.
                   </td>
                 </tr>
               )}
             </tbody>
             <tfoot>
-              <tr className="bg-slate-50 border-t-2 border-slate-200">
-                <td colSpan={8} className="px-3 py-3 text-[11px] font-extrabold uppercase tracking-wide text-[#0B2453]">
+              <tr>
+                <td
+                  colSpan={8}
+                  className={`${FOOT} text-[11px] font-extrabold uppercase tracking-wide text-[#0B2453]`}
+                >
                   Total ({filteredRows.length} karyawan)
                 </td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.gajiPokokBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.tunjanganBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.brutoBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.brutoSetahun)}</td>
-                <td className={MONEY_CELL}>—</td>
-                <td className={`${MONEY_CELL} font-extrabold text-rose-700`}>{formatRupiah(totals.pphBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-rose-700`}>{formatRupiah(totals.pphSetahun)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.bpjsKesBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.bpjsTkBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-slate-900`}>{formatRupiah(totals.potonganLainBulan)}</td>
-                <td className={`${MONEY_CELL} font-extrabold text-emerald-700`}>{formatRupiah(totals.diterimaBulan)}</td>
+                <td className={footCell('text-slate-900', true)}>{formatNominal(totals.gajiPokokBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.tunjanganBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.penghasilanLainBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.brutoBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.brutoSetahun)}</td>
+                <td className={footCell('text-slate-400', true)}>—</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.premiPemberiKerjaBulan)}</td>
+                <td className={footCell('text-rose-700')}>{formatNominal(totals.pphBulan)}</td>
+                <td className={footCell('text-rose-700')}>{formatNominal(totals.pphSetahun)}</td>
+                <td className={footCell('text-slate-900', true)}>{formatNominal(totals.bpjsKesBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.jhtBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.jpBulan)}</td>
+                <td className={footCell('text-slate-900')}>{formatNominal(totals.potonganLainBulan)}</td>
+                <td className={footCell('text-emerald-700')}>{formatNominal(totals.diterimaBulan)}</td>
               </tr>
             </tfoot>
           </table>

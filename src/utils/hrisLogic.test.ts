@@ -25,6 +25,7 @@ import {
   evaluateEmployeeDocumentVerification,
   findScheduleConflict,
   formatReportTypesLabel,
+  formatNominal,
   formatRupiah,
   formatThousands,
   generateEmployeeNik,
@@ -68,7 +69,14 @@ import {
   UNREGISTERED_ACCOUNT_NOTICE,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
-import { computeMonthlyPph21 } from './pph21';
+import {
+  computeAnnualPph21Pasal17,
+  computeEmployeeMonthlyPph21,
+  computeMonthlyPph21,
+  countDependents,
+  resolveEmployeePtkp,
+} from './pph21';
+import { buildKertasKerjaPph21Rows } from './pph21KertasKerja';
 import type {
   AttendanceRecord,
   Division,
@@ -294,9 +302,15 @@ test('calculatePayslip sums allowances, approved overtime, and deductions by UID
   assert.equal(slip.overtimePay, 147399);
   assert.equal(slip.lateDeduction, 20000);
   assert.equal(slip.bpjsKesehatan, 85000);
-  assert.equal(slip.bpjsKetenagakerjaan, 170000);
+  // JHT 2% + JP 1% dari dasar BPJS (8.500.000)
+  assert.equal(slip.bpjsJht, 170000);
+  assert.equal(slip.bpjsJp, 85000);
+  assert.equal(slip.bpjsKetenagakerjaan, 255000);
   assert.equal(slip.netPay, slip.grossPay - slip.totalDeductions);
   assert.equal(formatRupiah(1500000), 'Rp 1.500.000');
+  assert.equal(formatRupiah(-5000), '-Rp 5.000');
+  assert.equal(formatNominal(1500000), '1.500.000');
+  assert.equal(formatNominal(-5000), '-5.000');
   assert.equal(formatThousands(5_000_000), '5.000.000');
   assert.equal(formatThousands('005000000'), '5.000.000');
   assert.equal(formatThousands(''), '');
@@ -356,8 +370,9 @@ test('calculatePayslip membayar gaji berdasar jumlah absen hadir (contoh 26 hari
   const fullSlip = calculatePayslip(staff, '2026-11', 'November 2026', fullAtt, []);
   assert.equal(fullSlip.earnedBasePay, 5_000_000);
   assert.equal(fullSlip.bpjsKesehatan, 50_000);
-  assert.equal(fullSlip.bpjsKetenagakerjaan, 100_000);
-  assert.equal(fullSlip.netPay, 4_850_000);
+  // JHT 2% + JP 1% dari gaji pokok 5.000.000
+  assert.equal(fullSlip.bpjsKetenagakerjaan, 150_000);
+  assert.equal(fullSlip.netPay, 4_800_000);
 });
 
 test('resolveDivisionShiftRule enforces 24-hour Security and short Cleaning Service windows', () => {
@@ -1351,7 +1366,8 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     [spvSalatiga.uid]: {
       workDaysTarget: 0, // ikut standar 6 HK = 27
       bpjsKesehatanRate: 0.01,
-      bpjsKetenagakerjaanRate: 0.03,
+      bpjsJhtEmployeeRate: 0.02,
+      bpjsJpEmployeeRate: 0.01,
       employerBpjsActive: true,
       bpjsBaseMode: 'baseSalary' as const,
       workBranch: 'Salatiga',
@@ -1359,7 +1375,8 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     [dseSemarang.uid]: {
       workDaysTarget: 0, // ikut standar 6 HK = 27
       bpjsKesehatanRate: 0,
-      bpjsKetenagakerjaanRate: 0,
+      bpjsJhtEmployeeRate: 0,
+      bpjsJpEmployeeRate: 0,
       employerBpjsActive: false,
       bpjsBpuAmount: 16800,
       workBranch: 'Semarang',
@@ -1477,7 +1494,7 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     [],
     [],
     nexaSettings,
-    { workDaysTarget: 1, bpjsKesehatanRate: 0, bpjsKetenagakerjaanRate: 0 }
+    { workDaysTarget: 1, bpjsKesehatanRate: 0, bpjsJhtEmployeeRate: 0, bpjsJpEmployeeRate: 0 }
   );
   const highExpected = Math.round(computeMonthlyPph21('K/2', highSlip.grossPay).amount);
   assert.equal(highSlip.grossPay, 20_000_000);
@@ -1602,4 +1619,224 @@ test('isAllowedTodoAttachmentFile and safeTodoMediaUrl reject HTML/SVG/script pa
     'todos/user-123/task_1_laporan.pdf'
   );
   assert.equal(safeTodoMediaUrl('todos/user-123/xss.svg', 'image'), null);
+});
+
+// ---------------------------------------------------------------------------
+// PPh 21: iuran JHT/JP terpisah, premi pemberi kerja, THR/bonus, PTKP & Pasal 17.
+// ---------------------------------------------------------------------------
+
+function makeTaxEmployee(overrides: Partial<Employee> = {}): Employee {
+  return {
+    uid: 'uid_tax_01',
+    nik: 'TAX-0001',
+    name: 'Karyawan Pajak',
+    position: 'Staf',
+    division: 'Operasional',
+    role: 'employee',
+    shiftCode: 'REGULER',
+    email: 'pajak@sinarbungamas.co.id',
+    phone: '0812-0000-0000',
+    address: 'Jakarta',
+    joinDate: '2025-01-01',
+    contractType: 'PKWTT',
+    contractEnd: '2028-01-01',
+    contractSigned: true,
+    contractSignedAt: '2025-01-01 08:00 WIB',
+    baseSalary: 12_000_000,
+    positionAllowance: 0,
+    mealTransportAllowance: 0,
+    leaveQuota: 12,
+    active: true,
+    ktpNumber: '3175010101900001',
+    maritalStatus: 'Menikah',
+    childrenCount: 2,
+    ptkpStatus: 'K/2',
+    npwpNumber: '',
+    ...overrides,
+  };
+}
+
+function makeTaxAttendance(uid: string, days: number): AttendanceRecord[] {
+  return Array.from({ length: days }, (_, index) => {
+    const date = `2026-12-${String(index + 1).padStart(2, '0')}`;
+    return {
+      id: `att_${uid}_${date}`,
+      uid,
+      nik: 'TAX-0001',
+      employeeName: 'Karyawan Pajak',
+      division: 'Operasional',
+      date,
+      shiftCode: 'REGULER',
+      clockInTime: '08:00:00',
+      clockInPhotoVerified: true,
+      clockInLat: 0,
+      clockInLng: 0,
+      clockInAddress: 'Kantor',
+      clockInDistanceMeters: 0,
+      lateMinutes: 0,
+      clockOutTime: '17:00:00',
+      clockOutPhotoVerified: true,
+      clockOutLat: 0,
+      clockOutLng: 0,
+      clockOutAddress: 'Kantor',
+      workMinutes: 540,
+      status: 'Selesai',
+      adminValidationStatus: 'Valid',
+    };
+  });
+}
+
+test('iuran JHT 2% dan JP 1% dihitung terpisah dengan batas upah JP', () => {
+  const emp = makeTaxEmployee();
+  const attendance = makeTaxAttendance(emp.uid, 26);
+  const slip = calculatePayslip(emp, '2026-12', 'Desember 2026', attendance, []);
+
+  // Dasar BPJS = gaji pokok 12.000.000.
+  assert.equal(slip.bpjsJht, 240_000);
+  assert.equal(slip.bpjsJp, 120_000);
+  assert.equal(slip.bpjsKetenagakerjaan, 360_000);
+  assert.ok(slip.deductions.some((line) => line.code === 'BPJS_JHT'));
+  assert.ok(slip.deductions.some((line) => line.code === 'BPJS_JP'));
+
+  const capped = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    { ...DEFAULT_PAYROLL_SETTINGS, bpjsJpSalaryCap: 10_000_000 }
+  );
+  assert.equal(capped.bpjsJht, 240_000);
+  assert.equal(capped.bpjsJp, 100_000); // 1% dari batas upah 10.000.000
+});
+
+test('premi JKK/JKM/Kes perusahaan menambah dasar PPh 21 (pajak dipotong dari gaji)', () => {
+  const emp = makeTaxEmployee();
+  const attendance = makeTaxAttendance(emp.uid, 26);
+
+  const tanpaPremi = calculatePayslip(emp, '2026-12', 'Desember 2026', attendance, []);
+  const denganPremi = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    { workDaysTarget: 0, employerBpjsActive: true }
+  );
+
+  // 4% Kes + 6,24% TK dari 12.000.000
+  assert.equal(denganPremi.employerBpjsKes, 480_000);
+  assert.equal(denganPremi.employerBpjsTk, 748_800);
+  assert.equal(denganPremi.employerPremiums, 1_228_800);
+  assert.equal(
+    denganPremi.pph21TaxableGross,
+    denganPremi.grossPay + denganPremi.employerPremiums
+  );
+  assert.equal(
+    denganPremi.pph21,
+    Math.round(computeMonthlyPph21('K/2', denganPremi.pph21TaxableGross).amount)
+  );
+  assert.ok(denganPremi.pph21 > tanpaPremi.pph21);
+  // Premi bukan uang diterima karyawan: bruto tunai tetap, sehingga take home hanya
+  // berkurang sebesar tambahan PPh 21 atas premi tersebut.
+  assert.equal(denganPremi.grossPay, tanpaPremi.grossPay);
+  assert.equal(
+    tanpaPremi.netPay - denganPremi.netPay,
+    denganPremi.pph21 - tanpaPremi.pph21
+  );
+
+  const switchOff = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    { ...DEFAULT_PAYROLL_SETTINGS, pph21IncludeEmployerPremiums: false },
+    { workDaysTarget: 0, employerBpjsActive: true }
+  );
+  assert.equal(switchOff.employerPremiums, 0);
+  assert.equal(switchOff.pph21, tanpaPremi.pph21);
+});
+
+test('THR/bonus periode menambah bruto bulan berjalan dan proyeksi setahun', () => {
+  const emp = makeTaxEmployee();
+  const attendance = makeTaxAttendance(emp.uid, 26);
+  const periodIncomes = [
+    { id: 'pi_1', uid: emp.uid, periodKey: '2026-12', kind: 'THR' as const, amount: 5_000_000 },
+    { id: 'pi_2', uid: 'uid_lain', periodKey: '2026-12', kind: 'BONUS' as const, amount: 9_000_000 },
+  ];
+
+  const slip = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    undefined,
+    periodIncomes
+  );
+  assert.equal(slip.periodIncomeTotal, 5_000_000);
+  assert.equal(slip.grossPay, 17_000_000);
+  assert.ok(slip.earnings.some((line) => line.code === 'PERIOD_THR'));
+  assert.equal(
+    slip.pph21,
+    Math.round(computeMonthlyPph21('K/2', 17_000_000).amount)
+  );
+
+  const rows = buildKertasKerjaPph21Rows({
+    employees: [emp],
+    attendance,
+    overtimes: [],
+    payslipComponents: [],
+    payrollSettings: DEFAULT_PAYROLL_SETTINGS,
+    userPayrollConfigs: {},
+    periodIncomes,
+    periodKey: '2026-12',
+    periodLabel: 'Desember 2026',
+  });
+  const row = rows[0];
+  assert.equal(row.penghasilanLainBulan, 5_000_000);
+  assert.equal(row.brutoBulan, 17_000_000);
+  // Proyeksi setahun: penghasilan rutin 12.000.000 x 12 + THR 5.000.000.
+  assert.equal(row.brutoSetahun, 149_000_000);
+  assert.equal(row.jhtBulan, 240_000);
+  assert.equal(row.jpBulan, 120_000);
+  assert.equal(row.identitasPajak, '3175010101900001'); // NIK dipakai bila NPWP kosong
+  assert.equal(row.metode, 'ter');
+});
+
+test('PTKP: tanggungan digabung (maks 3), skema MT, dan pegawai tidak tetap memakai Pasal 17', () => {
+  const emp = makeTaxEmployee({ childrenCount: 2, dependentsOthers: 1, ptkpScheme: 'otomatis' });
+  assert.equal(countDependents(emp), 3);
+  assert.equal(resolveEmployeePtkp(emp), 'K/2'); // PTKP manual diisi HRD
+
+  const derived = makeTaxEmployee({ ptkpStatus: '', childrenCount: 2, dependentsOthers: 1 });
+  assert.equal(resolveEmployeePtkp(derived), 'K/3');
+
+  const capped = makeTaxEmployee({ ptkpStatus: '', childrenCount: 5, dependentsOthers: 2 });
+  assert.equal(resolveEmployeePtkp(capped), 'K/3'); // maksimal 3 tanggungan
+
+  const marriedWoman = makeTaxEmployee({
+    gender: 'Perempuan',
+    maritalStatus: 'Menikah',
+    ptkpScheme: 'MT',
+  });
+  assert.equal(resolveEmployeePtkp(marriedWoman), 'TK/0');
+
+  const forcedTk = makeTaxEmployee({ ptkpScheme: 'TK', ptkpStatus: 'K/2' });
+  assert.equal(resolveEmployeePtkp(forcedTk), 'TK/2'); // prefix TK dipaksa, 2 anak
+
+  // Pasal 17 progresif: 66.000.000 = 60jt x 5% + 6jt x 15%.
+  assert.equal(computeAnnualPph21Pasal17(66_000_000), 3_900_000);
+  const tidakTetap = makeTaxEmployee({ taxEmploymentStatus: 'tidak_tetap', ptkpStatus: 'TK/0' });
+  const pph = computeEmployeeMonthlyPph21(tidakTetap, 10_000_000);
+  assert.equal(pph.method, 'pasal17');
+  assert.equal(pph.ptkp, 'TK/0');
+  assert.equal(pph.amount, 325_000); // 3.900.000 / 12
 });

@@ -22,6 +22,8 @@ import type {
   SalaryAcuanTemplate,
   ScheduleEntry,
   UserPayrollConfig,
+  EmployeePeriodIncome,
+  PeriodIncomeKind,
   ShiftCode,
   ShiftSwapPolicySetting,
   ShiftSwapRequest,
@@ -32,7 +34,7 @@ import type {
   UserRole,
   WibComponents,
 } from '../types/hris';
-import { computeMonthlyPph21, resolveEmployeePtkp } from './pph21';
+import { computeEmployeeMonthlyPph21, resolveEmployeePtkp } from './pph21';
 
 export const MIN_ATTENDANCE_RADIUS_METERS = 10;
 export const MAX_ATTENDANCE_RADIUS_METERS = 1000;
@@ -728,13 +730,20 @@ export function formatIndonesianDateFromIso(isoDate: string): string {
   return `${INDONESIAN_DAYS[dt.getDay()]}, ${d} ${INDONESIAN_MONTHS[m - 1]} ${y}`;
 }
 
-export function formatRupiah(amount: number): string {
+/** Nominal bulat dengan pemisah ribuan dan tanda minus di depan, tanpa prefiks "Rp" (mis. "-5.000"). */
+export function formatNominal(amount: number): string {
   const rounded = Math.round(amount);
   const sign = rounded < 0 ? '-' : '';
   const absStr = Math.abs(rounded)
     .toString()
     .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${sign}Rp ${absStr}`;
+  return `${sign}${absStr}`;
+}
+
+/** Nominal dengan prefiks "Rp" (mis. "Rp 1.500.000", "-Rp 5.000"). */
+export function formatRupiah(amount: number): string {
+  const nominal = formatNominal(amount);
+  return nominal.startsWith('-') ? `-Rp ${nominal.slice(1)}` : `Rp ${nominal}`;
 }
 
 /** Memformat angka/string digit dengan pemisah ribuan titik (mis. "5000000" -> "5.000.000") untuk input nominal. */
@@ -1561,8 +1570,26 @@ export const DEFAULT_PAYROLL_SETTINGS: PayrollSettings = {
   excludeRejectedAttendance: true,
   requireValidatedAttendance: false,
   requireClockOutForPay: false,
+  bpjsJhtEmployeeRate: 0.02,
+  bpjsJpEmployeeRate: 0.01,
+  bpjsJpSalaryCap: 0,
+  bpjsJhtEmployerRate: 0.037,
+  bpjsJpEmployerRate: 0.02,
+  bpjsJkkRate: 0.0024,
+  bpjsJkmRate: 0.003,
+  employerBpjsKesRate: 0.04,
+  employerBpjsTkRate: 0.0624,
+  pph21IncludeEmployerPremiums: true,
   invoiceSettings: DEFAULT_INVOICE_SETTINGS,
   salaryTemplates: DEFAULT_ACUAN_GAJI_TEMPLATES,
+};
+
+/** Label jenis penghasilan periodik (THR/bonus/insentif) untuk baris slip gaji. */
+const PERIOD_INCOME_LABELS: Record<PeriodIncomeKind, string> = {
+  THR: 'THR',
+  BONUS: 'Bonus',
+  INSENTIF: 'Insentif',
+  LAIN: 'Penghasilan Lain',
 };
 
 /** Menggabungkan pengaturan payroll dari penyimpanan agar field bersarang selalu lengkap. */
@@ -1580,6 +1607,17 @@ export function mergePayrollSettings(raw?: Partial<PayrollSettings> | null): Pay
     ...(raw ?? {}),
     invoiceSettings,
     salaryTemplates,
+    bpjsJhtEmployeeRate: raw?.bpjsJhtEmployeeRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJhtEmployeeRate,
+    bpjsJpEmployeeRate: raw?.bpjsJpEmployeeRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJpEmployeeRate,
+    bpjsJpSalaryCap: raw?.bpjsJpSalaryCap ?? DEFAULT_PAYROLL_SETTINGS.bpjsJpSalaryCap,
+    bpjsJhtEmployerRate: raw?.bpjsJhtEmployerRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJhtEmployerRate,
+    bpjsJpEmployerRate: raw?.bpjsJpEmployerRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJpEmployerRate,
+    bpjsJkkRate: raw?.bpjsJkkRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJkkRate,
+    bpjsJkmRate: raw?.bpjsJkmRate ?? DEFAULT_PAYROLL_SETTINGS.bpjsJkmRate,
+    employerBpjsKesRate: raw?.employerBpjsKesRate ?? DEFAULT_PAYROLL_SETTINGS.employerBpjsKesRate,
+    employerBpjsTkRate: raw?.employerBpjsTkRate ?? DEFAULT_PAYROLL_SETTINGS.employerBpjsTkRate,
+    pph21IncludeEmployerPremiums:
+      raw?.pph21IncludeEmployerPremiums ?? DEFAULT_PAYROLL_SETTINGS.pph21IncludeEmployerPremiums,
   };
 }
 
@@ -1597,6 +1635,8 @@ export function buildOutsourcingPayrollPreset(current?: PayrollSettings): Partia
     requireClockOutForPay: false,
     bpjsKesehatanRate: 0,
     bpjsKetenagakerjaanRate: 0,
+    bpjsJhtEmployeeRate: 0,
+    bpjsJpEmployeeRate: 0,
     lateDeductionPerMinute: 0,
   };
 }
@@ -1721,6 +1761,11 @@ export function resolveEffectivePayrollSettings(
       bpjsKesehatanRate: userConfig?.bpjsKesehatanRate ?? globalSettings.bpjsKesehatanRate,
       bpjsKetenagakerjaanRate:
         userConfig?.bpjsKetenagakerjaanRate ?? globalSettings.bpjsKetenagakerjaanRate,
+      bpjsJhtEmployeeRate:
+        userConfig?.bpjsJhtEmployeeRate ?? globalSettings.bpjsJhtEmployeeRate,
+      bpjsJpEmployeeRate: userConfig?.bpjsJpEmployeeRate ?? globalSettings.bpjsJpEmployeeRate,
+      bpjsJkkRate: userConfig?.bpjsJkkRate ?? globalSettings.bpjsJkkRate,
+      bpjsJkmRate: userConfig?.bpjsJkmRate ?? globalSettings.bpjsJkmRate,
       lateDeductionPerMinute:
         userConfig?.lateDeductionPerMinute ?? globalSettings.lateDeductionPerMinute,
       overtimeRateMode: userConfig?.overtimeRateMode ?? globalSettings.overtimeRateMode,
@@ -1861,7 +1906,9 @@ export function calculatePayslip(
   overtimeRequests: OvertimeRequest[],
   components: PayslipComponent[] = [],
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
-  userConfig?: Partial<UserPayrollConfig>
+  userConfig?: Partial<UserPayrollConfig>,
+  /** Penghasilan periodik (THR/bonus/insentif) periode ini; hanya baris milik karyawan dipakai. */
+  periodIncomes: EmployeePeriodIncome[] = []
 ): PayslipBreakdown {
   const periodRange = resolvePayrollPeriodRange(periodKey, periodLabel, settings);
   const { settings: effectiveSettings, workDaysTarget } = resolveEffectivePayrollSettings(
@@ -1944,9 +1991,32 @@ export function calculatePayslip(
   const bpjsKesehatan = hasActivity
     ? Math.round(bpjsBaseForEmployee * effectiveSettings.bpjsKesehatanRate)
     : 0;
-  const bpjsKetenagakerjaan = hasActivity
-    ? Math.round(bpjsBaseForEmployee * effectiveSettings.bpjsKetenagakerjaanRate)
+  // Iuran karyawan dihitung terpisah: JHT 2% penuh, JP 1% dibatasi batas upah JP.
+  const jhtEmployeeRate = effectiveSettings.bpjsJhtEmployeeRate ?? 0.02;
+  const jpEmployeeRate = effectiveSettings.bpjsJpEmployeeRate ?? 0.01;
+  const jpSalaryCap = Math.max(0, Number(effectiveSettings.bpjsJpSalaryCap ?? 0));
+  const bpjsJht = hasActivity ? Math.round(bpjsBaseForEmployee * jhtEmployeeRate) : 0;
+  const bpjsJp = hasActivity
+    ? Math.round((jpSalaryCap > 0 ? Math.min(bpjsBaseForEmployee, jpSalaryCap) : bpjsBaseForEmployee) * jpEmployeeRate)
     : 0;
+  const bpjsKetenagakerjaan = bpjsJht + bpjsJp;
+  // Premi pemberi kerja (JKK/JKM/Kes) menambah dasar PPh 21, bukan take home karyawan.
+  const employerPremiumsActive =
+    effectiveSettings.pph21IncludeEmployerPremiums !== false && (userConfig?.employerBpjsActive ?? false);
+  const employerKesRate = userConfig?.employerBpjsKesRate ?? effectiveSettings.employerBpjsKesRate ?? 0.04;
+  const employerTkSplitRate =
+    (effectiveSettings.bpjsJhtEmployerRate ?? 0.037) +
+    (effectiveSettings.bpjsJpEmployerRate ?? 0.02) +
+    (effectiveSettings.bpjsJkkRate ?? 0.0024) +
+    (effectiveSettings.bpjsJkmRate ?? 0.003);
+  const employerTkRate =
+    userConfig?.employerBpjsTkRate ??
+    (employerTkSplitRate > 0 ? employerTkSplitRate : effectiveSettings.employerBpjsTkRate ?? 0.0624);
+  const employerBpjsKes =
+    employerPremiumsActive && hasActivity ? Math.round(bpjsBaseForEmployee * employerKesRate) : 0;
+  const employerBpjsTk =
+    employerPremiumsActive && hasActivity ? Math.round(bpjsBaseForEmployee * employerTkRate) : 0;
+  const employerPremiums = employerBpjsKes + employerBpjsTk;
   const { earnings: extraEarnings, deductions: extraDeductions } = isHeldOrCancelled
     ? { earnings: [], deductions: [] }
     : resolvePayslipComponents(employee, components);
@@ -1990,14 +2060,31 @@ export function calculatePayslip(
       kind: 'earning',
     });
   }
+  const periodIncomeRows = isHeldOrCancelled
+    ? []
+    : periodIncomes.filter((item) => item.uid === employee.uid && Number(item.amount) > 0);
+  const periodIncomeTotal = periodIncomeRows.reduce((sum, item) => sum + Math.round(Number(item.amount)), 0);
+  periodIncomeRows.forEach((item) => {
+    earnings.push({
+      code: `PERIOD_${item.kind}`,
+      label: item.note ? `${PERIOD_INCOME_LABELS[item.kind]} (${item.note})` : PERIOD_INCOME_LABELS[item.kind],
+      amount: Math.round(Number(item.amount)),
+      kind: 'earning',
+    });
+  });
+
   earnings.push(...extraEarnings);
 
   const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
-  // PPh 21 metode TER (PP 58/2023 jo. PMK 168/2023): bruto bulanan x tarif efektif
-  // sesuai PTKP karyawan. Sama dengan perhitungan halaman "Kertas Kerja PPh 21".
-  const pph21Ptkp = resolveEmployeePtkp(employee);
-  const { category: pph21Ter, amount: pph21Amount } = computeMonthlyPph21(pph21Ptkp, grossPay);
-  const pph21 = hasActivity ? Math.round(pph21Amount) : 0;
+  // PPh 21 (PP 58/2023 jo. PMK 168/2023): dasar pemotongan = penghasilan bruto bulan ini,
+  // termasuk premi JKK/JKM/Kes yang dibayar perusahaan. Premi itu bukan uang yang diterima
+  // karyawan (tidak menambah bruto tunai/take home), tetapi pajaknya dipotong dari gaji.
+  const pph21TaxableGross = grossPay + employerPremiums;
+  const pph21Result = computeEmployeeMonthlyPph21(employee, pph21TaxableGross);
+  const pph21Ptkp = pph21Result.ptkp;
+  const pph21Ter = pph21Result.category;
+  const pph21Method = pph21Result.method;
+  const pph21 = hasActivity ? Math.round(pph21Result.amount) : 0;
 
   const deductions: PayslipLineItem[] = [];
   if (bpjsKesehatan > 0) {
@@ -2008,17 +2095,28 @@ export function calculatePayslip(
       kind: 'deduction',
     });
   }
-  if (bpjsKetenagakerjaan > 0) {
+  if (bpjsJht > 0) {
     deductions.push({
-      code: 'BPJS_TK',
-      label: `BPJS Ketenagakerjaan (${formatRatePercent(effectiveSettings.bpjsKetenagakerjaanRate)})`,
-      amount: bpjsKetenagakerjaan,
+      code: 'BPJS_JHT',
+      label: `BPJS JHT (${formatRatePercent(jhtEmployeeRate)})`,
+      amount: bpjsJht,
+      kind: 'deduction',
+    });
+  }
+  if (bpjsJp > 0) {
+    deductions.push({
+      code: 'BPJS_JP',
+      label: `BPJS JP (${formatRatePercent(jpEmployeeRate)})`,
+      amount: bpjsJp,
       kind: 'deduction',
     });
   }
   deductions.push({
     code: 'PPH21',
-    label: `PPh 21 (${pph21Ter}, PTKP ${pph21Ptkp})`,
+    label:
+      pph21Method === 'pasal17'
+        ? `PPh 21 (Pasal 17, PTKP ${pph21Ptkp})`
+        : `PPh 21 (${pph21Ter ?? 'TER'}, PTKP ${pph21Ptkp})`,
     amount: pph21,
     kind: 'deduction',
   });
@@ -2063,6 +2161,14 @@ export function calculatePayslip(
     grossPay,
     bpjsKesehatan,
     bpjsKetenagakerjaan,
+    bpjsJht,
+    bpjsJp,
+    employerBpjsKes,
+    employerBpjsTk,
+    employerPremiums,
+    periodIncomeTotal,
+    pph21TaxableGross,
+    pph21Method,
     pph21,
     pph21Ter,
     pph21Ptkp,

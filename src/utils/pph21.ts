@@ -5,7 +5,7 @@
  * Modul ini murni: hanya konstanta tarif + fungsi murni, tanpa data karyawan
  * dan tanpa state aplikasi.
  */
-import type { Employee, MaritalStatus, PtkpStatus } from '../types/hris';
+import type { Employee, MaritalStatus, Pph21Method, PtkpStatus } from '../types/hris';
 
 /** Kategori Tarif Efektif Rata-rata bulanan. */
 export type TerCategory = 'TER A' | 'TER B' | 'TER C';
@@ -211,20 +211,103 @@ export function computeMonthlyPph21(
 }
 
 /**
- * PTKP dari status kawin + jumlah anak. Status cerai (hidup/mati) dihitung TK,
- * hanya "Menikah" yang mendapat K; tanggungan dibatasi 3 sesuai PMK 168/2023.
+ * PTKP dari status kawin + jumlah tanggungan (anak + tanggungan lain, maks 3).
+ * Status cerai (hidup/mati) dihitung TK, hanya "Menikah" yang mendapat K.
  */
 export function derivePtkpStatus(marital: MaritalStatus | '', children: number): PtkpStatus {
   const dependents = Math.min(3, Math.max(0, Math.trunc(Number.isFinite(children) ? children : 0)));
   return `${marital === 'Menikah' ? 'K' : 'TK'}/${dependents}` as PtkpStatus;
 }
 
+/** PTKP dari prefix keluarga yang dipilih HRD + jumlah tanggungan (maks 3). */
+export function buildPtkpStatus(prefix: 'K' | 'TK', dependents: number): PtkpStatus {
+  const n = Math.min(3, Math.max(0, Math.trunc(Number.isFinite(dependents) ? dependents : 0)));
+  return `${prefix}/${n}` as PtkpStatus;
+}
+
+/** Total tanggungan keluarga (anak + tanggungan lain) yang dihitung PTKP, maks 3. */
+export function countDependents(
+  emp: Pick<Employee, 'childrenCount' | 'dependentsOthers'>
+): number {
+  const children = Number(emp.childrenCount ?? 0);
+  const others = Number(emp.dependentsOthers ?? 0);
+  const total = (Number.isFinite(children) ? children : 0) + (Number.isFinite(others) ? others : 0);
+  return Math.min(3, Math.max(0, Math.trunc(total)));
+}
+
+/** Metode pemotongan PPh 21: pegawai tidak tetap memakai Pasal 17, pegawai tetap memakai TER. */
+export function resolvePph21Method(emp: Pick<Employee, 'taxEmploymentStatus'>): Pph21Method {
+  return emp.taxEmploymentStatus === 'tidak_tetap' ? 'pasal17' : 'ter';
+}
+
 /**
- * PTKP karyawan untuk pemotongan pajak: pakai Status PTKP yang diisi HRD, atau
- * turunan status kawin + jumlah anak bila kosong (bawaan TK/0).
+ * PTKP karyawan untuk pemotongan pajak:
+ * - `ptkpScheme = 'MT'`   : karyawati menikah yang digabung suami → PTKP TK/0 (TER A).
+ * - `ptkpScheme = 'TK'/'K'`: prefix keluarga dipilih HRD + jumlah tanggungan turunan.
+ * - `otomatis` (bawaan)   : pakai Status PTKP manual bila diisi, kalau kosong turunan
+ *                           status kawin + total tanggungan (bawaan TK/0).
  */
 export function resolveEmployeePtkp(
-  emp: Pick<Employee, 'ptkpStatus' | 'maritalStatus' | 'childrenCount'>
+  emp: Pick<
+    Employee,
+    'ptkpStatus' | 'maritalStatus' | 'childrenCount' | 'dependentsOthers' | 'ptkpScheme'
+  >
 ): PtkpStatus {
-  return emp.ptkpStatus || derivePtkpStatus(emp.maritalStatus ?? '', emp.childrenCount ?? 0);
+  const dependents = countDependents(emp);
+  if (emp.ptkpScheme === 'MT') return 'TK/0';
+  if (emp.ptkpScheme === 'K' || emp.ptkpScheme === 'TK') return buildPtkpStatus(emp.ptkpScheme, dependents);
+  return emp.ptkpStatus || derivePtkpStatus(emp.maritalStatus ?? '', dependents);
+}
+
+/** Lapisan tarif Pasal 17 UU HPP untuk PKP setahun. */
+const PASAL_17_BRACKETS: TerBracket[] = [
+  { upTo: 60_000_000, rate: 0.05 },
+  { upTo: 250_000_000, rate: 0.15 },
+  { upTo: 500_000_000, rate: 0.25 },
+  { upTo: 5_000_000_000, rate: 0.3 },
+  { upTo: Infinity, rate: 0.35 },
+];
+
+/** PPh 21 setahun tarif Pasal 17 progresif dari Penghasilan Kena Pajak (PKP). */
+export function computeAnnualPph21Pasal17(pkp: number): number {
+  let remaining = Math.max(0, Math.round(Number.isFinite(pkp) ? pkp : 0));
+  let lowerBound = 0;
+  let total = 0;
+  for (const bracket of PASAL_17_BRACKETS) {
+    if (remaining <= 0) break;
+    const layer = bracket.upTo === Infinity ? remaining : Math.min(remaining, bracket.upTo - lowerBound);
+    total += layer * bracket.rate;
+    remaining -= layer;
+    lowerBound = bracket.upTo;
+  }
+  return Math.round(total);
+}
+
+/**
+ * PPh 21 bulanan satu karyawan dari penghasilan bruto kena pajak bulan ini.
+ *
+ * Pegawai tetap memakai TER bulanan (PP 58/2023). Pegawai tidak tetap memakai tarif
+ * Pasal 17: PKP disetahunkan (bruto × 12 − PTKP) lalu dibagi 12 — perkiraan setara
+ * pemotongan bulanan; nilai ini perlu diverifikasi konsultan pajak per kasus.
+ */
+export function computeEmployeeMonthlyPph21(
+  emp: Pick<
+    Employee,
+    | 'ptkpStatus'
+    | 'maritalStatus'
+    | 'childrenCount'
+    | 'dependentsOthers'
+    | 'ptkpScheme'
+    | 'taxEmploymentStatus'
+  >,
+  monthlyTaxableGross: number
+): { method: Pph21Method; ptkp: PtkpStatus; category?: TerCategory; rate?: number; amount: number } {
+  const ptkp = resolveEmployeePtkp(emp);
+  const gross = Math.max(0, monthlyTaxableGross);
+  if (resolvePph21Method(emp) === 'pasal17') {
+    const pkp = Math.max(0, gross * 12 - PTKP_ANNUAL[ptkp]);
+    return { method: 'pasal17', ptkp, amount: computeAnnualPph21Pasal17(pkp) / 12 };
+  }
+  const ter = computeMonthlyPph21(ptkp, gross);
+  return { method: 'ter', ptkp, category: ter.category, rate: ter.rate, amount: ter.amount };
 }

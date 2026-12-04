@@ -17,6 +17,7 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 import type {
   Employee,
+  EmployeePeriodIncome,
   EmployeePayoutStatus,
   OvertimeRateMode,
   PayslipComponent,
@@ -39,6 +40,8 @@ import {
 interface AdminUserPayrollDetailPageProps {
   employee: Employee;
   initialPeriodKey: string;
+  /** Penghasilan periodik (THR/bonus/insentif) periode terpilih; ikut menambah bruto & PPh 21. */
+  periodIncomes?: EmployeePeriodIncome[];
   onBack: () => void;
   onShowToast: (message: string) => void;
 }
@@ -64,6 +67,7 @@ function parseDecimal(raw: string, min: number, max: number, fallback: number): 
 export function AdminUserPayrollDetailPage({
   employee,
   initialPeriodKey,
+  periodIncomes = [],
   onBack,
   onShowToast,
 }: AdminUserPayrollDetailPageProps) {
@@ -250,7 +254,8 @@ export function AdminUserPayrollDetailPage({
         overtimes,
         payslipComponents,
         mergedSettings,
-        draftUserConfig
+        draftUserConfig,
+        periodIncomes
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -406,7 +411,8 @@ export function AdminUserPayrollDetailPage({
       fakeOvertime,
       payslipComponents,
       mergedSettings,
-      draftUserConfig
+      draftUserConfig,
+      periodIncomes
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [

@@ -2218,8 +2218,28 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       cleanPersonal.maritalStatus = sanitizeEnum(input.maritalStatus, MARITAL_STATUSES);
     }
     if (input.childrenCount !== undefined) {
-      const val = Math.trunc(Number(input.childrenCount));
-      cleanPersonal.childrenCount = Number.isFinite(val) ? Math.min(20, Math.max(0, val)) : 0;
+      // null/NaN = jumlah anak belum diisi HRD (berbeda dari 0 anak).
+      const val = input.childrenCount === null ? NaN : Math.trunc(Number(input.childrenCount));
+      cleanPersonal.childrenCount = Number.isFinite(val) ? Math.min(20, Math.max(0, val)) : null;
+    }
+    if (input.dependentsOthers !== undefined) {
+      const val = Math.trunc(Number(input.dependentsOthers));
+      cleanPersonal.dependentsOthers = Number.isFinite(val) ? Math.min(20, Math.max(0, val)) : 0;
+    }
+    if (input.ptkpScheme !== undefined) {
+      cleanPersonal.ptkpScheme =
+        input.ptkpScheme === 'K' || input.ptkpScheme === 'TK' || input.ptkpScheme === 'MT'
+          ? input.ptkpScheme
+          : 'otomatis';
+    }
+    if (input.taxEmploymentStatus !== undefined) {
+      cleanPersonal.taxEmploymentStatus =
+        input.taxEmploymentStatus === 'tidak_tetap' || input.taxEmploymentStatus === 'bukan_pegawai'
+          ? input.taxEmploymentStatus
+          : 'tetap';
+    }
+    if (input.familyVerifiedAt !== undefined) {
+      cleanPersonal.familyVerifiedAt = sanitizeString(input.familyVerifiedAt, 40);
     }
     if (input.bankName !== undefined) cleanPersonal.bankName = sanitizeString(input.bankName, 60);
     if (input.bankAccountNumber !== undefined) {
@@ -2590,8 +2610,29 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       cleanPersonal.maritalStatus = sanitizeEnum(updates.maritalStatus, MARITAL_STATUSES);
     }
     if (updates.childrenCount !== undefined) {
-      const value = Math.trunc(Number(updates.childrenCount));
-      cleanPersonal.childrenCount = Number.isFinite(value) ? Math.min(20, Math.max(0, value)) : 0;
+      // null/NaN = jumlah anak belum diisi HRD (berbeda dari 0 anak).
+      const value = updates.childrenCount === null ? NaN : Math.trunc(Number(updates.childrenCount));
+      cleanPersonal.childrenCount = Number.isFinite(value) ? Math.min(20, Math.max(0, value)) : null;
+    }
+    if (updates.dependentsOthers !== undefined) {
+      const value = Math.trunc(Number(updates.dependentsOthers));
+      cleanPersonal.dependentsOthers = Number.isFinite(value) ? Math.min(20, Math.max(0, value)) : 0;
+    }
+    if (updates.ptkpScheme !== undefined) {
+      cleanPersonal.ptkpScheme =
+        updates.ptkpScheme === 'K' || updates.ptkpScheme === 'TK' || updates.ptkpScheme === 'MT'
+          ? updates.ptkpScheme
+          : 'otomatis';
+    }
+    if (updates.taxEmploymentStatus !== undefined) {
+      cleanPersonal.taxEmploymentStatus =
+        updates.taxEmploymentStatus === 'tidak_tetap' ||
+        updates.taxEmploymentStatus === 'bukan_pegawai'
+          ? updates.taxEmploymentStatus
+          : 'tetap';
+    }
+    if (updates.familyVerifiedAt !== undefined) {
+      cleanPersonal.familyVerifiedAt = sanitizeString(updates.familyVerifiedAt, 40);
     }
     if (updates.bankName !== undefined) cleanPersonal.bankName = sanitizeString(updates.bankName, 60);
     if (updates.bankAccountNumber !== undefined) {

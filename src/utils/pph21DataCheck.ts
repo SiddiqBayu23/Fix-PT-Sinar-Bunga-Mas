@@ -1,5 +1,5 @@
 import type { Employee } from '../types/hris';
-import { derivePtkpStatus } from './pph21';
+import { countDependents, derivePtkpStatus } from './pph21';
 
 /**
  * Pemeriksaan kelengkapan data karyawan aplikasi (tabel `employees` +
@@ -15,6 +15,7 @@ export type DataGapKey =
   | 'npwp'
   | 'npwpFormat'
   | 'statusKawin'
+  | 'keluargaBelumDiverifikasi'
   | 'ptkp'
   | 'ptkpBeda'
   | 'gajiPokok';
@@ -24,6 +25,7 @@ export const DATA_GAP_LABELS: Record<DataGapKey, string> = {
   npwp: 'NPWP kosong',
   npwpFormat: 'NPWP bukan 15/16 digit',
   statusKawin: 'Status kawin kosong',
+  keluargaBelumDiverifikasi: 'Jumlah tanggungan belum diverifikasi',
   ptkp: 'PTKP kosong',
   ptkpBeda: 'PTKP beda dari status/anak',
   gajiPokok: 'Gaji pokok 0',
@@ -35,39 +37,30 @@ export interface AppDataRequirement {
   tempat: string;
 }
 
-/** Kolom yang belum tersedia di aplikasi sehingga PPh 21 tidak bisa dihitung penuh. */
+/** Kolom yang belum tersedia di aplikasi sehingga PPh 21 setahun belum bisa dihitung penuh. */
 export const APP_DATA_REQUIREMENTS: AppDataRequirement[] = [
   {
-    label: 'Premi JKK/JKM/Kes dibayar perusahaan',
-    alasan: 'Premi yang ditanggung pemberi kerja menambah penghasilan bruto dan menjadi dasar TER.',
-    tempat: 'Belum ada di tabel employees / employee_profiles.',
+    label: 'Ekspor Bukti Potong 1721-A1 & rekap tahunan',
+    alasan: 'Bukti potong resmi memuat bruto setahun, pengurang, PKP, PPh 21 terutang, dan kredit pajak.',
+    tempat: 'Belum ada. Kertas kerja baru menyajikan perhitungan bulanan + proyeksi setahun.',
   },
   {
-    label: 'Iuran JHT 2% + JP 1% (porsi karyawan)',
-    alasan: 'Pengurang penghasilan bruto pada perhitungan PPh 21 setahun (1721-A1).',
-    tempat: 'Hanya ada tarif gabungan payrollSettings.bpjsKetenagakerjaanRate, tanpa pemisahan JHT/JP.',
+    label: 'Biaya jabatan 5% (maks Rp500.000/bulan)',
+    alasan: 'Pengurang penghasilan bruto setahun yang wajib ada pada perhitungan 1721-A1.',
+    tempat: 'Belum dihitung; bulanan memakai TER, pegawai tidak tetap memakai proyeksi Pasal 17.',
   },
   {
-    label: 'Status pegawai tetap / tidak tetap',
-    alasan: 'Menentukan pemakaian TER bulanan atau tarif Pasal 17 untuk pegawai tidak tetap.',
-    tempat: 'contractType hanya PKWT/PKO/PKWTT; perlu penanda status pajak tersendiri.',
-  },
-  {
-    label: 'Jumlah tanggungan selain anak',
-    alasan: 'PTKP menghitung maksimal 3 tanggungan keluarga, tidak hanya anak kandung.',
-    tempat: 'employee_profiles.children_count hanya menghitung anak.',
-  },
-  {
-    label: 'Penghasilan lain di luar gaji (THR, bonus, lembur)',
-    alasan: 'Menaikkan bruto tahunan dan bruto bulan berjalan untuk TER.',
-    tempat: 'Lembur ada di pengajuan, tetapi THR/bonus tidak direkap untuk pajak.',
+    label: 'Kredit pajak / bukti potong dari pemotong lain',
+    alasan: 'PPh 21 yang sudah dipotong pihak lain mengurangi PPh 21 terutang di SPT tahunan.',
+    tempat: 'Belum ada tabelnya.',
   },
 ];
 
 /** Catatan keterbatasan data yang perlu diketahui sebelum memakai angka PTKP. */
 export const APP_DATA_NOTES: string[] = [
-  'Jumlah anak tersimpan dengan nilai bawaan 0, sehingga "belum diisi" tidak bisa dibedakan dari "0 anak"; PTKP turunan memakai 0 tanggungan.',
-  'PTKP seharusnya diturunkan dari status kawin + jumlah anak (maks 3 tanggungan); karyawati menikah dikecualikan karena bisa memilih MT.',
+  'Jumlah anak/tanggungan boleh dikosongkan (NULL = belum diisi) sehingga berbeda dari "0 anak"; panel menandai karyawan yang data keluarganya belum diverifikasi HRD.',
+  'PTKP diturunkan dari status kawin + total tanggungan (anak + tanggungan lain, maksimal 3); karyawati menikah dapat memilih skema MT (PTKP TK/0) di Detail Karyawan.',
+  'Premi JKK/JKM/Kes yang dibayar perusahaan menambah penghasilan bruto dasar PPh 21; iuran JHT/JP karyawan dihitung terpisah 2% + 1%.',
   'NIK KTP 16 digit dipakai sebagai identitas bukti potong bila NPWP kosong.',
 ];
 
@@ -82,12 +75,15 @@ export function checkEmployeeData(emp: Employee): DataGapKey[] {
 
   const marital = emp.maritalStatus ?? '';
   if (!marital) gaps.push('statusKawin');
+  if (!emp.familyVerifiedAt) gaps.push('keluargaBelumDiverifikasi');
 
   if (!emp.ptkpStatus) gaps.push('ptkp');
-  else if (marital && !(marital === 'Menikah' && emp.gender === 'Perempuan')) {
+  else if (marital && (emp.ptkpScheme ?? 'otomatis') === 'otomatis') {
     // Wanita menikah bisa memilih MT (PTKP TK) walau berstatus Menikah, jadi tidak
     // dibandingkan agar tidak muncul selisih palsu.
-    if (emp.ptkpStatus !== derivePtkpStatus(marital, emp.childrenCount ?? 0)) gaps.push('ptkpBeda');
+    if (!(marital === 'Menikah' && emp.gender === 'Perempuan')) {
+      if (emp.ptkpStatus !== derivePtkpStatus(marital, countDependents(emp))) gaps.push('ptkpBeda');
+    }
   }
 
   if (!(emp.baseSalary > 0)) gaps.push('gajiPokok');

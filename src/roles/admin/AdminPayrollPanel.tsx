@@ -16,12 +16,19 @@ import {
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import type {
+  EmployeePeriodIncome,
   OvertimeRateMode,
   PayrollPeriodMode,
   PayrollSettings,
+  PeriodIncomeKind,
   SalaryAcuanTemplate,
   WorkDaysTargetMode,
 } from '../../types/hris';
+import {
+  loadPeriodIncomes,
+  removePeriodIncome,
+  savePeriodIncome,
+} from '../../utils/periodIncomeStore';
 import { EXCEL_MIME, buildPayrollRecapExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
   DEFAULT_ACUAN_GAJI_TEMPLATES,
@@ -35,6 +42,15 @@ import {
   resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
 import { AdminUserPayrollDetailPage } from './AdminUserPayrollDetailPage';
+
+/** Persen input (mis. "3,7") menjadi fraksi 0..1 untuk pengaturan payroll. */
+const pctToRate = (value: string) => Math.min(1, Math.max(0, (Number(value) || 0) / 100));
+/** Teks persen dari fraksi (mis. 0,037 -> "3,7"). */
+const rateToPct = (rate: number | undefined, fallback: number, digits = 2) =>
+  String(Number(((rate ?? fallback) * 100).toFixed(digits)));
+/** Nominal rupiah dari input teks berpemisah ribuan. */
+const rupiahToNumber = (value: string) =>
+  Math.max(0, Math.round(Number(value.replace(/[^0-9]/g, '')) || 0));
 
 interface AdminPayrollPanelProps {
   onShowToast: (message: string) => void;
@@ -56,6 +72,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     userPayrollConfigs,
     updatePayrollSettings,
     wibNow,
+    currentUser,
   } = useHris();
 
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
@@ -99,8 +116,28 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   const [globalBpjsKesPct, setGlobalBpjsKesPct] = useState(
     String(Number((mergedSettings.bpjsKesehatanRate * 100).toFixed(2)))
   );
-  const [globalBpjsTkPct, setGlobalBpjsTkPct] = useState(
-    String(Number((mergedSettings.bpjsKetenagakerjaanRate * 100).toFixed(2)))
+  // Iuran karyawan dipisah JHT + JP (pengganti tarif gabungan) beserta batas upah JP.
+  const [globalJhtPct, setGlobalJhtPct] = useState(
+    rateToPct(mergedSettings.bpjsJhtEmployeeRate, 0.02)
+  );
+  const [globalJpPct, setGlobalJpPct] = useState(rateToPct(mergedSettings.bpjsJpEmployeeRate, 0.01));
+  const [globalJpCapRp, setGlobalJpCapRp] = useState(
+    String(mergedSettings.bpjsJpSalaryCap ?? 0)
+  );
+  // Premi pemberi kerja (menambah dasar PPh 21).
+  const [globalEmployerKesPct, setGlobalEmployerKesPct] = useState(
+    rateToPct(mergedSettings.employerBpjsKesRate, 0.04)
+  );
+  const [globalEmployerJhtPct, setGlobalEmployerJhtPct] = useState(
+    rateToPct(mergedSettings.bpjsJhtEmployerRate, 0.037)
+  );
+  const [globalEmployerJpPct, setGlobalEmployerJpPct] = useState(
+    rateToPct(mergedSettings.bpjsJpEmployerRate, 0.02)
+  );
+  const [globalJkkPct, setGlobalJkkPct] = useState(rateToPct(mergedSettings.bpjsJkkRate, 0.0024, 3));
+  const [globalJkmPct, setGlobalJkmPct] = useState(rateToPct(mergedSettings.bpjsJkmRate, 0.003, 3));
+  const [includeEmployerPremiums, setIncludeEmployerPremiums] = useState(
+    mergedSettings.pph21IncludeEmployerPremiums ?? true
   );
   const [globalLateRp, setGlobalLateRp] = useState(String(mergedSettings.lateDeductionPerMinute));
   const [globalOtMode, setGlobalOtMode] = useState<OvertimeRateMode>(
@@ -118,6 +155,69 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   const [newTplPos, setNewTplPos] = useState('0');
   const [newTplBpjsBase, setNewTplBpjsBase] = useState('1000000');
   const [savingGlobal, setSavingGlobal] = useState(false);
+  // Penghasilan periodik (THR/bonus/insentif) periode terpilih, dibaca dari tabel
+  // employee_period_incomes agar angka slip & Kertas Kerja PPh 21 memakai sumber yang sama.
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  const [incomeUid, setIncomeUid] = useState('');
+  const [incomeKind, setIncomeKind] = useState<PeriodIncomeKind>('THR');
+  const [incomeAmount, setIncomeAmount] = useState('');
+  const [incomeNote, setIncomeNote] = useState('');
+  const [savingIncome, setSavingIncome] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(selectedPeriod.key)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPeriod.key]);
+
+  const handleAddPeriodIncome = async () => {
+    const amount = rupiahToNumber(incomeAmount);
+    if (!incomeUid) {
+      onShowToast('Pilih karyawan penerima penghasilan periodik.');
+      return;
+    }
+    if (amount <= 0) {
+      onShowToast('Nominal penghasilan periodik harus lebih dari 0.');
+      return;
+    }
+    setSavingIncome(true);
+    try {
+      const saved = await savePeriodIncome({
+        uid: incomeUid,
+        periodKey: selectedPeriod.key,
+        kind: incomeKind,
+        amount,
+        note: incomeNote,
+        createdBy: currentUser?.name ?? '',
+      });
+      setPeriodIncomes((prev) => [...prev.filter((item) => item.id !== saved.id), saved]);
+      setIncomeAmount('');
+      setIncomeNote('');
+      onShowToast(`${incomeKind} ditambahkan ke periode ${selectedPeriod.label}.`);
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : 'Gagal menyimpan penghasilan periodik.');
+    } finally {
+      setSavingIncome(false);
+    }
+  };
+
+  const handleDeletePeriodIncome = async (id: string, label: string) => {
+    try {
+      await removePeriodIncome(id);
+      setPeriodIncomes((prev) => prev.filter((item) => item.id !== id));
+      onShowToast(`${label} dihapus.`);
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : 'Gagal menghapus penghasilan periodik.');
+    }
+  };
 
   useEffect(() => {
     setPeriodMode(mergedSettings.periodMode ?? 'calendar');
@@ -130,7 +230,15 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     setRequireValidated(mergedSettings.requireValidatedAttendance ?? false);
     setRequireClockOut(mergedSettings.requireClockOutForPay ?? false);
     setGlobalBpjsKesPct(String(Number((mergedSettings.bpjsKesehatanRate * 100).toFixed(2))));
-    setGlobalBpjsTkPct(String(Number((mergedSettings.bpjsKetenagakerjaanRate * 100).toFixed(2))));
+    setGlobalJhtPct(rateToPct(mergedSettings.bpjsJhtEmployeeRate, 0.02));
+    setGlobalJpPct(rateToPct(mergedSettings.bpjsJpEmployeeRate, 0.01));
+    setGlobalJpCapRp(String(mergedSettings.bpjsJpSalaryCap ?? 0));
+    setGlobalEmployerKesPct(rateToPct(mergedSettings.employerBpjsKesRate, 0.04));
+    setGlobalEmployerJhtPct(rateToPct(mergedSettings.bpjsJhtEmployerRate, 0.037));
+    setGlobalEmployerJpPct(rateToPct(mergedSettings.bpjsJpEmployerRate, 0.02));
+    setGlobalJkkPct(rateToPct(mergedSettings.bpjsJkkRate, 0.0024, 3));
+    setGlobalJkmPct(rateToPct(mergedSettings.bpjsJkmRate, 0.003, 3));
+    setIncludeEmployerPremiums(mergedSettings.pph21IncludeEmployerPremiums ?? true);
     setGlobalLateRp(String(mergedSettings.lateDeductionPerMinute));
     setGlobalOtMode(mergedSettings.overtimeRateMode);
     setGlobalOtMult(String(mergedSettings.overtimeHourlyMultiplier));
@@ -165,8 +273,23 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       excludeRejectedAttendance: excludeRejected,
       requireValidatedAttendance: requireValidated,
       requireClockOutForPay: requireClockOut,
-      bpjsKesehatanRate: Math.min(1, Math.max(0, (Number(globalBpjsKesPct) || 0) / 100)),
-      bpjsKetenagakerjaanRate: Math.min(1, Math.max(0, (Number(globalBpjsTkPct) || 0) / 100)),
+      bpjsKesehatanRate: pctToRate(globalBpjsKesPct),
+      bpjsJhtEmployeeRate: pctToRate(globalJhtPct),
+      bpjsJpEmployeeRate: pctToRate(globalJpPct),
+      bpjsJpSalaryCap: rupiahToNumber(globalJpCapRp),
+      // Tarif gabungan lama disimpan sebagai jumlah JHT + JP agar laporan lama tetap konsisten.
+      bpjsKetenagakerjaanRate: pctToRate(globalJhtPct) + pctToRate(globalJpPct),
+      employerBpjsKesRate: pctToRate(globalEmployerKesPct),
+      bpjsJhtEmployerRate: pctToRate(globalEmployerJhtPct),
+      bpjsJpEmployerRate: pctToRate(globalEmployerJpPct),
+      bpjsJkkRate: pctToRate(globalJkkPct),
+      bpjsJkmRate: pctToRate(globalJkmPct),
+      employerBpjsTkRate:
+        pctToRate(globalEmployerJhtPct) +
+        pctToRate(globalEmployerJpPct) +
+        pctToRate(globalJkkPct) +
+        pctToRate(globalJkmPct),
+      pph21IncludeEmployerPremiums: includeEmployerPremiums,
       lateDeductionPerMinute: Math.max(0, Math.round(Number(globalLateRp.replace(/[^0-9]/g, '')) || 0)),
       overtimeRateMode: globalOtMode,
       overtimeHourlyMultiplier: Math.min(10, Math.max(0, Number(globalOtMult) || 1.5)),
@@ -256,7 +379,8 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
         overtimes,
         payslipComponents,
         payrollSettings,
-        userPayrollConfigs[emp.uid]
+        userPayrollConfigs[emp.uid],
+        periodIncomes
       ),
     }));
   }, [
@@ -268,6 +392,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    periodIncomes,
   ]);
 
   const totals = useMemo(() => {
@@ -289,6 +414,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       <AdminUserPayrollDetailPage
         employee={selectedEmployee}
         initialPeriodKey={selectedPeriod.key}
+        periodIncomes={periodIncomes}
         onBack={() => setSelectedUid(null)}
         onShowToast={onShowToast}
       />
@@ -490,14 +616,36 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold text-slate-600">Default BPJS TK (%)</span>
+                <span className="text-[11px] font-bold text-slate-600">BPJS JHT Karyawan (%)</span>
                 <input
                   type="number"
                   min={0}
                   max={100}
                   step={0.1}
-                  value={globalBpjsTkPct}
-                  onChange={(e) => setGlobalBpjsTkPct(e.target.value)}
+                  value={globalJhtPct}
+                  onChange={(e) => setGlobalJhtPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">BPJS JP Karyawan (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={globalJpPct}
+                  onChange={(e) => setGlobalJpPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">Batas Upah JP (Rp)</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={formatThousands(globalJpCapRp)}
+                  onChange={(e) => setGlobalJpCapRp(e.target.value.replace(/[^0-9]/g, ''))}
                   className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
                 />
               </label>
@@ -549,9 +697,84 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
               )}
             </div>
 
+            {/* Premi pemberi kerja: menambah penghasilan bruto dasar PPh 21 */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">Kes Perusahaan (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={globalEmployerKesPct}
+                  onChange={(e) => setGlobalEmployerKesPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">JHT Perusahaan (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={globalEmployerJhtPct}
+                  onChange={(e) => setGlobalEmployerJhtPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">JP Perusahaan (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={globalEmployerJpPct}
+                  onChange={(e) => setGlobalEmployerJpPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">JKK (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={globalJkkPct}
+                  onChange={(e) => setGlobalJkkPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">JKM (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={globalJkmPct}
+                  onChange={(e) => setGlobalJkmPct(e.target.value)}
+                  className="w-full h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+                />
+              </label>
+              <label className="flex items-start gap-2 rounded-xl bg-white border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeEmployerPremiums}
+                  onChange={(e) => setIncludeEmployerPremiums(e.target.checked)}
+                  className="mt-0.5"
+                />
+                Premi perusahaan masuk dasar PPh 21
+              </label>
+            </div>
+
             <p className="text-[10px] text-slate-500">
-              PPh 21 dihitung otomatis memakai TER (PP 58/2023 jo. PMK 168/2023): bruto bulanan × tarif
-              efektif sesuai Status PTKP karyawan. Ubah PTKP di Data Karyawan → Detail Karyawan.
+              PPh 21 pegawai tetap memakai TER (PP 58/2023 jo. PMK 168/2023): bruto bulanan
+              (gaji + THR/bonus + premi JKK/JKM/Kes perusahaan) x tarif efektif sesuai Status PTKP.
+              Pegawai tidak tetap memakai tarif Pasal 17. Ubah PTKP, tanggungan, dan status pegawai
+              di Data Karyawan → Detail Karyawan.
             </p>
 
             {/* Checkboxes aturan kehadiran */}
@@ -701,6 +924,130 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
             </div>
           </form>
         )}
+
+        {/* Penghasilan periodik (THR/bonus/insentif) periode terpilih */}
+        <section className="rounded-3xl bg-white p-4 sm:p-5 shadow-xs border border-slate-200/80 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#0B2453]">
+                Penghasilan Periodik — {selectedPeriod.label}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                THR, bonus, atau insentif di luar gaji bulanan. Menambah bruto bulan ini (dasar TER),
+                bruto setahun, dan PPh 21 pada slip gaji &amp; Kertas Kerja PPh 21.
+              </p>
+            </div>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+              {periodIncomes.length} baris
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            <select
+              aria-label="Karyawan penerima penghasilan periodik"
+              value={incomeUid}
+              onChange={(e) => setIncomeUid(e.target.value)}
+              className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453]"
+            >
+              <option value="">— pilih karyawan —</option>
+              {employees.map((emp) => (
+                <option key={emp.uid} value={emp.uid}>
+                  {emp.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Jenis penghasilan periodik"
+              value={incomeKind}
+              onChange={(e) => setIncomeKind(e.target.value as PeriodIncomeKind)}
+              className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453]"
+            >
+              <option value="THR">THR</option>
+              <option value="BONUS">Bonus</option>
+              <option value="INSENTIF">Insentif</option>
+              <option value="LAIN">Lain-lain</option>
+            </select>
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label="Nominal penghasilan periodik"
+              placeholder="Nominal (Rp)"
+              value={formatThousands(incomeAmount)}
+              onChange={(e) => setIncomeAmount(e.target.value.replace(/[^0-9]/g, ''))}
+              className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold"
+            />
+            <input
+              type="text"
+              aria-label="Catatan penghasilan periodik"
+              placeholder="Catatan (opsional)"
+              maxLength={300}
+              value={incomeNote}
+              onChange={(e) => setIncomeNote(e.target.value)}
+              className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleAddPeriodIncome}
+              disabled={savingIncome}
+              className="h-9 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#F4CE6A]" />
+              {savingIncome ? 'Menyimpan...' : 'Tambah'}
+            </button>
+          </div>
+
+          {periodIncomes.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[520px] text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide">
+                      Karyawan
+                    </th>
+                    <th className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide">
+                      Jenis
+                    </th>
+                    <th className="px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-wide">
+                      Nominal
+                    </th>
+                    <th className="px-3 py-2 text-[10px] font-extrabold uppercase tracking-wide">
+                      Catatan
+                    </th>
+                    <th className="px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-wide">
+                      Aksi
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {periodIncomes.map((row) => {
+                    const emp = employees.find((item) => item.uid === row.uid);
+                    const label = `${row.kind} ${emp?.name ?? row.uid}`;
+                    return (
+                      <tr key={row.id} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2 font-bold text-[#0B2453]">{emp?.name ?? row.uid}</td>
+                        <td className="px-3 py-2 text-slate-700">{row.kind}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800">
+                          {formatRupiah(row.amount)}
+                        </td>
+                        <td className="px-3 py-2 text-slate-500">{row.note || '—'}</td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            aria-label={`Hapus ${label}`}
+                            onClick={() => handleDeletePeriodIncome(row.id, label)}
+                            className="p-1 text-rose-600 hover:text-rose-800 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
 
         {/* Kartu Ringkasan */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

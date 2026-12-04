@@ -419,7 +419,8 @@ html {
 
     .bg-\[\#EEF4FC\],
     .bg-\[\#EEF3FA\],
-    .bg-\[\#EEF4FF\] {
+    .bg-\[\#EEF4FF\],
+    .bg-\[\#EAF2FD\] {
       background-color: var(--sbm-tint);
     }
     .bg-\[\#DDE7F6\] {
@@ -446,7 +447,8 @@ html {
       color: var(--sbm-navy-ink);
     }
     .text-\[\#163A7A\],
-    .text-\[\#1A3F7F\] {
+    .text-\[\#1A3F7F\],
+    .text-\[\#1B3F82\] {
       color: var(--sbm-navy-ink-soft);
     }
 
@@ -472,6 +474,7 @@ html {
     .text-\[\#9A6F0B\],
     .text-\[\#8E6307\],
     .text-\[\#784B08\],
+    .text-\[\#8A5E00\],
     .text-\[\#B6810C\] {
       color: var(--sbm-gold-text);
     }
@@ -600,6 +603,29 @@ html {
     .dark .bg-slate-100,
     .dark .bg-slate-200 {
       background-color: var(--sbm-tint);
+    }
+
+    /* Baris tabel selang-seling: util bervarian (odd:/even:/hover:) menghasilkan
+     * kelas sendiri, jadi tidak ikut pemetaan .bg-white / .bg-[#F7FAFD] di atas.
+     * Tanpa aturan ini baris tetap putih saat tema gelap. */
+    .dark .odd\:bg-white:nth-child(odd) {
+      background-color: var(--sbm-surface);
+    }
+    .dark .even\:bg-\[\#F7FAFD\]:nth-child(even) {
+      background-color: var(--sbm-subtle);
+    }
+    .dark .hover\:bg-\[\#EFF5FE\]:hover {
+      background-color: var(--sbm-hover-subtle);
+    }
+
+    /* Kepala kelompok & baris total pada tabel Kertas Kerja PPh 21 menempel (sticky)
+     * di atas baris yang digulir, jadi latarnya harus pekat. Token gelap berbasis
+     * kaca transparan membuat baris di belakangnya tembus pandang. */
+    .dark .pph21-sticky-group {
+      background-color: #0C2453;
+    }
+    .dark .pph21-sticky-foot {
+      background-color: #10295A;
     }
 
     /* Gradient terang di mode terang harus ikut gelap di mode gelap */

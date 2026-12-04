@@ -304,7 +304,12 @@ function mapProfileFromDb(r: Record<string, unknown>): Record<string, unknown> {
     workRegion: emptyIfNull(r.work_region),
     projectName: emptyIfNull(r.project_name),
     maritalStatus: emptyIfNull(r.marital_status),
-    childrenCount: num(r.children_count),
+    childrenCount:
+      r.children_count === null || r.children_count === undefined ? null : num(r.children_count),
+    dependentsOthers: num(r.dependents_others),
+    familyVerifiedAt: isoToWibStamp(r.family_verified_at),
+    ptkpScheme: emptyIfNull(r.ptkp_scheme) || 'otomatis',
+    taxEmploymentStatus: emptyIfNull(r.tax_employment_status) || 'tetap',
     bankName: emptyIfNull(r.bank_name),
     bankAccountNumber: emptyIfNull(r.bank_account_number),
     bankAccountName: emptyIfNull(r.bank_account_name),
@@ -331,7 +336,16 @@ function mapProfileToDb(d: Record<string, unknown>): Record<string, unknown> {
   if ('workRegion' in d) out.work_region = d.workRegion ?? '';
   if ('projectName' in d) out.project_name = d.projectName ?? '';
   if ('maritalStatus' in d) out.marital_status = d.maritalStatus ?? '';
-  if ('childrenCount' in d) out.children_count = num(d.childrenCount);
+  if ('childrenCount' in d) {
+    out.children_count =
+      d.childrenCount === null || d.childrenCount === '' || d.childrenCount === undefined
+        ? null
+        : num(d.childrenCount);
+  }
+  if ('dependentsOthers' in d) out.dependents_others = num(d.dependentsOthers);
+  if ('familyVerifiedAt' in d) out.family_verified_at = wibStampToIso(d.familyVerifiedAt);
+  if ('ptkpScheme' in d) out.ptkp_scheme = d.ptkpScheme ?? 'otomatis';
+  if ('taxEmploymentStatus' in d) out.tax_employment_status = d.taxEmploymentStatus ?? 'tetap';
   if ('bankName' in d) out.bank_name = d.bankName ?? '';
   if ('bankAccountNumber' in d) out.bank_account_number = d.bankAccountNumber ?? '';
   if ('bankAccountName' in d) out.bank_account_name = d.bankAccountName ?? '';
@@ -754,6 +768,16 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
     const payrollSettings: Record<string, unknown> = {
       bpjsKesehatanRate: num(ps.bpjs_kesehatan_rate, 0.01),
       bpjsKetenagakerjaanRate: num(ps.bpjs_ketenagakerjaan_rate, 0.02),
+      bpjsJhtEmployeeRate: num(ps.bpjs_jht_employee_rate, 0.02),
+      bpjsJpEmployeeRate: num(ps.bpjs_jp_employee_rate, 0.01),
+      bpjsJpSalaryCap: num(ps.bpjs_jp_salary_cap, 0),
+      bpjsJhtEmployerRate: num(ps.bpjs_jht_employer_rate, 0.037),
+      bpjsJpEmployerRate: num(ps.bpjs_jp_employer_rate, 0.02),
+      bpjsJkkRate: num(ps.bpjs_jkk_rate, 0.0024),
+      bpjsJkmRate: num(ps.bpjs_jkm_rate, 0.003),
+      employerBpjsKesRate: num(ps.employer_bpjs_kes_rate, 0.04),
+      employerBpjsTkRate: num(ps.employer_bpjs_tk_rate, 0.0624),
+      pph21IncludeEmployerPremiums: ps.pph21_include_employer_premiums !== false,
       lateDeductionPerMinute: num(ps.late_deduction_per_minute, 0),
       overtimeRateMode: ps.overtime_rate_mode ?? 'perJam',
       overtimeHourlyMultiplier: num(ps.overtime_hourly_multiplier, 1.5),
@@ -909,6 +933,8 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
         colName = 'supervisor_uid';
       } else if (f.field === 'targetUid') {
         colName = 'target_uid';
+      } else if (f.field === 'periodKey') {
+        colName = 'period_key';
       }
       if (f.op === '==') q = q.eq(colName, f.value);
       else if (f.op === '!=') q = q.neq(colName, f.value);
@@ -1113,6 +1139,12 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
           bpjsKesehatanRate: r.bpjs_kesehatan_rate === null ? undefined : num(r.bpjs_kesehatan_rate),
           bpjsKetenagakerjaanRate:
             r.bpjs_ketenagakerjaan_rate === null ? undefined : num(r.bpjs_ketenagakerjaan_rate),
+          bpjsJhtEmployeeRate:
+            r.bpjs_jht_employee_rate === null ? undefined : num(r.bpjs_jht_employee_rate),
+          bpjsJpEmployeeRate:
+            r.bpjs_jp_employee_rate === null ? undefined : num(r.bpjs_jp_employee_rate),
+          bpjsJkkRate: r.bpjs_jkk_rate === null ? undefined : num(r.bpjs_jkk_rate),
+          bpjsJkmRate: r.bpjs_jkm_rate === null ? undefined : num(r.bpjs_jkm_rate),
           lateDeductionPerMinute:
             r.late_deduction_per_minute === null ? undefined : num(r.late_deduction_per_minute),
           overtimeRateMode: r.overtime_rate_mode ?? undefined,
@@ -1136,6 +1168,27 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
             r.employer_bpjs_tk_rate === null ? undefined : num(r.employer_bpjs_tk_rate),
           bpjsBpuAmount: num(r.bpjs_bpu_amount),
           poNumber: emptyIfNull(r.po_number),
+        },
+      }))
+    );
+  }
+  if (col === 'periodIncomes') {
+    const { data, error } = await applyFilters(
+      client.from('employee_period_incomes').select('*')
+    );
+    if (error) throw error;
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: r.id,
+        data: {
+          uid: r.employee_uid,
+          periodKey: r.period_key,
+          kind: r.kind,
+          amount: num(r.amount),
+          note: emptyIfNull(r.note),
+          createdBy: emptyIfNull(r.created_by),
+          createdAt: isoToWibStamp(r.created_at),
+          updatedAt: isoToWibStamp(r.updated_at),
         },
       }))
     );
@@ -1299,6 +1352,10 @@ export async function setDoc(
         work_days_target: num(data.workDaysTarget, 26),
         bpjs_kesehatan_rate: data.bpjsKesehatanRate ?? null,
         bpjs_ketenagakerjaan_rate: data.bpjsKetenagakerjaanRate ?? null,
+        bpjs_jht_employee_rate: data.bpjsJhtEmployeeRate ?? null,
+        bpjs_jp_employee_rate: data.bpjsJpEmployeeRate ?? null,
+        bpjs_jkk_rate: data.bpjsJkkRate ?? null,
+        bpjs_jkm_rate: data.bpjsJkmRate ?? null,
         late_deduction_per_minute: data.lateDeductionPerMinute ?? null,
         overtime_rate_mode: data.overtimeRateMode ?? null,
         overtime_hourly_multiplier: data.overtimeHourlyMultiplier ?? null,
@@ -1501,6 +1558,16 @@ export async function setDoc(
         id: 1,
         bpjs_kesehatan_rate: num(ps.bpjsKesehatanRate, 0.01),
         bpjs_ketenagakerjaan_rate: num(ps.bpjsKetenagakerjaanRate, 0.02),
+        bpjs_jht_employee_rate: num(ps.bpjsJhtEmployeeRate, 0.02),
+        bpjs_jp_employee_rate: num(ps.bpjsJpEmployeeRate, 0.01),
+        bpjs_jp_salary_cap: num(ps.bpjsJpSalaryCap, 0),
+        bpjs_jht_employer_rate: num(ps.bpjsJhtEmployerRate, 0.037),
+        bpjs_jp_employer_rate: num(ps.bpjsJpEmployerRate, 0.02),
+        bpjs_jkk_rate: num(ps.bpjsJkkRate, 0.0024),
+        bpjs_jkm_rate: num(ps.bpjsJkmRate, 0.003),
+        employer_bpjs_kes_rate: num(ps.employerBpjsKesRate, 0.04),
+        employer_bpjs_tk_rate: num(ps.employerBpjsTkRate, 0.0624),
+        pph21_include_employer_premiums: ps.pph21IncludeEmployerPremiums !== false,
         late_deduction_per_minute: num(ps.lateDeductionPerMinute, 0),
         overtime_rate_mode: ps.overtimeRateMode ?? 'perJam',
         overtime_hourly_multiplier: num(ps.overtimeHourlyMultiplier, 1.5),
@@ -1747,6 +1814,7 @@ export async function deleteDoc(ref: DocRef): Promise<void> {
     exitClearances: { table: 'exit_clearance_requests', pk: 'id' },
     todos: { table: 'todo_tasks', pk: 'id' },
     userPayrollConfigs: { table: 'user_payroll_configs', pk: 'employee_uid' },
+    periodIncomes: { table: 'employee_period_incomes', pk: 'id' },
     admins: { table: 'admin_grants', pk: 'uid' },
   };
   const target = tableMap[ref.col];
@@ -1783,6 +1851,7 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
     shiftSwaps: 'shift_swap_requests',
     todos: 'todo_tasks',
     userPayrollConfigs: 'user_payroll_configs',
+    periodIncomes: 'employee_period_incomes',
   };
   const pgTable = singleMap[target.col];
   return pgTable ? [pgTable] : [];

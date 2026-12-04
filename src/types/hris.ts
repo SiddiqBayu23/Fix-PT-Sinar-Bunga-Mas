@@ -114,6 +114,15 @@ export type MaritalStatus = 'Belum Menikah' | 'Menikah' | 'Cerai Hidup' | 'Cerai
 export type EducationLevel = 'SD' | 'SMP' | 'SMA/SMK' | 'D3' | 'S1' | 'S2' | 'S3';
 export type PtkpStatus = 'TK/0' | 'TK/1' | 'TK/2' | 'TK/3' | 'K/0' | 'K/1' | 'K/2' | 'K/3';
 
+/** Cara menetapkan PTKP: `otomatis` (turunan status pernikahan + tanggungan) atau manual. */
+export type PtkpScheme = 'otomatis' | 'K' | 'TK' | 'MT';
+
+/** Status pegawai untuk pemilihan metode PPh 21 bulanan. */
+export type TaxEmploymentStatus = 'tetap' | 'tidak_tetap' | 'bukan_pegawai';
+
+/** Metode pemotongan PPh 21: TER bulanan (pegawai tetap) atau tarif Pasal 17. */
+export type Pph21Method = 'ter' | 'pasal17';
+
 export const MARITAL_STATUSES: MaritalStatus[] = [
   'Belum Menikah',
   'Menikah',
@@ -178,8 +187,16 @@ export interface EmployeePersonalData {
   /** Nama project penempatan karyawan, mis. "Project Nexa Titan". */
   projectName?: string;
   maritalStatus?: MaritalStatus | '';
-  /** Jumlah anak yang dimiliki. */
-  childrenCount?: number;
+  /** Jumlah anak yang dimiliki; `null` = belum diisi HRD (0 = benar-benar tanpa anak). */
+  childrenCount?: number | null;
+  /** Jumlah tanggungan keluarga selain anak (orang tua/adik yang ditanggung). */
+  dependentsOthers?: number;
+  /** Kapan data keluarga (status pernikahan + tanggungan) dikonfirmasi HRD (stamp WIB). */
+  familyVerifiedAt?: string;
+  /** Skema PTKP yang dipakai (`otomatis` = turunan status pernikahan + tanggungan). */
+  ptkpScheme?: PtkpScheme;
+  /** Status pegawai untuk memilih metode PPh 21 (TER bulanan atau Pasal 17). */
+  taxEmploymentStatus?: TaxEmploymentStatus;
   bankName?: string;
   bankAccountNumber?: string;
   bankAccountName?: string;
@@ -508,6 +525,21 @@ export interface PayslipBreakdown {
   grossPay: number;
   bpjsKesehatan: number;
   bpjsKetenagakerjaan: number;
+  /** Iuran JHT porsi karyawan (JHT 2% dari dasar BPJS). */
+  bpjsJht?: number;
+  /** Iuran JP porsi karyawan (1%, dibatasi batas upah JP bila diisi pengaturan). */
+  bpjsJp?: number;
+  /** Premi BPJS porsi perusahaan (menambah penghasilan bruto pajak, bukan uang diterima karyawan). */
+  employerBpjsKes?: number;
+  employerBpjsTk?: number;
+  /** Jumlah premi pemberi kerja yang dipakai sebagai dasar PPh 21 periode ini. */
+  employerPremiums?: number;
+  /** Total penghasilan periodik (THR/bonus/insentif) pada periode ini. */
+  periodIncomeTotal?: number;
+  /** Dasar penghitungan PPh 21 bulan ini (bruto + premi pemberi kerja bila diaktifkan). */
+  pph21TaxableGross?: number;
+  /** Metode pemotongan yang dipakai bulan ini. */
+  pph21Method?: Pph21Method;
   /** PPh 21 bulan ini: bruto bulanan x tarif efektif (TER) sesuai PTKP karyawan. */
   pph21: number;
   /** Kategori TER yang dipakai memotong PPh 21 (PP 58/2023 jo. PMK 168/2023). */
@@ -541,7 +573,30 @@ export interface PayslipLineItem {
   kind: 'earning' | 'deduction';
 }
 
+/** Jenis penghasilan periodik di luar gaji bulanan. */
+export type PeriodIncomeKind = 'THR' | 'BONUS' | 'INSENTIF' | 'LAIN';
+
+/**
+ * Penghasilan periodik pada satu periode payroll (THR, bonus, insentif).
+ * Menambah penghasilan bruto bulan berjalan (dasar TER) dan bruto setahun.
+ */
+export interface EmployeePeriodIncome {
+  id: string;
+  /** uid karyawan penerima. */
+  uid: string;
+  /** Periode payroll YYYY-MM. */
+  periodKey: string;
+  kind: PeriodIncomeKind;
+  /** Nominal Rp (>= 0). */
+  amount: number;
+  note?: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type PayslipComponentKind = 'earning' | 'deduction';
+
 /** Dasar perhitungan komponen: nominal tetap atau persen gaji pokok. */
 export type PayslipComponentBasis = 'nominal' | 'persenGajiPokok';
 export type PayslipComponentScope = 'global' | 'division' | 'employee';
@@ -633,6 +688,26 @@ export interface PayrollSettings {
   bpjsKesehatanRate: number;
   /** Potongan BPJS Ketenagakerjaan (JHT+JP) sebagai fraksi gaji pokok. */
   bpjsKetenagakerjaanRate: number;
+  /** Iuran JHT porsi karyawan (fraksi, bawaan 0,02 = 2%). */
+  bpjsJhtEmployeeRate?: number;
+  /** Iuran JP porsi karyawan (fraksi, bawaan 0,01 = 1%). */
+  bpjsJpEmployeeRate?: number;
+  /** Batas upah kena iuran JP (Rp); 0 = tanpa batas. */
+  bpjsJpSalaryCap?: number;
+  /** Premi JHT porsi perusahaan (fraksi, bawaan 0,037). */
+  bpjsJhtEmployerRate?: number;
+  /** Premi JP porsi perusahaan (fraksi, bawaan 0,02). */
+  bpjsJpEmployerRate?: number;
+  /** Premi JKK porsi perusahaan (fraksi, tergantung kelas risiko). */
+  bpjsJkkRate?: number;
+  /** Premi JKM porsi perusahaan (fraksi, bawaan 0,003). */
+  bpjsJkmRate?: number;
+  /** Premi BPJS Kesehatan porsi perusahaan (fraksi, bawaan 0,04). */
+  employerBpjsKesRate?: number;
+  /** Premi BPJS TK porsi perusahaan (fraksi, bawaan 0,0624). */
+  employerBpjsTkRate?: number;
+  /** Hitung premi pemberi kerja sebagai penghasilan bruto dasar PPh 21 (bawaan true). */
+  pph21IncludeEmployerPremiums?: boolean;
   /** Denda keterlambatan per menit (Rp). */
   lateDeductionPerMinute: number;
   /** Insentif lembur dihitung per jam atau per sesi pengajuan. */
@@ -672,6 +747,14 @@ export interface UserPayrollConfig {
   workDaysTarget: number;
   bpjsKesehatanRate?: number;
   bpjsKetenagakerjaanRate?: number;
+  /** Override iuran JHT karyawan (fraksi); kosong = ikut pengaturan global. */
+  bpjsJhtEmployeeRate?: number;
+  /** Override iuran JP karyawan (fraksi); kosong = ikut pengaturan global. */
+  bpjsJpEmployeeRate?: number;
+  /** Override premi JKK perusahaan (fraksi). */
+  bpjsJkkRate?: number;
+  /** Override premi JKM perusahaan (fraksi). */
+  bpjsJkmRate?: number;
   lateDeductionPerMinute?: number;
   overtimeRateMode?: OvertimeRateMode;
   overtimeHourlyMultiplier?: number;
