@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import { AppVersionBadge } from './AppVersionBadge';
 import { SbumFullLogo } from './SbumLogo';
 import { StarryBackdrop } from './StarryBackdrop';
 
@@ -196,8 +197,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
               </li>
             </ul>
 
-            <div className="text-[11px] text-white/60">
-              PT Sinar Bunga Mas &bull; One Stop Business Services
+            <div className="space-y-2.5">
+              <div className="text-[11px] text-white/60">
+                PT Sinar Bunga Mas &bull; One Stop Business Services
+              </div>
+              <AppVersionBadge onDark />
             </div>
           </section>
 

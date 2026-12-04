@@ -535,7 +535,7 @@ export const DEFAULT_SHIFT_TOLERANCE: Omit<ShiftTolerance, 'lateInMinutes'> = {
 };
 
 /** Batas wajar nilai toleransi (menit) agar angka ekstrem tidak merusak logika. */
-const MAX_TOLERANCE_MINUTES = 720;
+export const MAX_TOLERANCE_MINUTES = 720;
 
 /** Normalisasi nilai menit toleransi: angka bulat 0..720, jatuh ke `fallback` bila tidak valid. */
 function normalizeToleranceMinutes(value: unknown, fallback: number): number {
@@ -2766,6 +2766,86 @@ export function contractRemainingDays(contractEnd: string, todayIso: string): nu
   return Math.round((endMs - todayMs) / 86_400_000);
 }
 
+export interface ContractNotificationDraft {
+  id: 'contract-unsigned' | 'contract-signed' | 'contract-expiring';
+  severity: 'warning' | 'success' | 'error';
+  title: string;
+  description: string;
+  dismissible: boolean;
+}
+
+/**
+ * Notifikasi kontrak kerja untuk karyawan: peringatan belum TTD, konfirmasi sudah
+ * ditandatangani, dan pengingat masa kontrak hampir berakhir.
+ * `hrdReviewed` = dokumen perjanjian sudah diperiksa/disiapkan HRD.
+ */
+export function buildContractNotifications(input: {
+  contractType: string;
+  contractEnd: string;
+  contractSigned: boolean;
+  contractSignedAt?: string;
+  hrdReviewed: boolean;
+  isoDate: string;
+  expiryWarningDays?: number;
+}): ContractNotificationDraft[] {
+  const {
+    contractType,
+    contractEnd,
+    contractSigned,
+    contractSignedAt = '',
+    hrdReviewed,
+    isoDate,
+    expiryWarningDays = 30,
+  } = input;
+
+  if (!contractSigned) {
+    return [
+      {
+        id: 'contract-unsigned',
+        severity: 'warning',
+        title: hrdReviewed
+          ? `Perjanjian Kerja (${contractType}) Sudah Diperiksa HRD — Cek Tanda Tangan`
+          : `Dokumen Perjanjian Kerja (${contractType}) Belum Ditandatangani`,
+        description: hrdReviewed
+          ? 'HRD sudah memeriksa isi perjanjian kerja Anda. Buka dokumen, cek apakah isinya sudah sesuai, lalu pastikan sudah ditandatangani secara digital.'
+          : 'Dokumen perjanjian kerja sudah tersedia. Cek apakah sudah ditandatangani, lalu tinjau dan tanda tangani secara digital.',
+        dismissible: false,
+      },
+    ];
+  }
+
+  const drafts: ContractNotificationDraft[] = [
+    {
+      id: 'contract-signed',
+      severity: 'success',
+      title: `Perjanjian Kerja (${contractType}) Sudah Ditandatangani`,
+      description: [
+        `Tanda tangan digital tercatat${contractSignedAt ? ` pada ${contractSignedAt}` : ''}.`,
+        isValidIsoDateString(contractEnd) ? `Masa kerja tercatat hingga ${contractEnd}.` : '',
+        'Tidak ada tindakan lanjutan.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      dismissible: true,
+    },
+  ];
+
+  const daysLeft = contractRemainingDays(contractEnd, isoDate);
+  if (daysLeft !== null && daysLeft <= expiryWarningDays) {
+    drafts.push({
+      id: 'contract-expiring',
+      severity: daysLeft < 0 ? 'error' : 'warning',
+      title:
+        daysLeft < 0
+          ? 'Masa Kontrak Kerja Telah Berakhir'
+          : `Kontrak Kerja Berakhir dalam ${daysLeft} Hari`,
+      description: `Tanggal akhir kontrak tercatat ${contractEnd}. Hubungi Admin HRD untuk perpanjangan.`,
+      dismissible: true,
+    });
+  }
+  return drafts;
+}
+
 /** Menghasilkan nomor surat, pembuka, dan pasal-pasal bawaan kontrak kerja bila belum dikustomisasi HRD. */
 export function buildDefaultContractDocument(
   employee: Pick<Employee, 'nik' | 'contractType' | 'baseSalary' | 'leaveQuota'>,
@@ -2979,6 +3059,28 @@ export interface AttendanceWindowInfo {
   lateOutMinutes: number;
 }
 
+/**
+ * Jendela absensi masuk & pulang dari menit shift + toleransi.
+ * `endMinutes` wajib sudah dinormalkan melewati tengah malam (end <= start → +1440).
+ * Dipakai mesin absensi (evaluateAttendanceAvailability) dan pratinjau UI agar keduanya sama.
+ */
+export function buildAttendanceWindow(
+  startMinutes: number,
+  endMinutes: number,
+  tolerance: ShiftTolerance
+): AttendanceWindowInfo {
+  return {
+    inOpensAt: minutesToTimeLabel(startMinutes - tolerance.earlyInMinutes),
+    inClosesAt: minutesToTimeLabel(startMinutes + tolerance.lateInMinutes),
+    outOpensAt: minutesToTimeLabel(endMinutes - tolerance.earlyOutMinutes),
+    outClosesAt: minutesToTimeLabel(endMinutes + tolerance.lateOutMinutes),
+    earlyInMinutes: tolerance.earlyInMinutes,
+    lateInMinutes: tolerance.lateInMinutes,
+    earlyOutMinutes: tolerance.earlyOutMinutes,
+    lateOutMinutes: tolerance.lateOutMinutes,
+  };
+}
+
 export type DocumentKindVerificationStatus = DocumentValidationStatus | 'Belum Diunggah';
 
 export interface DocumentVerificationSummary {
@@ -3142,16 +3244,7 @@ export function evaluateAttendanceAvailability(params: {
   let windowInfo: AttendanceWindowInfo | null = null;
   if (shiftCode && tolerance) {
     const { start, end } = shiftWindowMinutes(shiftCode, rule);
-    windowInfo = {
-      inOpensAt: minutesToTimeLabel(start - tolerance.earlyInMinutes),
-      inClosesAt: minutesToTimeLabel(start + tolerance.lateInMinutes),
-      outOpensAt: minutesToTimeLabel(end - tolerance.earlyOutMinutes),
-      outClosesAt: minutesToTimeLabel(end + tolerance.lateOutMinutes),
-      earlyInMinutes: tolerance.earlyInMinutes,
-      lateInMinutes: tolerance.lateInMinutes,
-      earlyOutMinutes: tolerance.earlyOutMinutes,
-      lateOutMinutes: tolerance.lateOutMinutes,
-    };
+    windowInfo = buildAttendanceWindow(start, end, tolerance);
   }
 
   const docsBlocked = Boolean(documentVerification && !documentVerification.isCompleteAndValidated);

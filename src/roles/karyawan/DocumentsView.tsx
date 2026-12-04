@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   CheckCircle2,
   FileBadge2,
@@ -297,6 +298,43 @@ export function DocumentsView({
               </button>
             </div>
           </div>
+
+          {/* Pengingat cek TTD: hanya tampil selama kontrak belum ditandatangani. */}
+          {!currentUser.contractSigned && (
+            <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                className={`rounded-2xl border px-3.5 py-2.5 text-xs ${
+                  employeeContracts[currentUser.uid]
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {employeeContracts[currentUser.uid]
+                      ? 'Sudah Diperiksa HRD'
+                      : 'Belum Diperiksa HRD'}
+                  </span>
+                </div>
+                <p className="mt-0.5 font-semibold opacity-90">
+                  {employeeContracts[currentUser.uid]
+                    ? 'Isi perjanjian sudah ditetapkan HRD. Cek apakah isinya sudah sesuai sebelum menandatangani.'
+                    : 'Isi perjanjian masih memakai template bawaan dan belum ditetapkan HRD.'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#C69214]" />
+                  <span>Cek: Apakah Sudah Ditandatangani?</span>
+                </div>
+                <p className="mt-0.5 font-semibold opacity-90">
+                  Dokumen ini belum bertanda tangan digital. Tekan &ldquo;Tanda Tangani
+                  Digital&rdquo; setelah isinya dipastikan benar.
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="rounded-2xl border border-slate-200 bg-[#FAFBFD] p-5 space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
             <div className="text-center pb-3 border-b border-slate-200">

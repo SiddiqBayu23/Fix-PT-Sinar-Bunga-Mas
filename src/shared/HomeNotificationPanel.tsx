@@ -21,6 +21,7 @@ import { useHris } from '../context/HrisContext';
 import { checkSupabaseConnection, type ServiceHealthResult } from '../supabase';
 import { checkR2Connection } from '../utils/r2Storage';
 import {
+  buildContractNotifications,
   checkScheduleGaps,
   contractRemainingDays,
   evaluateEmployeeDocumentVerification,
@@ -71,6 +72,7 @@ export function HomeNotificationPanel({
     employees,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     attendance,
     leaves,
     overtimes,
@@ -132,11 +134,13 @@ export function HomeNotificationPanel({
         pendingApprovals: 0,
         pendingAttendance: 0,
         expiringContracts: 0,
+        unsignedContracts: 0,
       };
     }
     let waitingDocs = 0;
     let incompleteDocs = 0;
     let expiringContracts = 0;
+    let unsignedContracts = 0;
     for (const emp of employees) {
       if (!emp.active) continue;
       const summary = evaluateEmployeeDocumentVerification({
@@ -151,6 +155,10 @@ export function HomeNotificationPanel({
       const rem = contractRemainingDays(emp.contractEnd, wibNow.isoDate);
       if (rem !== null && rem <= 30) {
         expiringContracts += 1;
+      }
+      // Perjanjian sudah diperiksa/disiapkan HRD, tetapi karyawan belum menandatangani.
+      if (employeeContracts[emp.uid] && !emp.contractSigned) {
+        unsignedContracts += 1;
       }
     }
     const pendingApprovals =
@@ -169,12 +177,14 @@ export function HomeNotificationPanel({
       pendingApprovals,
       pendingAttendance,
       expiringContracts,
+      unsignedContracts,
     };
   }, [
     currentUser?.role,
     employees,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     leaves,
     overtimes,
     shiftSwaps,
@@ -323,34 +333,21 @@ export function HomeNotificationPanel({
     });
   }
 
-  // 5. Kontrak Kerja (belum TTD digital atau mendekati habis)
-  if (!currentUser.contractSigned) {
+  // 5. Kontrak Kerja (status TTD digital & masa berlaku)
+  for (const notice of buildContractNotifications({
+    contractType: currentUser.contractType,
+    contractEnd: currentUser.contractEnd,
+    contractSigned: currentUser.contractSigned,
+    contractSignedAt: currentUser.contractSignedAt,
+    hrdReviewed: Boolean(employeeContracts[currentUser.uid]),
+    isoDate: wibNow.isoDate,
+  })) {
     items.push({
-      id: 'contract-unsigned',
-      severity: 'warning',
+      ...notice,
       category: 'Kontrak',
-      title: `Kontrak ${currentUser.contractType} Belum Ditandatangani`,
-      description: 'Silakan tinjau dan tanda tangani kontrak kerja digital Anda.',
-      actionLabel: onNavigateToContract ? 'Buka Kontrak' : undefined,
+      actionLabel: onNavigateToContract ? 'Lihat Kontrak' : undefined,
       onAction: onNavigateToContract,
     });
-  } else {
-    const daysLeft = contractRemainingDays(currentUser.contractEnd, wibNow.isoDate);
-    if (daysLeft !== null && daysLeft <= 30) {
-      items.push({
-        id: 'contract-expiring',
-        severity: daysLeft < 0 ? 'error' : 'warning',
-        category: 'Kontrak',
-        title:
-          daysLeft < 0
-            ? 'Masa Kontrak Kerja Telah Berakhir'
-            : `Kontrak Kerja Berakhir dalam ${daysLeft} Hari`,
-        description: `Tanggal akhir kontrak tercatat ${currentUser.contractEnd}. Hubungi Admin HRD untuk perpanjangan.`,
-        actionLabel: onNavigateToContract ? 'Lihat Kontrak' : undefined,
-        onAction: onNavigateToContract,
-        dismissible: true,
-      });
-    }
   }
 
   // 6. Permintaan Tukar Shift yang butuh respon rekan (peer)
@@ -522,6 +519,19 @@ export function HomeNotificationPanel({
         description: 'Periksa foto selfie dan titik GPS absensi karyawan.',
         actionLabel: onOpenAttendanceValidation ? 'Validasi Absensi' : undefined,
         onAction: onOpenAttendanceValidation,
+        dismissible: true,
+      });
+    }
+    if (adminStats.unsignedContracts > 0) {
+      items.push({
+        id: 'admin-contract-unsigned',
+        severity: 'warning',
+        category: 'Admin',
+        title: `${adminStats.unsignedContracts} Perjanjian Kerja Sudah Diperiksa, Belum Ditandatangani Karyawan`,
+        description:
+          'Dokumen perjanjian kerja sudah disiapkan/diperiksa HRD. Cek apakah karyawan sudah menandatanganinya secara digital.',
+        actionLabel: onOpenContractManager ? 'Kelola Kontrak' : undefined,
+        onAction: onOpenContractManager,
         dismissible: true,
       });
     }

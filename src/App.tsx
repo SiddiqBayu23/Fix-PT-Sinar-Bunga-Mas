@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { AdminDashboardView } from './roles/admin/AdminDashboardView';
+import { AppVersionBadge } from './shared/AppVersionBadge';
 import { AttendanceModal } from './shared/AttendanceModal';
 import { BottomNav } from './shared/BottomNav';
 import { DashboardHome } from './roles/karyawan/DashboardHome';
@@ -370,6 +371,10 @@ function HrisShell() {
 
         {safeActiveTab === 'pengaturan' && <SettingsView />}
         </div>
+
+        <footer className="no-print mt-8 border-t border-slate-200/70 pt-5 pb-2">
+          <AppVersionBadge className="w-full" />
+        </footer>
       </main>
 
       <BottomNav

@@ -307,7 +307,7 @@ export function DocumentValidationPanel({
                         </div>
                       )}
 
-                      {dataUrl && (
+                      {dataUrl && status === 'Menunggu' && (
                         <div className="space-y-2">
                           <input
                             type="text"
@@ -344,6 +344,36 @@ export function DocumentValidationPanel({
                               </span>
                             )}
                           </div>
+                        </div>
+                      )}
+
+                      {dataUrl && status === 'Valid' && (
+                        <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-emerald-800">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            Sudah divalidasi
+                            {docMeta?.validatedBy ? ` oleh ${docMeta.validatedBy}` : ''}
+                            {docMeta?.validatedAt ? ` • ${docMeta.validatedAt}` : ''}
+                          </span>
+                        </div>
+                      )}
+
+                      {dataUrl && status === 'Ditolak' && (
+                        <div className="space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px] font-bold text-rose-800">
+                          <div className="inline-flex items-center gap-1.5">
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>
+                              Sudah ditolak
+                              {docMeta?.validatedBy ? ` oleh ${docMeta.validatedBy}` : ''}
+                              {docMeta?.validatedAt ? ` • ${docMeta.validatedAt}` : ''}
+                            </span>
+                          </div>
+                          {docMeta?.validationNotes ? (
+                            <p className="font-semibold text-rose-700">{docMeta.validationNotes}</p>
+                          ) : null}
+                          <p className="font-semibold text-rose-700/80">
+                            Menunggu karyawan mengunggah ulang dokumen.
+                          </p>
                         </div>
                       )}
                     </div>

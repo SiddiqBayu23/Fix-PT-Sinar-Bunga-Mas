@@ -247,10 +247,6 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
                           <Clock className="w-3.5 h-3.5 text-[#0B2453]" />
                           {tpl.name} ({tpl.startTime}-{tpl.endTime})
                         </span>
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                          {sch.location}
-                        </span>
                       </div>
 
                       {/* Info Rekan Jaga & Backup (Requirement 14) */}

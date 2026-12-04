@@ -723,6 +723,32 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   {status === 'Valid' ? 'Valid' : status === 'Ditolak' ? 'Ditolak' : 'Menunggu Validasi'}
                 </span>
               </div>
+              {status === 'Valid' ? (
+                <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    Divalidasi{meta?.validatedBy ? ` oleh ${meta.validatedBy}` : ''}
+                    {meta?.validatedAt ? ` • ${meta.validatedAt}` : ''}
+                  </span>
+                </div>
+              ) : status === 'Ditolak' ? (
+                <div className="space-y-1 text-[11px] font-bold text-rose-700">
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>
+                      Ditolak{meta?.validatedBy ? ` oleh ${meta.validatedBy}` : ''}
+                      {meta?.validatedAt ? ` • ${meta.validatedAt}` : ''}
+                    </span>
+                  </div>
+                  {meta?.validationNotes ? (
+                    <p className="font-semibold text-rose-600">{meta.validationNotes}</p>
+                  ) : null}
+                  <p className="font-semibold text-rose-600/80">
+                    Menunggu karyawan mengunggah ulang dokumen.
+                  </p>
+                </div>
+              ) : (
+                <>
               <input
                 type="text"
                 maxLength={300}
@@ -776,6 +802,8 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   <span>Tolak + Catatan</span>
                 </button>
               </div>
+                </>
+              )}
             </div>
           );
         })()}

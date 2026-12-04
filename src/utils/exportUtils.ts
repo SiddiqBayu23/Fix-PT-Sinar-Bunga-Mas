@@ -640,13 +640,12 @@ export function buildSchedulesExcel(schedules: ScheduleEntry[]): string {
   return renderExcelWorkbook([
     {
       name: 'Jadwal',
-      headers: ['ID', 'NIK', 'Tanggal', 'Shift', 'Lokasi Penugasan', 'Catatan', 'Status Tugas'],
+      headers: ['ID', 'NIK', 'Tanggal', 'Shift', 'Catatan', 'Status Tugas'],
       rows: schedules.map((s) => [
         s.id,
         s.nik,
         s.date,
         s.shiftCode,
-        s.location,
         s.notes || '-',
         s.patrolCompleted ? 'Selesai' : 'Terjadwal',
       ]),

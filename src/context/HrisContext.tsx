@@ -104,6 +104,7 @@ import {
   DEFAULT_SHIFT_SWAP_POLICY,
   MAX_ATTENDANCE_RADIUS_METERS,
   MIN_ATTENDANCE_RADIUS_METERS,
+  MAX_TOLERANCE_MINUTES,
   DEFAULT_SHIFT_TOLERANCE,
   DEFAULT_WORK_DAYS_TARGET,
   NO_SCHEDULE_ATTENDANCE_NOTICE,
@@ -516,6 +517,8 @@ interface HrisContextValue {
     startTime: string;
     endTime: string;
     toleranceMinutes?: number;
+    /** Menit absen masuk dibuka sebelum jam mulai (kedatangan). */
+    earlyInMinutes?: number;
     earlyOutMinutes?: number;
     lateOutMinutes?: number;
     existingCode?: ShiftCode;
@@ -533,8 +536,6 @@ interface HrisContextValue {
     notes?: string;
   }) => Promise<{ ok: boolean; error?: string; created?: number }>;
   deleteScheduleEntry: (scheduleId: string) => Promise<void>;
-  /** Hapus seluruh baris jadwal (semua karyawan & divisi). */
-  clearAllSchedules: () => Promise<{ ok: boolean; error?: string; deleted: number }>;
   // Komponen gaji & pengaturan payroll (dapat diset global / per divisi / per karyawan)
   payslipComponents: PayslipComponent[];
   addPayslipComponent: (
@@ -5207,8 +5208,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         startTime: input.startTime,
         endTime: input.endTime,
         toleranceMinutes: input.toleranceMinutes ?? 10,
-        earlyOutMinutes: input.earlyOutMinutes ?? 15,
-        lateOutMinutes: input.lateOutMinutes ?? 15,
+        earlyOutMinutes: input.earlyOutMinutes ?? 10,
+        lateOutMinutes: input.lateOutMinutes ?? 10,
       },
       takenCodes,
       editingCustom?.code
@@ -5229,6 +5230,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       ? baseRule.allowedShiftCodes
       : [...baseRule.allowedShiftCodes, template.code];
 
+    // Kedatangan (earlyIn) divalidasi eksplisit: template shift tidak menyimpan nilainya.
+    const rawEarlyIn = input.earlyInMinutes;
+    const earlyInMinutes =
+      rawEarlyIn === undefined || rawEarlyIn === null
+        ? DEFAULT_SHIFT_TOLERANCE.earlyInMinutes
+        : Number(rawEarlyIn);
+    if (
+      !Number.isFinite(earlyInMinutes) ||
+      earlyInMinutes < 0 ||
+      earlyInMinutes > MAX_TOLERANCE_MINUTES
+    ) {
+      return { ok: false, error: `Toleransi kedatangan harus 0-${MAX_TOLERANCE_MINUTES} menit.` };
+    }
+
     const nowWib = getWibComponents(new Date());
     const updatedRule: DivisionShiftRule = {
       ...baseRule,
@@ -5244,7 +5259,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       shiftTolerances: {
         ...(baseRule.shiftTolerances ?? {}),
         [template.code]: {
-          earlyInMinutes: DEFAULT_SHIFT_TOLERANCE.earlyInMinutes,
+          earlyInMinutes,
           lateInMinutes: template.toleranceMinutes,
           earlyOutMinutes: template.earlyOutMinutes,
           lateOutMinutes: template.lateOutMinutes,
@@ -5740,27 +5755,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `schedules/${scheduleId}`);
     }
-  };
-
-  /** Hapus seluruh baris jadwal: mode konsol dari state, mode Firebase sekaligus dari Firestore. */
-  const clearAllSchedules: HrisContextValue['clearAllSchedules'] = async () => {
-    const entries = schedules;
-    if (isFirebaseSynced && entries.length > 0) {
-      const results = await Promise.allSettled(
-        entries.map((entry) => deleteDoc(doc(db, 'schedules', entry.id)))
-      );
-      const failed = results.filter((result) => result.status === 'rejected').length;
-      if (failed > 0) {
-        setSchedules([]);
-        return {
-          ok: false,
-          error: `${failed} dari ${entries.length} jadwal gagal dihapus. Periksa koneksi lalu coba lagi.`,
-          deleted: entries.length - failed,
-        };
-      }
-    }
-    setSchedules([]);
-    return { ok: true, deleted: entries.length };
   };
 
   // Komponen gaji (BPJS, tunjangan, kasbon) — dapat diset global, per divisi, atau per karyawan
@@ -7049,7 +7043,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     saveCustomDivisionSession,
     saveShiftRoster,
     deleteScheduleEntry,
-    clearAllSchedules,
     payslipComponents,
     addPayslipComponent,
     updatePayslipComponent,

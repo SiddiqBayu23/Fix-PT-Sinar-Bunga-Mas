@@ -27,6 +27,7 @@ import { AttendanceValidationPanel } from '../../shared/AttendanceValidationPane
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { R2Image } from '../../shared/R2Image';
+import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
 import { DocumentValidationPanel } from '../admin/DocumentValidationPanel';
 import { EmployeeDetailPage } from '../admin/EmployeeDetailPage';
 import { NewEmployeePage } from '../admin/NewEmployeePage';
@@ -261,6 +262,62 @@ export function SupervisorPanelView({
     queue.shift.pending.length +
     queue.exit.pending.length;
 
+  const { containerRef: subNavRef, rect: subNavPill } = useSlidingIndicator([subTab]);
+
+  /** Daftar sub-tab navigasi (gaya kartu yang sama dengan panel HRD). */
+  const navTabs: Array<{
+    id: SupervisorSubTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeClass?: string;
+    accent?: boolean;
+  }> = [
+    {
+      id: 'persetujuan',
+      label: 'Persetujuan Tim',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+      badge: pendingTotal,
+    },
+    {
+      id: 'karyawan',
+      label: `Data Karyawan (${allTeamMembers.length})`,
+      icon: <Users className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'validasi-dokumen',
+      label: 'Validasi KTP/KK',
+      icon: <FileCheck2 className="w-4 h-4 shrink-0" />,
+      badge: pendingDocValidationCount,
+      badgeClass: 'bg-amber-600',
+    },
+    {
+      id: 'absensi',
+      label: 'Validasi Absensi',
+      icon: <Camera className="w-4 h-4 shrink-0" />,
+      badge: pendingAttendanceCount,
+      badgeClass: 'bg-amber-600',
+    },
+    {
+      id: 'bantu-presensi',
+      label: 'Bantu Presensi Staf',
+      icon: <UserCheck className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'jadwal',
+      label: 'Jadwal & Shift Divisi',
+      icon: <CalendarDays className="w-4 h-4 shrink-0" />,
+    },
+  ];
+  if (canAddTeamMember) {
+    navTabs.push({
+      id: 'input-karyawan',
+      label: 'Tambah User / Anggota',
+      icon: <UserPlus className="w-4 h-4 shrink-0" />,
+      accent: true,
+    });
+  }
+
   const notify = (message: string) => {
     if (onShowToast) {
       onShowToast(message);
@@ -402,111 +459,51 @@ export function SupervisorPanelView({
           </div>
         </div>
       </section>
-      {/* Sub-tab Switcher */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setSubTab('persetujuan')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'persetujuan'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <ShieldCheck className="w-4 h-4" />
-          <span>Persetujuan Tim</span>
-          {pendingTotal > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-600 text-white font-mono">
-              {pendingTotal}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('karyawan')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'karyawan'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>Data Karyawan ({allTeamMembers.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('validasi-dokumen')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'validasi-dokumen'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <FileCheck2 className="w-4 h-4" />
-          <span>Validasi KTP/KK</span>
-          {pendingDocValidationCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-600 text-white font-mono">
-              {pendingDocValidationCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('absensi')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'absensi'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <Camera className="w-4 h-4" />
-          <span>Validasi Absensi</span>
-          {pendingAttendanceCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-600 text-white font-mono">
-              {pendingAttendanceCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('bantu-presensi')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'bantu-presensi'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <UserCheck className="w-4 h-4" />
-          <span>Bantu Presensi Staf</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSubTab('jadwal')}
-          className={`h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-            subTab === 'jadwal'
-              ? 'bg-[#0B2453] text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-          }`}
-        >
-          <CalendarDays className="w-4 h-4" />
-          <span>Jadwal &amp; Shift Divisi</span>
-        </button>
-
-        {canAddTeamMember && (
-          <button
-            type="button"
-            onClick={() => setSubTab('input-karyawan')}
-            className="h-10 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap shrink-0 bg-[#C69214] hover:bg-[#a87a0c] text-[#0B2453] shadow-xs"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Tambah User / Anggota</span>
-          </button>
+      {/* Sub-tab Navigation: kartu putih dengan indikator meluncur, sama seperti panel HRD.
+          Di layar sempit deretan tab bisa digeser ke samping; di layar lebar tab membungkus ke baris berikutnya. */}
+      <div
+        ref={subNavRef}
+        className="no-print relative rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 flex overflow-x-auto sm:grid sm:grid-cols-3 lg:grid-cols-4 gap-1.5"
+      >
+        {subNavPill && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute rounded-xl bg-[#0B2453] shadow-sm transition-[left,top,width,height] duration-300 ease-out"
+            style={{
+              left: subNavPill.left,
+              top: subNavPill.top,
+              width: subNavPill.width,
+              height: subNavPill.height,
+            }}
+          />
         )}
+        {navTabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            data-nav-active={subTab === t.id ? 'true' : undefined}
+            onClick={() => setSubTab(t.id)}
+            className={`relative z-10 h-11 rounded-xl px-3 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === t.id
+                ? 'text-white'
+                : t.accent
+                  ? 'bg-[#FFF8E6] text-[#8E6307] hover:bg-[#FCEEC5] hover:text-[#6B4803]'
+                  : 'sbm-subnav-tab'
+            }`}
+          >
+            {t.icon}
+            <span>{t.label}</span>
+            {typeof t.badge === 'number' && t.badge > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono text-white ${
+                  t.badgeClass ?? 'bg-rose-600'
+                }`}
+              >
+                {t.badge}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
 
       {subTab === 'karyawan' && (

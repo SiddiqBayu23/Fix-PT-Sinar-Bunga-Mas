@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Camera, ImagePlus, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Camera, ImagePlus, Info, KeyRound, Loader2, Lock, Moon, Palette, Pencil, Save, ShieldCheck, Sun, Trash2, Upload } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import {
   EMPLOYEE_DOC_MAX_CHARS,
@@ -9,6 +9,7 @@ import {
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
 import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus } from '../types/hris';
 import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
+import { AppVersionBadge } from './AppVersionBadge';
 import { ChangePasswordForm } from './ChangePasswordForm';
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { R2Image } from './R2Image';
@@ -770,6 +771,30 @@ export function SettingsView() {
           </button>
         </section>
       )}
+
+      {/* Tentang Aplikasi */}
+      <section
+        aria-labelledby="settings-about-heading"
+        className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6 space-y-4"
+      >
+        <div className="flex items-center gap-2.5">
+          <Info className="w-5 h-5 text-[#C69214]" />
+          <h2 id="settings-about-heading" className="text-base sm:text-lg font-extrabold text-[#0B2453]">
+            Tentang Aplikasi
+          </h2>
+        </div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[#0B2453]">
+              Presensi &amp; HRIS PT Sinar Bunga Mas
+            </p>
+            <p className="text-xs text-slate-500">
+              Versi pertama aplikasi ini dibuat oleh SBUM IT Division.
+            </p>
+          </div>
+          <AppVersionBadge />
+        </div>
+      </section>
     </div>
   );
 }

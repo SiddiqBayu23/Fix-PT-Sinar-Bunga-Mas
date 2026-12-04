@@ -5,9 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  MapPin,
   Pencil,
   Plus,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Trash2,
@@ -20,11 +20,13 @@ import { DivisionOperatingHoursEditor } from './DivisionOperatingHoursEditor';
 import { useHris } from '../context/HrisContext';
 import type { Division, ShiftCode } from '../types/hris';
 import {
+  buildAttendanceWindow,
   checkScheduleGaps,
   formatIndonesianDateFromIso,
   getShiftRostersForDate,
   resolveDivisionShiftRule,
   resolveShiftTolerance,
+  timeToMinutes,
 } from '../utils/hrisLogic';
 
 const CUSTOM_SESSION_PRESETS = [
@@ -32,6 +34,17 @@ const CUSTOM_SESSION_PRESETS = [
   { label: 'Lembur Malam', name: 'Lembur Malam', startTime: '20:00', endTime: '23:00' },
   { label: 'Sesi Khusus', name: 'Sesi Khusus', startTime: '09:00', endTime: '15:00' },
 ] as const;
+
+/**
+ * Toleransi bawaan sesi custom (menit): kedatangan 10, telat masuk 10,
+ * pulang awal 10, dan telat pulang 10 — sama untuk sesi baru maupun preset.
+ */
+const CUSTOM_SESSION_TOLERANCE = {
+  earlyInMinutes: 10,
+  lateInMinutes: 10,
+  earlyOutMinutes: 10,
+  lateOutMinutes: 10,
+} as const;
 
 interface ScheduleCalendarViewProps {
   /** Jika diberikan, batasi divisi ke divisi ini (untuk peran supervisor). HRD dapat memilih semua. */
@@ -83,10 +96,16 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
   const [customSessionName, setCustomSessionName] = useState('Lembur');
   const [customStartTime, setCustomStartTime] = useState('17:00');
   const [customEndTime, setCustomEndTime] = useState('21:00');
-  const [customLateInMin, setCustomLateInMin] = useState(10);
-  const [customEarlyOutMin, setCustomEarlyOutMin] = useState(15);
-  const [customLateOutMin, setCustomLateOutMin] = useState(15);
-  const [formLocation, setFormLocation] = useState('');
+  const [customLateInMin, setCustomLateInMin] = useState<number>(CUSTOM_SESSION_TOLERANCE.lateInMinutes);
+  const [customEarlyInMin, setCustomEarlyInMin] = useState<number>(
+    CUSTOM_SESSION_TOLERANCE.earlyInMinutes
+  );
+  const [customEarlyOutMin, setCustomEarlyOutMin] = useState<number>(
+    CUSTOM_SESSION_TOLERANCE.earlyOutMinutes
+  );
+  const [customLateOutMin, setCustomLateOutMin] = useState<number>(
+    CUSTOM_SESSION_TOLERANCE.lateOutMinutes
+  );
   const [formNotes, setFormNotes] = useState('');
   const [formPrimaryUids, setFormPrimaryUids] = useState<string[]>([]);
   const [formBackupUid, setFormBackupUid] = useState<string>('');
@@ -97,6 +116,8 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     division: Division;
     shiftCode: ShiftCode;
     entryIdsByUid: Record<string, string>;
+    /** Lokasi asli roster; dipertahankan saat edit meski kolomnya dihapus dari form. */
+    location: string;
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const rosterFormRef = useRef<HTMLElement | null>(null);
@@ -148,6 +169,21 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       (e) => e.division === effectiveDivisionForForm && e.active
     );
   }, [employees, effectiveDivisionForForm]);
+
+  /**
+   * Jadwal yang sudah dipegang tiap staf pada tanggal terpilih.
+   * Model data: satu staf hanya punya satu baris jadwal per tanggal
+   * (`uq_schedule_emp_date` + id `sch_<uid>_<tanggal>`), sehingga menyimpan
+   * shift lain untuk staf yang sama akan MEMINDAHKAN, bukan menambah jadwal.
+   */
+  const dutyByUidOnSelectedDate = useMemo(() => {
+    const map = new Map<string, (typeof schedules)[number]>();
+    for (const s of schedules) {
+      if (s.date !== selectedDate) continue;
+      map.set(s.uid, s);
+    }
+    return map;
+  }, [schedules, selectedDate]);
 
   // Hitung peringatan jadwal kosong / belum ada backup untuk 14 hari ke depan
   const gapWarnings = useMemo(() => {
@@ -263,6 +299,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       setCustomStartTime(tpl.startTime);
       setCustomEndTime(tpl.endTime);
       setCustomLateInMin(tol.lateInMinutes);
+      setCustomEarlyInMin(tol.earlyInMinutes);
       setCustomEarlyOutMin(tol.earlyOutMinutes);
       setCustomLateOutMin(tol.lateOutMinutes);
     } else {
@@ -270,11 +307,20 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       setCustomSessionName('Lembur');
       setCustomStartTime('17:00');
       setCustomEndTime('21:00');
-      setCustomLateInMin(10);
-      setCustomEarlyOutMin(15);
-      setCustomLateOutMin(15);
+      setCustomLateInMin(CUSTOM_SESSION_TOLERANCE.lateInMinutes);
+      setCustomEarlyInMin(CUSTOM_SESSION_TOLERANCE.earlyInMinutes);
+      setCustomEarlyOutMin(CUSTOM_SESSION_TOLERANCE.earlyOutMinutes);
+      setCustomLateOutMin(CUSTOM_SESSION_TOLERANCE.lateOutMinutes);
     }
     setSessionMode('custom');
+  };
+
+  /** Kembalikan keempat toleransi sesi custom ke bawaan 10 menit. */
+  const resetCustomSessionTolerance = () => {
+    setCustomLateInMin(CUSTOM_SESSION_TOLERANCE.lateInMinutes);
+    setCustomEarlyInMin(CUSTOM_SESSION_TOLERANCE.earlyInMinutes);
+    setCustomEarlyOutMin(CUSTOM_SESSION_TOLERANCE.earlyOutMinutes);
+    setCustomLateOutMin(CUSTOM_SESSION_TOLERANCE.lateOutMinutes);
   };
 
   const startEditRoster = (roster: (typeof rostersOnSelectedDate)[number]) => {
@@ -286,14 +332,14 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     setFormShiftCode(roster.shiftCode);
     setFormPrimaryUids(roster.primaryStaff.map((s) => s.uid));
     setFormBackupUid(roster.backupStaff?.uid ?? '');
-    const primaryEntry = roster.entries.find((ent) => !ent.isBackup) ?? roster.entries[0];
-    setFormLocation(primaryEntry?.location ?? '');
-    setFormNotes(primaryEntry?.notes ?? '');
+    setFormNotes(roster.entries.find((ent) => !ent.isBackup)?.notes ?? roster.entries[0]?.notes ?? '');
     setEditingRoster({
       date: selectedDate,
       division: roster.division,
       shiftCode: roster.shiftCode,
       entryIdsByUid: Object.fromEntries(roster.entries.map((e) => [e.uid, e.id])),
+      location:
+        roster.entries.find((ent) => !ent.isBackup)?.location ?? roster.entries[0]?.location ?? '',
     });
     rosterFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
@@ -304,7 +350,6 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     setCustomSessionEditingCode(null);
     setFormPrimaryUids([]);
     setFormBackupUid('');
-    setFormLocation('');
     setFormNotes('');
   };
 
@@ -323,12 +368,46 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
         onShowToast?.('Jam mulai dan jam selesai sesi custom wajib diisi.');
         return;
       }
+      if (customStartTime === customEndTime) {
+        onShowToast?.('Jam mulai dan jam selesai sesi custom tidak boleh sama.');
+        return;
+      }
+      if (customEarlyInMin + customLateInMin === 0 && customEarlyOutMin + customLateOutMin === 0) {
+        onShowToast?.('Isi minimal satu toleransi absensi (kedatangan/telat masuk/pulang awal/telat pulang).');
+        return;
+      }
     }
     if (!formBackupUid) {
       const confirmNoBackup = window.confirm(
         'Perhatian: Anda belum memilih staf cadangan (backup). Apakah tetap ingin menyimpan?'
       );
       if (!confirmNoBackup) return;
+    }
+
+    // Staf yang sudah terjadwal di shift lain pada tanggal ini akan DIPINDAHKAN,
+    // bukan ditambahkan. Beri tahu eksplisit supaya jadwal lama tidak hilang diam-diam.
+    if (!editingRoster) {
+      const targetShiftCode =
+        sessionMode === 'custom' ? customSessionEditingCode : activeFormShiftCode;
+      const movers: Array<{ uid: string; duty: (typeof schedules)[number] }> = [];
+      for (const uid of [...formPrimaryUids, ...(formBackupUid ? [formBackupUid] : [])]) {
+        const duty = dutyByUidOnSelectedDate.get(uid);
+        if (duty && duty.shiftCode !== targetShiftCode) movers.push({ uid, duty });
+      }
+      if (movers.length > 0) {
+        const lines = movers.map(({ uid, duty }) => {
+          const emp = employees.find((e) => e.uid === uid);
+          const tpl = shiftTemplateFor(duty.shiftCode, effectiveDivisionForForm);
+          return `• ${emp?.name ?? uid} — sudah di ${tpl.name} (${tpl.startTime}–${tpl.endTime})`;
+        });
+        const proceed = window.confirm(
+          `Staf berikut sudah punya jadwal pada ${selectedDate}:\n\n${lines.join(
+            '\n'
+          )}\n\nMenyimpan akan MEMINDAHKAN mereka ke shift ini dan menghapus jadwal lamanya.\n\n` +
+            'Ingin menambah shift lain di tanggal yang sama? Pilih staf yang belum terjadwal hari itu (1 staf hanya bisa 1 shift per tanggal).'
+        );
+        if (!proceed) return;
+      }
     }
 
     setIsSaving(true);
@@ -342,6 +421,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
         startTime: customStartTime,
         endTime: customEndTime,
         toleranceMinutes: customLateInMin,
+        earlyInMinutes: customEarlyInMin,
         earlyOutMinutes: customEarlyOutMin,
         lateOutMinutes: customLateOutMin,
         existingCode: customSessionEditingCode ?? undefined,
@@ -362,7 +442,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       shiftCode: shiftCodeToSave,
       primaryUids: formPrimaryUids,
       backupUid: formBackupUid || undefined,
-      location: formLocation.trim() || undefined,
+      location: editingRoster?.location || undefined,
       notes: formNotes.trim() || undefined,
     });
 
@@ -387,7 +467,6 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       setCustomSessionEditingCode(null);
       setFormPrimaryUids([]);
       setFormBackupUid('');
-      setFormLocation('');
       setFormNotes('');
     } else {
       onShowToast?.(res.error ?? 'Gagal menyimpan jadwal.');
@@ -407,6 +486,20 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
+
+  /** Pratinjau jendela absensi sesi custom — memakai rumus mesin absensi yang sama. */
+  const customWindowPreview = useMemo(() => {
+    if (!customStartTime || !customEndTime) return null;
+    const start = timeToMinutes(customStartTime);
+    let end = timeToMinutes(customEndTime);
+    if (end <= start) end += 24 * 60; // sesi lintas tengah malam
+    return buildAttendanceWindow(start, end, {
+      earlyInMinutes: customEarlyInMin,
+      lateInMinutes: customLateInMin,
+      earlyOutMinutes: customEarlyOutMin,
+      lateOutMinutes: customLateOutMin,
+    });
+  }, [customStartTime, customEndTime, customEarlyInMin, customLateInMin, customEarlyOutMin, customLateOutMin]);
 
   return (
     <div className="space-y-5">
@@ -685,7 +778,8 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
               </h2>
             </div>
             <div className="text-xs font-bold text-[#0B2453] bg-blue-50 px-3 py-1.5 rounded-xl border border-blue-200">
-              {rostersOnSelectedDate.length} Shift Terjadwal
+              {rostersOnSelectedDate.length} Shift ·{' '}
+              {rostersOnSelectedDate.reduce((total, roster) => total + roster.entries.length, 0)} Staf
             </div>
           </div>
 
@@ -1030,6 +1124,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                           setCustomSessionName(preset.name);
                           setCustomStartTime(preset.startTime);
                           setCustomEndTime(preset.endTime);
+                          resetCustomSessionTolerance();
                         }}
                         className="px-2 py-1 rounded-lg bg-white border border-amber-200 hover:border-[#C69214] text-[10px] font-bold text-[#0B2453] cursor-pointer"
                       >
@@ -1077,47 +1172,133 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                      Telat Masuk (mnt)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={720}
-                      value={customLateInMin}
-                      onChange={(e) => setCustomLateInMin(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
-                    />
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                    Batas Waktu Absensi (menit)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetCustomSessionTolerance}
+                    className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#9B710D] hover:text-[#0B2453] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Kembalikan ke 10 menit</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-amber-200 bg-white/70 p-2.5 space-y-2">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#0B2453]">
+                      Jam Masuk
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          Kedatangan
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={customEarlyInMin}
+                          onChange={(e) =>
+                            setCustomEarlyInMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                          }
+                          className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                        />
+                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">
+                          Dibuka {customEarlyInMin} menit sebelum jam mulai
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          Telat Masuk
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={customLateInMin}
+                          onChange={(e) =>
+                            setCustomLateInMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                          }
+                          className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                        />
+                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">
+                          Masih dihitung tepat waktu sampai {customLateInMin} menit
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                      Pulang Awal (mnt)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={720}
-                      value={customEarlyOutMin}
-                      onChange={(e) => setCustomEarlyOutMin(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                      Telat Pulang (mnt)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={720}
-                      value={customLateOutMin}
-                      onChange={(e) => setCustomLateOutMin(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
-                    />
+                  <div className="rounded-xl border border-amber-200 bg-white/70 p-2.5 space-y-2">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#0B2453]">
+                      Jam Selesai
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          Pulang Awal
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={customEarlyOutMin}
+                          onChange={(e) =>
+                            setCustomEarlyOutMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                          }
+                          className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                        />
+                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">
+                          Dibuka {customEarlyOutMin} menit sebelum jam selesai
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                          Telat Pulang
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={customLateOutMin}
+                          onChange={(e) =>
+                            setCustomLateOutMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                          }
+                          className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
+                        />
+                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">
+                          Masih diterima sampai {customLateOutMin} menit setelah jam selesai
+                        </p>
+                      </div>
+                    </div>
                   </div>
                 </div>
+
+                {customWindowPreview && (
+                  <div className="rounded-xl border border-amber-200 bg-white/70 px-3 py-2 text-[11px] font-bold text-[#0B2453] space-y-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                      Ringkasan Jendela Absensi
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 font-mono tabular-nums">
+                      <div>
+                        Masuk: {customWindowPreview.inOpensAt}–{customWindowPreview.inClosesAt} WIB
+                      </div>
+                      <div>
+                        Pulang: {customWindowPreview.outOpensAt}–{customWindowPreview.outClosesAt} WIB
+                      </div>
+                    </div>
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      Durasi {customStartTime}–{customEndTime}
+                      {timeToMinutes(customEndTime) <= timeToMinutes(customStartTime)
+                        ? ' (lintas tengah malam)'
+                        : ''}
+                      {' • '}
+                      Toleransi {customEarlyInMin}/{customLateInMin}/{customEarlyOutMin}/
+                      {customLateOutMin} menit
+                    </div>
+                  </div>
+                )}
 
                 <p className="text-[11px] text-amber-900/90 leading-relaxed">
                   Sesi custom ini akan disimpan untuk Divisi <strong>{effectiveDivisionForForm}</strong>{' '}
@@ -1126,45 +1307,35 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1 inline-flex items-center gap-1">
-                  <MapPin className="w-3 h-3 text-[#C69214]" />
-                  <span>Lokasi Penugasan (Opsional)</span>
-                </label>
-                <input
-                  type="text"
-                  maxLength={160}
-                  value={formLocation}
-                  onChange={(e) => setFormLocation(e.target.value)}
-                  placeholder="Default: Kantor PT Sinar Bunga Mas"
-                  className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0B2453] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Catatan Sesi (Opsional)
-                </label>
-                <input
-                  type="text"
-                  maxLength={200}
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="mis. Lembur tutup buku / event"
-                  className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0B2453] focus:outline-none"
-                />
-              </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                Catatan Sesi (Opsional)
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={formNotes}
+                onChange={(e) => setFormNotes(e.target.value)}
+                placeholder="mis. Lembur tutup buku / event"
+                className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs focus:border-[#0B2453] focus:outline-none"
+              />
             </div>
 
             {/* Pemilihan Staf Jaga Utama (Checklist: Bisa 2 orang atau lebih) */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-end justify-between gap-2">
                 <label className="block text-xs font-bold text-[#0B2453]">
                   1. Pilih Staf Jaga Utama (Bisa 2 Orang atau Lebih) *
                 </label>
-                <span className="text-[11px] font-bold text-slate-500">
-                  {formPrimaryUids.length} dipilih
-                </span>
+                <div className="text-right shrink-0">
+                  <span className="block text-[11px] font-bold text-slate-500">
+                    {formPrimaryUids.length} dipilih
+                  </span>
+                  <span className="block text-[10px] text-slate-400">
+                    {eligibleStaff.filter((s) => !dutyByUidOnSelectedDate.has(s.uid)).length} dari{' '}
+                    {eligibleStaff.length} staf belum terjadwal tgl ini
+                  </span>
+                </div>
               </div>
               <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 p-2 space-y-1 bg-slate-50/50">
                 {eligibleStaff.length === 0 ? (
@@ -1174,6 +1345,11 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                 ) : (
                   eligibleStaff.map((staff) => {
                     const isChecked = formPrimaryUids.includes(staff.uid);
+                    const duty = dutyByUidOnSelectedDate.get(staff.uid);
+                    const dutyTemplate = duty
+                      ? shiftTemplateFor(duty.shiftCode, effectiveDivisionForForm)
+                      : null;
+                    const willMove = Boolean(duty && duty.shiftCode !== activeFormShiftCode);
                     return (
                       <label
                         key={staff.uid}
@@ -1183,23 +1359,40 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                             : 'bg-white hover:bg-slate-100 border border-slate-200/70 text-slate-700'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <input
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => togglePrimaryStaff(staff.uid)}
                             className="rounded text-[#0B2453] focus:ring-[#0B2453] w-4 h-4 cursor-pointer"
                           />
-                          <span>{staff.name}</span>
+                          <span className="truncate">{staff.name}</span>
                         </div>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          {staff.position}
-                        </span>
+                        <div className="text-right shrink-0 pl-2">
+                          <span className="block text-[10px] text-slate-400 font-mono">
+                            {staff.position}
+                          </span>
+                          {dutyTemplate && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 text-[9px] font-extrabold ${
+                                willMove ? 'text-amber-700' : 'text-blue-700'
+                              }`}
+                            >
+                              {duty?.isBackup ? 'Backup' : 'Sudah'}: {dutyTemplate.name}
+                              {willMove ? ' ⇄ pindah' : ''}
+                            </span>
+                          )}
+                        </div>
                       </label>
                     );
                   })
                 )}
               </div>
+              <p className="text-[11px] text-slate-500">
+                Satu staf hanya dapat memegang <strong>1 jadwal per tanggal</strong>. Untuk membuat
+                shift baru di tanggal yang sama, pilih staf yang belum terjadwal hari itu (maksimal
+                sebanyak jumlah staf aktif divisi; cadangan/backup juga memakai satu slot).
+              </p>
             </div>
 
             {/* Pemilihan Staf Cadangan / Backup (1 Orang) */}
@@ -1216,11 +1409,17 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                 <option value="">-- Pilih 1 Staf Cadangan (Backup) --</option>
                 {eligibleStaff
                   .filter((s) => !formPrimaryUids.includes(s.uid))
-                  .map((staff) => (
-                    <option key={staff.uid} value={staff.uid}>
-                      {staff.name} ({staff.position})
-                    </option>
-                  ))}
+                  .map((staff) => {
+                    const duty = dutyByUidOnSelectedDate.get(staff.uid);
+                    const dutyLabel = duty
+                      ? ` — sudah ${shiftTemplateFor(duty.shiftCode, effectiveDivisionForForm).name}`
+                      : '';
+                    return (
+                      <option key={staff.uid} value={staff.uid}>
+                        {staff.name} ({staff.position}){dutyLabel}
+                      </option>
+                    );
+                  })}
               </select>
               <p className="text-[11px] text-slate-500">
                 Jika staf jaga tiba-tiba mengajukan cuti dan disetujui, staf backup ini akan langsung

@@ -393,7 +393,16 @@ export function AttendanceValidationPanel({
                       </td>
 
                       <td className="py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                        {valStatus === 'Valid' ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
+                            <Check className="w-3 h-3" /> Selesai divalidasi
+                          </span>
+                        ) : valStatus === 'Ditolak' ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
+                            <X className="w-3 h-3" /> Selesai divalidasi (ditolak)
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
@@ -410,7 +419,8 @@ export function AttendanceValidationPanel({
                           >
                             <X className="w-3 h-3" /> Tolak
                           </button>
-                        </div>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
