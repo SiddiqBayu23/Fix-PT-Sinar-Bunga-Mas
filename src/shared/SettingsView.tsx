@@ -7,7 +7,7 @@ import {
   compressImageForFirestore,
 } from '../utils/mediaCompression';
 import { EDUCATION_LEVELS, GENDERS, MARITAL_STATUSES, PTKP_LABELS, PTKP_STATUSES, ROLE_LABELS } from '../types/hris';
-import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus } from '../types/hris';
+import type { EducationLevel, EmployeeDocumentKind, EmployeeGender, HrdEditableEmployeeFields, MaritalStatus, PtkpStatus, TaxEmploymentStatus } from '../types/hris';
 import { isValidNpwpDigits, renderSquareAvatar, sanitizeNpwpDigits } from '../utils/hrisLogic';
 import { AppVersionBadge } from './AppVersionBadge';
 import { ChangePasswordForm } from './ChangePasswordForm';
@@ -96,6 +96,7 @@ export function SettingsView() {
     lastEducation: EducationLevel | '';
     ptkpStatus: PtkpStatus | '';
     npwpNumber: string;
+    taxEmploymentStatus: TaxEmploymentStatus;
   }>({
     phone: '',
     address: '',
@@ -117,6 +118,7 @@ export function SettingsView() {
     lastEducation: '',
     ptkpStatus: '',
     npwpNumber: '',
+    taxEmploymentStatus: 'tetap',
   });
   const [isEditing, setIsEditing] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
@@ -138,6 +140,7 @@ export function SettingsView() {
       emergencyContactName: user.emergencyContactName ?? '',
       emergencyContactPhone: user.emergencyContactPhone ?? '', lastEducation: user.lastEducation ?? '',
       ptkpStatus: user.ptkpStatus ?? '', npwpNumber: user.npwpNumber ?? '',
+      taxEmploymentStatus: user.taxEmploymentStatus ?? 'tetap',
     });
   };
 
@@ -513,6 +516,19 @@ export function SettingsView() {
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status Pernikahan</span><select disabled={!isEditing} value={profile.maritalStatus} onChange={(event) => updateProfileField('maritalStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{MARITAL_STATUSES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Pendidikan Terakhir</span><select disabled={!isEditing} value={profile.lastEducation} onChange={(event) => updateProfileField('lastEducation', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{EDUCATION_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
             <label className="space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status PTKP</span><select disabled={!isEditing} value={profile.ptkpStatus} onChange={(event) => updateProfileField('ptkpStatus', event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"><option value="">Pilih</option>{PTKP_STATUSES.map((code) => <option key={code} value={code}>{PTKP_LABELS[code]}</option>)}</select></label>
+            <label className="space-y-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status Pegawai (Pajak)</span>
+              <select
+                disabled={!isEditing}
+                value={profile.taxEmploymentStatus}
+                onChange={(event) => updateProfileField('taxEmploymentStatus', event.target.value)}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
+              >
+                <option value="tetap">Pegawai tetap (TER bulanan)</option>
+                <option value="tidak_tetap">Pegawai tidak tetap (Pasal 17)</option>
+                <option value="bukan_pegawai">Bukan pegawai</option>
+              </select>
+            </label>
             {profileInput('npwpNumber', 'NPWP (15/16 Digit)')}
             {profileInput('bankName', 'Nama Bank')}
             {profileInput('bankAccountNumber', 'Nomor Rekening')}

@@ -163,6 +163,19 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     ? formShiftCode
     : (allowedShifts[0] ?? formShiftCode);
 
+  // Kode sesi custom yang akan dipakai saat menyimpan: sesi yang sedang diedit, atau
+  // sesi lama dengan nama sama (saveCustomDivisionSession memakai ulang kodenya).
+  const pendingTargetShiftCode: ShiftCode | null =
+    sessionMode === 'custom'
+      ? (customSessionEditingCode ??
+        shiftTemplates.find(
+          (t) =>
+            t.custom &&
+            t.name.trim().toLowerCase() === customSessionName.trim().toLowerCase()
+        )?.code ??
+        null)
+      : activeFormShiftCode;
+
   // Karyawan aktif di divisi form
   const eligibleStaff = useMemo(() => {
     return employees.filter(
@@ -387,8 +400,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
     // Staf yang sudah terjadwal di shift lain pada tanggal ini akan DIPINDAHKAN,
     // bukan ditambahkan. Beri tahu eksplisit supaya jadwal lama tidak hilang diam-diam.
     if (!editingRoster) {
-      const targetShiftCode =
-        sessionMode === 'custom' ? customSessionEditingCode : activeFormShiftCode;
+      const targetShiftCode = pendingTargetShiftCode;
       const movers: Array<{ uid: string; duty: (typeof schedules)[number] }> = [];
       for (const uid of [...formPrimaryUids, ...(formBackupUid ? [formBackupUid] : [])]) {
         const duty = dutyByUidOnSelectedDate.get(uid);
@@ -451,8 +463,19 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
       const removedIds = Object.entries(editingRoster.entryIdsByUid)
         .filter(([uid]) => !keptUids.has(uid))
         .map(([, entryId]) => entryId);
+      const failedDeletes: string[] = [];
       for (const entryId of removedIds) {
-        await deleteScheduleEntry(entryId);
+        try {
+          await deleteScheduleEntry(entryId);
+        } catch (err) {
+          console.error('Gagal menghapus jadwal lama saat menyimpan roster:', err);
+          failedDeletes.push(entryId);
+        }
+      }
+      if (failedDeletes.length > 0) {
+        onShowToast?.(
+          `${failedDeletes.length} jadwal lama gagal dihapus. Periksa koneksi lalu hapus manual dari daftar jadwal.`
+        );
       }
     }
     setIsSaving(false);
@@ -867,8 +890,12 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                                   title="Hapus dari jadwal"
                                   onClick={async () => {
                                     if (window.confirm(`Hapus jadwal ${staff.name}?`)) {
-                                      await deleteScheduleEntry(entry.id);
-                                      onShowToast?.(`Jadwal ${staff.name} dihapus.`);
+                                      try {
+                                        await deleteScheduleEntry(entry.id);
+                                        onShowToast?.(`Jadwal ${staff.name} dihapus.`);
+                                      } catch {
+                                        onShowToast?.('Gagal menghapus jadwal. Periksa koneksi lalu coba lagi.');
+                                      }
                                     }
                                   }}
                                   className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
@@ -910,8 +937,12 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                                   title="Hapus backup"
                                   onClick={async () => {
                                     if (window.confirm(`Hapus status backup ${roster.backupStaff?.name}?`)) {
-                                      await deleteScheduleEntry(bEntry.id);
-                                      onShowToast?.(`Backup dihapus.`);
+                                      try {
+                                        await deleteScheduleEntry(bEntry.id);
+                                        onShowToast?.('Backup dihapus.');
+                                      } catch {
+                                        onShowToast?.('Gagal menghapus backup. Periksa koneksi lalu coba lagi.');
+                                      }
                                     }
                                   }}
                                   className="p-1 text-amber-600 hover:text-rose-600 cursor-pointer"
@@ -1202,7 +1233,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                           max={720}
                           value={customEarlyInMin}
                           onChange={(e) =>
-                            setCustomEarlyInMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                            setCustomEarlyInMin(Math.min(720, Math.max(0, Math.round(Number(e.target.value) || 0))))
                           }
                           className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
                         />
@@ -1220,7 +1251,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                           max={720}
                           value={customLateInMin}
                           onChange={(e) =>
-                            setCustomLateInMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                            setCustomLateInMin(Math.min(720, Math.max(0, Math.round(Number(e.target.value) || 0))))
                           }
                           className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
                         />
@@ -1245,7 +1276,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                           max={720}
                           value={customEarlyOutMin}
                           onChange={(e) =>
-                            setCustomEarlyOutMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                            setCustomEarlyOutMin(Math.min(720, Math.max(0, Math.round(Number(e.target.value) || 0))))
                           }
                           className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
                         />
@@ -1263,7 +1294,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                           max={720}
                           value={customLateOutMin}
                           onChange={(e) =>
-                            setCustomLateOutMin(Math.min(720, Math.max(0, Number(e.target.value) || 0)))
+                            setCustomLateOutMin(Math.min(720, Math.max(0, Math.round(Number(e.target.value) || 0))))
                           }
                           className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold"
                         />
@@ -1349,7 +1380,7 @@ export function ScheduleCalendarView({ forcedDivision, onShowToast }: ScheduleCa
                     const dutyTemplate = duty
                       ? shiftTemplateFor(duty.shiftCode, effectiveDivisionForForm)
                       : null;
-                    const willMove = Boolean(duty && duty.shiftCode !== activeFormShiftCode);
+                    const willMove = Boolean(duty && duty.shiftCode !== pendingTargetShiftCode);
                     return (
                       <label
                         key={staff.uid}

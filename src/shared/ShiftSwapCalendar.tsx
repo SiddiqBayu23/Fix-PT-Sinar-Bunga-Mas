@@ -306,7 +306,7 @@ export function ShiftSwapCalendar({
     onSelectDate(wibNow.isoDate);
   };
 
-  const isSingleEmployeeScope = currentUser?.role === 'employee' && activeEmployees.length <= 1;
+  const isSingleEmployeeScope = currentUser?.role === 'employee';
 
   return (
     <section

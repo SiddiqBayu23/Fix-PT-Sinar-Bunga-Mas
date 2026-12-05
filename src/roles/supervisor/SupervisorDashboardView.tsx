@@ -233,6 +233,8 @@ export function SupervisorDashboardView({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {!todayAttendanceAvailability?.attendanceExempt && (
+              <>
             <button
               type="button"
               disabled={!canClockIn}
@@ -261,6 +263,8 @@ export function SupervisorDashboardView({
               <Camera className="w-3.5 h-3.5" />{' '}
               {hasClockedOut ? 'Sudah Pulang' : !hasScheduleToday ? 'Belum Ada Jadwal' : 'Absen Pulang'}
             </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => onOpenPanel('input-karyawan')}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -9,7 +9,7 @@ import {
   Printer,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import type { DocumentSubTab } from '../../types/hris';
+import type { DocumentSubTab, EmployeePeriodIncome } from '../../types/hris';
 import {
   PAYOUT_STATUS_LABELS,
   buildDefaultContractDocument,
@@ -18,6 +18,7 @@ import {
   contractTypeFullLabel,
   formatRupiah,
 } from '../../utils/hrisLogic';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
 
 interface DocumentsViewProps {
@@ -44,7 +45,7 @@ export function DocumentsView({
   } = useHris();
 
   const payslipPeriods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(payslipPeriods[0].key);
@@ -54,6 +55,23 @@ export function DocumentsView({
       label: wibNow.periodLabel,
     };
   const [signing, setSigning] = useState(false);
+  const [signError, setSignError] = useState<string | null>(null);
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(selectedPeriod.key)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPeriod.key]);
+
   const payslip = useMemo(() => {
     if (!currentUser) return null;
     return calculatePayslip(
@@ -64,7 +82,8 @@ export function DocumentsView({
       overtimes,
       payslipComponents,
       payrollSettings,
-      userPayrollConfigs[currentUser.uid]
+      userPayrollConfigs[currentUser.uid],
+      periodIncomes
     );
   }, [
     currentUser,
@@ -75,6 +94,7 @@ export function DocumentsView({
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    periodIncomes,
   ]);
   if (!currentUser || !payslip) return null;
 
@@ -83,8 +103,10 @@ export function DocumentsView({
 
   const handleSignContract = async () => {
     setSigning(true);
+    setSignError(null);
     try {
-      await signContract(currentUser.uid);
+      const res = await signContract(currentUser.uid);
+      if (!res.ok) setSignError(res.error ?? 'Gagal menyimpan tanda tangan kontrak.');
     } finally {
       setSigning(false);
     }
@@ -197,8 +219,8 @@ export function DocumentsView({
                 Penerimaan (Earnings)
               </h2>
               <div className="space-y-2 text-xs sm:text-sm">
-                {payslip.earnings.map((line) => (
-                  <div key={line.code} className="flex justify-between gap-3">
+                {payslip.earnings.map((line, idx) => (
+                  <div key={`${line.code}-${idx}`} className="flex justify-between gap-3">
                     <span className="text-slate-600">{line.label}</span>
                     <span className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                       {formatRupiah(line.amount)}
@@ -298,6 +320,12 @@ export function DocumentsView({
               </button>
             </div>
           </div>
+
+          {signError && (
+            <div className="no-print rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+              {signError}
+            </div>
+          )}
 
           {/* Pengingat cek TTD: hanya tampil selama kontrak belum ditandatangani. */}
           {!currentUser.contractSigned && (

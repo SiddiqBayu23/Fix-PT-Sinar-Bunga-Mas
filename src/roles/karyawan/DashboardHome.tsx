@@ -54,6 +54,8 @@ export function DashboardHome({
     attendance,
     leaves,
     overtimes,
+    shiftSwaps,
+    exitClearances,
     localPhotos,
     wibNow,
     todayAttendanceAvailability,
@@ -102,11 +104,17 @@ export function DashboardHome({
   const canSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
   const myPendingRequests =
     leaves.filter((l) => l.uid === currentUser.uid && l.status === 'Menunggu').length +
-    overtimes.filter((o) => o.uid === currentUser.uid && o.status === 'Menunggu').length;
+    overtimes.filter((o) => o.uid === currentUser.uid && o.status === 'Menunggu').length +
+    shiftSwaps.filter(
+      (s) =>
+        (s.uid === currentUser.uid || s.targetUid === currentUser.uid) && s.status === 'Menunggu'
+    ).length +
+    exitClearances.filter((e) => e.uid === currentUser.uid && e.status === 'Menunggu').length;
 
   const handleRefresh = () => {
     setRefreshing(true);
-    window.setTimeout(() => setRefreshing(false), 450);
+    // Data HRIS bersifat realtime; muat ulang penuh memastikan cache/auth ikut segar.
+    window.setTimeout(() => window.location.reload(), 250);
   };
 
   const handleExportMyAttendance = () => {
@@ -233,6 +241,17 @@ export function DashboardHome({
           )}
 
           {/* Primary Absen Masuk & Absen Pulang Buttons */}
+          {todayAttendanceAvailability?.attendanceExempt ? (
+            <div className="mt-5 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-left">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-sky-800">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Bebas Presensi</span>
+              </div>
+              <p className="mt-1 text-[11px] font-semibold text-sky-700">
+                Anda tidak diwajibkan melakukan absen masuk/pulang. Hubungi Admin HRD bila status ini perlu diubah.
+              </p>
+            </div>
+          ) : (
           <div className="mt-5 grid grid-cols-2 gap-3">
             <button
               type="button"
@@ -294,6 +313,7 @@ export function DashboardHome({
               </span>
             </button>
           </div>
+          )}
 
           {activeBlockNotice && (
             <div

@@ -87,7 +87,10 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     if (!res.ok) {
       setSubmitting(false);
       setError(res.error);
+      return;
     }
+    // Jika redirect OAuth diblokir browser/WebView, tombol tidak boleh terkunci selamanya.
+    window.setTimeout(() => setSubmitting(false), 8000);
   };
 
   const handleResetPassword = async (e: React.FormEvent) => {

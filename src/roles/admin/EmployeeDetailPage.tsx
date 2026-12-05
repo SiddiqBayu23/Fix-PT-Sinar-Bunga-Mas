@@ -47,7 +47,7 @@ import {
   type TaxEmploymentStatus,
   type UserRole,
 } from '../../types/hris';
-import { derivePtkpStatus } from '../../utils/pph21';
+import { buildPtkpStatus, derivePtkpStatus } from '../../utils/pph21';
 import {
   calculateAge,
   evaluateEmployeeDeletion,
@@ -290,7 +290,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
   const derivedPtkpStatus: PtkpStatus =
     form.ptkpScheme === 'MT'
       ? 'TK/0'
-      : derivePtkpStatus(form.maritalStatus as MaritalStatus | '', dependentTotal);
+      : form.ptkpScheme === 'K' || form.ptkpScheme === 'TK'
+        ? buildPtkpStatus(form.ptkpScheme, dependentTotal)
+        : derivePtkpStatus(form.maritalStatus as MaritalStatus | '', dependentTotal);
   const allowedShiftCodes = resolveDivisionShiftRule(
     employee.division,
     divisionShiftRules
@@ -967,7 +969,11 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   <span>{copiedResetLink ? 'Tersalin' : 'Salin Tautan'}</span>
                 </button>
                 <a
-                  href={resetResult.recoveryLink}
+                  href={
+                    /^https?:\/\//i.test(resetResult.recoveryLink ?? '')
+                      ? resetResult.recoveryLink
+                      : undefined
+                  }
                   target="_blank"
                   rel="noreferrer"
                   className="h-9 px-3 rounded-xl border border-amber-300 bg-white hover:bg-amber-100 text-[#0B2453] font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
@@ -1472,7 +1478,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   id="detail-shift"
                   aria-label={`Ubah shift ${employee.name}`}
                   value={employee.shiftCode}
-                  disabled={applying !== null}
+                  disabled={!isHrdActor || applying !== null}
                   onChange={(e) => handleShiftChange(e.target.value as ShiftCode)}
                   className={selectClass}
                 >

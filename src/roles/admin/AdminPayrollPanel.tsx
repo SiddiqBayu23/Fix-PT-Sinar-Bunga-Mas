@@ -78,7 +78,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);
@@ -414,7 +414,6 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       <AdminUserPayrollDetailPage
         employee={selectedEmployee}
         initialPeriodKey={selectedPeriod.key}
-        periodIncomes={periodIncomes}
         onBack={() => setSelectedUid(null)}
         onShowToast={onShowToast}
       />
@@ -430,7 +429,8 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       overtimes,
       payslipComponents,
       payrollSettings,
-      userPayrollConfigs
+      userPayrollConfigs,
+      periodIncomes
     );
     downloadTextFile(`rekap-gaji-sbum-${selectedPeriod.key}.xls`, xml, EXCEL_MIME);
     onShowToast(
@@ -862,7 +862,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                 </table>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-7 gap-2 pt-2 border-t border-slate-100">
+              <div className="grid grid-cols-2 sm:grid-cols-8 gap-2 pt-2 border-t border-slate-100">
                 <input
                   type="text"
                   placeholder="Nama (mis. DSE Kudus)"
@@ -899,6 +899,14 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                   placeholder="Tunj. Jab"
                   value={formatThousands(newTplPos)}
                   onChange={(e) => setNewTplPos(e.target.value.replace(/[^0-9]/g, ''))}
+                  className="h-8 rounded-lg border border-slate-300 px-2 text-[11px] font-mono"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Dasar BPJS"
+                  value={formatThousands(newTplBpjsBase)}
+                  onChange={(e) => setNewTplBpjsBase(e.target.value.replace(/[^0-9]/g, ''))}
                   className="h-8 rounded-lg border border-slate-300 px-2 text-[11px] font-mono"
                 />
                 <button

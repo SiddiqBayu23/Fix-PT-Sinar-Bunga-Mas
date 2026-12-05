@@ -69,8 +69,23 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const msg = error instanceof Error ? error.message : String(error);
+  // Error dari supabase-js bisa berupa objek PostgrestError (bukan instanceof Error),
+  // jadi `message` harus diambil secara eksplisit — kalau tidak, pesan aslinya hilang
+  // dan pengguna hanya melihat "Operasi database gagal".
+  const msg =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message: unknown }).message)
+        : String(error);
   console.error('Supabase DB Error:', operationType, path, msg);
+  // Kolom belum ada di database (PostgREST PGRST204 / PostgreSQL 42703): teruskan
+  // penyebabnya supaya bisa ditindaklanjuti dengan menjalankan migrasi SQL.
+  if (/PGRST204|42703|schema cache|does not exist/i.test(msg)) {
+    throw new Error(
+      `Kolom database belum tersedia — ${msg}. Jalankan migrasi SQL terkait di Supabase SQL Editor, lalu muat ulang skema (NOTIFY pgrst, 'reload schema';).`
+    );
+  }
   throw new Error('Operasi database gagal. Periksa izin akun dan koneksi Anda.');
 }
 
@@ -258,6 +273,7 @@ function mapEmployeeFromDb(r: Record<string, unknown>): Record<string, unknown> 
     leaveQuota: num(r.leave_quota, 12),
     photoUrl: emptyIfNull(r.photo_url),
     active: r.is_active !== false,
+    attendanceExempt: r.attendance_exempt === true,
   };
 }
 
@@ -287,6 +303,7 @@ async function mapEmployeeToDb(d: Record<string, unknown>): Promise<Record<strin
   if ('leaveQuota' in d) out.leave_quota = num(d.leaveQuota, 12);
   if ('photoUrl' in d) out.photo_url = assertPermanentMediaWithinLimit(d.photoUrl, 'Foto profil');
   if ('active' in d) out.is_active = Boolean(d.active);
+  if ('attendanceExempt' in d) out.attendance_exempt = Boolean(d.attendanceExempt);
   return out;
 }
 
@@ -664,6 +681,18 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
       updatedAt: emptyIfNull(data.updated_at),
     });
   }
+  if (ref.col === 'schedules') {
+    const { data, error } = await client
+      .from('schedules')
+      .select(
+        '*, employees!schedules_employee_uid_fkey(nik), replaced_emp:employees!schedules_replaced_uid_fkey(name)'
+      )
+      .eq('id', ref.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return makeDocSnap(ref.id, null);
+    return makeDocSnap(ref.id, mapScheduleFromDb(data));
+  }
   if (ref.col === 'appSettings' && ref.id === 'attendance_location') {
     const { data, error } = await client
       .from('attendance_locations')
@@ -866,6 +895,22 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
         cfg?.bpjs_ketenagakerjaan_rate === null || cfg?.bpjs_ketenagakerjaan_rate === undefined
           ? undefined
           : num(cfg.bpjs_ketenagakerjaan_rate),
+      bpjsJhtEmployeeRate:
+        cfg?.bpjs_jht_employee_rate === null || cfg?.bpjs_jht_employee_rate === undefined
+          ? undefined
+          : num(cfg.bpjs_jht_employee_rate),
+      bpjsJpEmployeeRate:
+        cfg?.bpjs_jp_employee_rate === null || cfg?.bpjs_jp_employee_rate === undefined
+          ? undefined
+          : num(cfg.bpjs_jp_employee_rate),
+      bpjsJkkRate:
+        cfg?.bpjs_jkk_rate === null || cfg?.bpjs_jkk_rate === undefined
+          ? undefined
+          : num(cfg.bpjs_jkk_rate),
+      bpjsJkmRate:
+        cfg?.bpjs_jkm_rate === null || cfg?.bpjs_jkm_rate === undefined
+          ? undefined
+          : num(cfg.bpjs_jkm_rate),
       lateDeductionPerMinute:
         cfg?.late_deduction_per_minute === null || cfg?.late_deduction_per_minute === undefined
           ? undefined
@@ -1193,7 +1238,22 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
       }))
     );
   }
-  return makeQuerySnap([]);
+  if (col === 'admins') {
+    const { data, error } = await client.from('admin_grants').select('*');
+    if (error) throw error;
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.uid),
+        data: {
+          uid: r.uid,
+          email: r.email,
+          grantedBy: r.granted_by,
+          createdAt: isoToWibStamp(r.created_at),
+        },
+      }))
+    );
+  }
+  throw new Error(`Koleksi database tidak dikenal: ${col}`);
 }
 
 export async function setDoc(
@@ -1688,6 +1748,25 @@ export async function setDoc(
     }
     return;
   }
+  if (ref.col === 'periodIncomes') {
+    const { error } = await client.from('employee_period_incomes').upsert(
+      {
+        id: ref.id,
+        employee_uid: data.uid,
+        period_key: data.periodKey,
+        kind: data.kind ?? 'LAIN',
+        amount: Math.max(0, Math.round(num(data.amount))),
+        note: String(data.note ?? '').slice(0, 300),
+        created_by: String(data.createdBy ?? '').slice(0, 120),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  // Koleksi tak dikenal tidak boleh "sukses" diam-diam: itu menyebabkan data hilang
+  // tanpa error (mis. THR/bonus sebelum cabang periodIncomes ditambahkan).
+  throw new Error(`Koleksi database tidak dikenal: ${ref.col}`);
 }
 
 export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>): Promise<void> {
@@ -1796,11 +1875,22 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     if ('reviewedAt' in patchData) out.reviewed_at = wibStampToIso(patchData.reviewedAt);
     const { error } = await client.from('todo_tasks').update(out).eq('id', ref.id);
     if (error) throw error;
+    return;
   }
+  throw new Error(`Koleksi database tidak dikenal: ${ref.col}`);
 }
 
 export async function deleteDoc(ref: DocRef): Promise<void> {
   const client = requireClient();
+  if (ref.col === 'payrollSettings' || ref.col === 'payrollPublicConfig') {
+    // Pengaturan payroll bukan satu dokumen tunggal di Supabase: reset harus
+    // membersihkan baris global, komponen gaji, template acuan, dan invoice.
+    await client.from('payslip_components').delete().neq('id', '');
+    await client.from('salary_acuan_templates').delete().neq('id', '');
+    await client.from('payroll_settings').delete().eq('id', 1);
+    await client.from('invoice_settings').delete().eq('id', 1);
+    return;
+  }
   const tableMap: Record<string, { table: string; pk: string }> = {
     employees: { table: 'employees', pk: 'uid' },
     employeeProfiles: { table: 'employee_profiles', pk: 'uid' },
@@ -1886,7 +1976,15 @@ export function onSnapshot(
         if (!disposed) (onNext as (snap: QuerySnapshot) => void)(snap);
       }
     } catch (err) {
-      if (!disposed && onError) onError(err);
+      if (!disposed && onError) {
+        try {
+          onError(err);
+        } catch (handlerErr) {
+          // onError dari pemanggil bisa throw (mis. handleFirestoreError); jangan
+          // sampai menjadi unhandled rejection tanpa UI.
+          console.error('onSnapshot onError handler gagal:', handlerErr);
+        }
+      }
     }
   };
 

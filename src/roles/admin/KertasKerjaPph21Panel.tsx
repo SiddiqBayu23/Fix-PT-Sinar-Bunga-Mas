@@ -150,7 +150,7 @@ export function KertasKerjaPph21View({
   const [showDataCheck, setShowDataCheck] = useState(true);
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
     [wibNow.year, wibNow.month]
   );
   const [periodKey, setPeriodKey] = useState(periods[0].key);

@@ -254,6 +254,8 @@ export function SupervisorPanelView({
     [leaves, wibNow.isoDate, meUid, teamMembers]
   );
 
+  const { containerRef: subNavRef, rect: subNavPill } = useSlidingIndicator([subTab]);
+
   if (!panelOwner) return null;
 
   const pendingTotal =
@@ -261,8 +263,6 @@ export function SupervisorPanelView({
     queue.lembur.pending.length +
     queue.shift.pending.length +
     queue.exit.pending.length;
-
-  const { containerRef: subNavRef, rect: subNavPill } = useSlidingIndicator([subTab]);
 
   /** Daftar sub-tab navigasi (gaya kartu yang sama dengan panel HRD). */
   const navTabs: Array<{
@@ -354,7 +354,9 @@ export function SupervisorPanelView({
     ...queue.lembur.decided.map((item) => ({ id: `lembur-${item.id}`, label: 'Lembur', item })),
     ...queue.shift.decided.map((item) => ({ id: `shift-${item.id}`, label: 'Tukar Shift', item })),
     ...queue.exit.decided.map((item) => ({ id: `exit-${item.id}`, label: 'Exit Clearance', item })),
-  ].slice(0, 8);
+  ]
+    .sort((a, b) => b.item.createdLabel.localeCompare(a.item.createdLabel))
+    .slice(0, 8);
 
   const emptyHint = 'Tidak ada pengajuan bawahan yang perlu diputuskan.';
 

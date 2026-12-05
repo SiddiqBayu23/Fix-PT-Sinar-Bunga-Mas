@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   CalendarDays,
@@ -29,6 +29,8 @@ import {
   type FullExportDataset,
 } from '../../utils/exportUtils';
 import { buildRecentPayslipPeriods, calculatePayslip, formatRupiah } from '../../utils/hrisLogic';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
+import type { EmployeePeriodIncome } from '../../types/hris';
 import { isDriveStorageConfigured } from '../../utils/driveStorage';
 import { isR2StorageConfigured } from '../../utils/r2Storage';
 
@@ -56,10 +58,24 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     syncAllDataToGoogleSheets,
   } = useHris();
   const exportPeriods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 6),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 6),
     [wibNow.year, wibNow.month]
   );
   const [period, setPeriod] = useState(() => exportPeriods[0]);
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(period.key)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [period.key]);
   const [lastExport, setLastExport] = useState<string | null>(null);
   const [migratingDrive, setMigratingDrive] = useState(false);
   const [syncingSheets, setSyncingSheets] = useState(false);
@@ -102,12 +118,14 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       payslipComponents,
       payrollSettings,
       userPayrollConfigs,
+      periodIncomes,
     };
   }, [
     attendance,
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    periodIncomes,
     currentUser,
     employees,
     exitClearances,
@@ -134,10 +152,11 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           dataset.overtimes,
           payslipComponents,
           payrollSettings,
-          userPayrollConfigs[emp.uid]
+          userPayrollConfigs[emp.uid],
+          periodIncomes
         ),
       })),
-    [dataset, payslipComponents, payrollSettings, userPayrollConfigs]
+    [dataset, payslipComponents, payrollSettings, userPayrollConfigs, periodIncomes]
   );
 
   const notify = (msg: string) => {
@@ -205,7 +224,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             dataset.overtimes,
             payslipComponents,
             payrollSettings,
-            userPayrollConfigs
+            userPayrollConfigs,
+            periodIncomes
           ),
           EXCEL_MIME
         );

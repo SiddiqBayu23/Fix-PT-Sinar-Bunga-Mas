@@ -235,9 +235,11 @@ export function countDependents(
   return Math.min(3, Math.max(0, Math.trunc(total)));
 }
 
-/** Metode pemotongan PPh 21: pegawai tidak tetap memakai Pasal 17, pegawai tetap memakai TER. */
+/** Metode pemotongan PPh 21: pegawai tetap (atau status belum diisi) memakai TER; tidak tetap / bukan pegawai memakai Pasal 17. */
 export function resolvePph21Method(emp: Pick<Employee, 'taxEmploymentStatus'>): Pph21Method {
-  return emp.taxEmploymentStatus === 'tidak_tetap' ? 'pasal17' : 'ter';
+  return emp.taxEmploymentStatus === 'tidak_tetap' || emp.taxEmploymentStatus === 'bukan_pegawai'
+    ? 'pasal17'
+    : 'ter';
 }
 
 /**

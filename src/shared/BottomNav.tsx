@@ -3,6 +3,7 @@ import { Camera, ClipboardList, FolderOpen, Home, Settings, Shield } from 'lucid
 import { useHris } from '../context/HrisContext';
 import type { MainTab } from '../types/hris';
 import { useSlidingIndicator } from './useSlidingIndicator';
+import { isTabHiddenForExempt } from './navVisibility';
 
 interface BottomNavProps {
   activeTab: MainTab;
@@ -71,6 +72,14 @@ export function BottomNav({ activeTab, onSelectTab, pendingCount, panelAccess }:
       : []),
   ];
 
+  // Karyawan "Bebas Absen" tidak memakai menu Presensi/Jadwal/Pengajuan/Dokumen,
+  // jadi item-item itu dibuang dari navbar. Bila yang tersisa hanya satu tombol,
+  // navbar bawah tidak dirender sama sekali.
+  const visibleItems = items.filter(
+    (item) => !isTabHiddenForExempt(item.id, currentUser?.attendanceExempt)
+  );
+  if (visibleItems.length <= 1) return null;
+
   return (
     <nav
       aria-label="Navigasi bawah"
@@ -79,7 +88,7 @@ export function BottomNav({ activeTab, onSelectTab, pendingCount, panelAccess }:
       <div
         ref={navRef}
         className="relative grid h-16 max-w-lg mx-auto"
-        style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: `repeat(${visibleItems.length}, minmax(0, 1fr))` }}
       >
         {navPill && (
           <span
@@ -93,7 +102,7 @@ export function BottomNav({ activeTab, onSelectTab, pendingCount, panelAccess }:
             }}
           />
         )}
-        {items.map((item) => {
+        {visibleItems.map((item) => {
           const isActive = activeTab === item.id;
           return (
             <button

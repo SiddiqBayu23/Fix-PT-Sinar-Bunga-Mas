@@ -62,6 +62,40 @@ export function consumeOAuthCallbackErrorFromUrl(): string | null {
   return mapSupabaseAuthError({ message: rawError.replace(/\+/g, ' ') });
 }
 
+/**
+ * Supabase mengirim tautan recovery dari Edge Function `reset-employee-password`
+ * memakai flow implicit (hash `#access_token=...&type=recovery`), sedangkan client
+ * aplikasi memakai PKCE dan menolak callback implicit. Adopsi token hash tersebut
+ * secara manual agar tautan email reset tetap bisa dipakai.
+ */
+export async function adoptImplicitSessionFromUrl(): Promise<{
+  error: string | null;
+  recovery: boolean;
+}> {
+  if (typeof window === 'undefined' || !supabase) return { error: null, recovery: false };
+  const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+  if (!hashRaw) return { error: null, recovery: false };
+  const hash = new URLSearchParams(hashRaw);
+  const accessToken = hash.get('access_token');
+  const refreshToken = hash.get('refresh_token');
+  if (!accessToken || !refreshToken) return { error: null, recovery: false };
+
+  const { error } = await supabase.auth.setSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+  });
+  if (error) return { error: mapSupabaseAuthError(error), recovery: false };
+
+  try {
+    const url = new URL(window.location.href);
+    url.hash = '';
+    window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
+  } catch {
+    // ignore
+  }
+  return { error: null, recovery: hash.get('type') === 'recovery' };
+}
+
 export function getAuthRedirectUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}/`;

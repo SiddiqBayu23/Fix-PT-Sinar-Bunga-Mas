@@ -238,10 +238,18 @@ function HrisShell() {
   const isHrd = currentUser.role === 'hrd';
   const isSupervisor = currentUser.role === 'supervisor';
   const canAccessHrdPanel = isHrd || isSupervisor;
-  const safeActiveTab: MainTab = !canAccessHrdPanel && activeTab === 'hrd' ? 'beranda' : activeTab;
+  const safeActiveTab: MainTab =
+    (!canAccessHrdPanel && activeTab === 'hrd') ||
+    (currentUser.attendanceExempt === true && activeTab === 'presensi')
+      ? 'beranda'
+      : activeTab;
 
   const handleSelectTab = (tab: MainTab) => {
     if (tab === 'hrd' && !canAccessHrdPanel) {
+      goToTab('beranda');
+      return;
+    }
+    if (tab === 'presensi' && currentUser.attendanceExempt === true) {
       goToTab('beranda');
       return;
     }

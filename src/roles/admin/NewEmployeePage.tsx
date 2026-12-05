@@ -601,7 +601,7 @@ export function NewEmployeePage({
               <p className="text-xs text-white/75 mt-0.5">
                 {isSupervisorMode
                   ? `Anggota baru otomatis masuk ke Divisi ${activeDivision} dengan Anda sebagai atasan langsung. Kolom data pribadi bersifat opsional dan dapat dilengkapi karyawan nanti.`
-                  : 'Semua kolom identitas, kontak, keluarga, rekening bank, kontak darurat, PTKP, dan NPWP wajib diisi lengkap. Input jadwal jaga tidak dilakukan di halaman ini.'}
+                  : 'Kolom bertanda * wajib diisi. Data identitas, kontak, keluarga, rekening bank, kontak darurat, PTKP, dan NPWP boleh dilengkapi menyusul. Input jadwal jaga tidak dilakukan di halaman ini.'}
               </p>
             </div>
           </div>

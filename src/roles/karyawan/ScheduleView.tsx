@@ -40,7 +40,7 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
 
   const mySchedules = schedules
     .filter((s) => s.uid === currentUser.uid)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => b.date.localeCompare(a.date));
   const todaySchedule = todayAttendanceAvailability?.todaySchedule ?? null;
   const todayShiftCode = todaySchedule?.shiftCode ?? currentUser.shiftCode;
   const currentShift = todayAttendanceAvailability?.shiftTemplate ?? null;
@@ -274,8 +274,10 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
 
                     <button
                       type="button"
+                      disabled={sch.date > wibNow.isoDate}
+                      title={sch.date > wibNow.isoDate ? 'Tugas belum bisa ditandai selesai sebelum tanggalnya tiba.' : undefined}
                       onClick={() => void togglePatrolComplete(sch.id)}
-                      className={`shrink-0 h-10 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      className={`shrink-0 h-10 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                         sch.patrolCompleted
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : 'bg-white text-[#0B2453] border border-slate-200 hover:bg-slate-50'

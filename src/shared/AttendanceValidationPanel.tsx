@@ -392,22 +392,17 @@ export function AttendanceValidationPanel({
                         </span>
                       </td>
 
-                      <td className="py-3 text-right whitespace-nowrap">
-                        {valStatus === 'Valid' ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
-                            <Check className="w-3 h-3" /> Selesai divalidasi
-                          </span>
-                        ) : valStatus === 'Ditolak' ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400">
-                            <X className="w-3 h-3" /> Selesai divalidasi (ditolak)
-                          </span>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5">
+<td className="py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Valid')}
-                            className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer"
+                            className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
+                              valStatus === 'Valid'
+                                ? 'bg-emerald-800'
+                                : 'bg-emerald-700 hover:bg-emerald-800'
+                            }`}
                           >
                             <Check className="w-3 h-3" /> Valid
                           </button>
@@ -415,12 +410,15 @@ export function AttendanceValidationPanel({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Ditolak')}
-                            className="h-7 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer"
+                            className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
+                              valStatus === 'Ditolak'
+                                ? 'bg-rose-800'
+                                : 'bg-rose-700 hover:bg-rose-800'
+                            }`}
                           >
                             <X className="w-3 h-3" /> Tolak
                           </button>
-                          </div>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   );

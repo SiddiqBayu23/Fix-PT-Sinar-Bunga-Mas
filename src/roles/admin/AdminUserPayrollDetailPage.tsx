@@ -36,12 +36,11 @@ import {
   resolveEffectivePayrollSettings,
   resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
 
 interface AdminUserPayrollDetailPageProps {
   employee: Employee;
   initialPeriodKey: string;
-  /** Penghasilan periodik (THR/bonus/insentif) periode terpilih; ikut menambah bruto & PPh 21. */
-  periodIncomes?: EmployeePeriodIncome[];
   onBack: () => void;
   onShowToast: (message: string) => void;
 }
@@ -67,7 +66,6 @@ function parseDecimal(raw: string, min: number, max: number, fallback: number): 
 export function AdminUserPayrollDetailPage({
   employee,
   initialPeriodKey,
-  periodIncomes = [],
   onBack,
   onShowToast,
 }: AdminUserPayrollDetailPageProps) {
@@ -89,7 +87,7 @@ export function AdminUserPayrollDetailPage({
   const salaryTemplates = mergedSettings.salaryTemplates ?? DEFAULT_ACUAN_GAJI_TEMPLATES;
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
     [wibNow.year, wibNow.month]
   );
   const [periodKey, setPeriodKey] = useState(initialPeriodKey);
@@ -103,6 +101,21 @@ export function AdminUserPayrollDetailPage({
     () => resolvePayrollPeriodRange(selectedPeriod.key, selectedPeriod.label, mergedSettings),
     [selectedPeriod.key, selectedPeriod.label, mergedSettings]
   );
+
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(selectedPeriod.key)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPeriod.key]);
 
   const savedConfig = userPayrollConfigs[employee.uid];
   const { settings: savedEffectiveSettings, workDaysTarget: savedWorkDays } = useMemo(
@@ -121,8 +134,11 @@ export function AdminUserPayrollDetailPage({
   const [bpjsKesPercent, setBpjsKesPercent] = useState(
     String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100)
   );
-  const [bpjsTkPercent, setBpjsTkPercent] = useState(
-    String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
+  const [bpjsJhtPercent, setBpjsJhtPercent] = useState(
+    String(Math.round((savedEffectiveSettings.bpjsJhtEmployeeRate ?? 0.02) * 10000) / 100)
+  );
+  const [bpjsJpPercent, setBpjsJpPercent] = useState(
+    String(Math.round((savedEffectiveSettings.bpjsJpEmployeeRate ?? 0.01) * 10000) / 100)
   );
   const [latePerMinuteInput, setLatePerMinuteInput] = useState(
     String(savedEffectiveSettings.lateDeductionPerMinute)
@@ -170,8 +186,11 @@ export function AdminUserPayrollDetailPage({
     setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
     setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
-    setBpjsTkPercent(
-      String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
+    setBpjsJhtPercent(
+      String(Math.round((savedEffectiveSettings.bpjsJhtEmployeeRate ?? 0.02) * 10000) / 100)
+    );
+    setBpjsJpPercent(
+      String(Math.round((savedEffectiveSettings.bpjsJpEmployeeRate ?? 0.01) * 10000) / 100)
     );
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
@@ -208,11 +227,14 @@ export function AdminUserPayrollDetailPage({
   const draftBpjsCustomBase = parseDigits(bpjsCustomBaseInput, 500_000_000);
   const effectiveBpjsBase =
     bpjsBaseMode === 'custom' && draftBpjsCustomBase > 0 ? draftBpjsCustomBase : draftBaseSalary;
+  const jpSalaryCap = Math.max(0, Number(savedEffectiveSettings.bpjsJpSalaryCap ?? 0));
+  const effectiveJpBase = jpSalaryCap > 0 ? Math.min(effectiveBpjsBase, jpSalaryCap) : effectiveBpjsBase;
 
   const draftUserConfig: UserPayrollConfig = {
     workDaysTarget: rawWorkDaysOverride,
     bpjsKesehatanRate: parseDecimal(bpjsKesPercent, 0, 100, 0) / 100,
-    bpjsKetenagakerjaanRate: parseDecimal(bpjsTkPercent, 0, 100, 0) / 100,
+    bpjsJhtEmployeeRate: parseDecimal(bpjsJhtPercent, 0, 100, 0) / 100,
+    bpjsJpEmployeeRate: parseDecimal(bpjsJpPercent, 0, 100, 0) / 100,
     lateDeductionPerMinute: parseDigits(latePerMinuteInput, 1_000_000),
     overtimeRateMode: overtimeMode,
     overtimeHourlyMultiplier: parseDecimal(overtimeMultiplierInput, 0, 10, 1.5),
@@ -266,7 +288,8 @@ export function AdminUserPayrollDetailPage({
       draftMealAllowance,
       rawWorkDaysOverride,
       bpjsKesPercent,
-      bpjsTkPercent,
+      bpjsJhtPercent,
+      bpjsJpPercent,
       latePerMinuteInput,
       overtimeMode,
       overtimeMultiplierInput,
@@ -283,6 +306,7 @@ export function AdminUserPayrollDetailPage({
       overtimes,
       payslipComponents,
       mergedSettings,
+      periodIncomes,
     ]
   );
 
@@ -312,8 +336,10 @@ export function AdminUserPayrollDetailPage({
       (draftUserConfig.bpjsKesehatanRate ?? 0) - savedEffectiveSettings.bpjsKesehatanRate
     ) > 0.0001 ||
     Math.abs(
-      (draftUserConfig.bpjsKetenagakerjaanRate ?? 0) -
-        savedEffectiveSettings.bpjsKetenagakerjaanRate
+      (draftUserConfig.bpjsJhtEmployeeRate ?? 0) - (savedEffectiveSettings.bpjsJhtEmployeeRate ?? 0)
+    ) > 0.0001 ||
+    Math.abs(
+      (draftUserConfig.bpjsJpEmployeeRate ?? 0) - (savedEffectiveSettings.bpjsJpEmployeeRate ?? 0)
     ) > 0.0001 ||
     draftUserConfig.lateDeductionPerMinute !== savedEffectiveSettings.lateDeductionPerMinute ||
     draftUserConfig.overtimeRateMode !== savedEffectiveSettings.overtimeRateMode ||
@@ -343,7 +369,9 @@ export function AdminUserPayrollDetailPage({
     setPositionAllowanceInput(String(tpl.positionAllowance));
     setWorkBranch(tpl.branch);
     setBpjsKesPercent(String(Number((tpl.employeeBpjsKesRate * 100).toFixed(2))));
-    setBpjsTkPercent(String(Number((tpl.employeeBpjsTkRate * 100).toFixed(2))));
+    const tplTkPercent = Number((tpl.employeeBpjsTkRate * 100).toFixed(2));
+    setBpjsJhtPercent(String(Number((tplTkPercent * (2 / 3)).toFixed(2))));
+    setBpjsJpPercent(String(Number((tplTkPercent * (1 / 3)).toFixed(2))));
     setEmployerBpjsActive(tpl.employerBpjsActive);
     setBpjsBaseMode(tpl.employerBpjsActive && tpl.bpjsBaseAmount > 0 ? 'custom' : 'baseSalary');
     setBpjsCustomBaseInput(String(tpl.bpjsBaseAmount));
@@ -423,7 +451,8 @@ export function AdminUserPayrollDetailPage({
     draftMealAllowance,
     rawWorkDaysOverride,
     bpjsKesPercent,
-    bpjsTkPercent,
+    bpjsJhtPercent,
+    bpjsJpPercent,
     overtimeMode,
     overtimeMultiplierInput,
     overtimeSessionRateInput,
@@ -436,6 +465,7 @@ export function AdminUserPayrollDetailPage({
     payslipComponents,
     mergedSettings,
     employee.uid,
+    periodIncomes,
   ]);
 
   // Log aktual kehadiran & lembur di periode ini
@@ -484,8 +514,11 @@ export function AdminUserPayrollDetailPage({
     setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
     setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
-    setBpjsTkPercent(
-      String(Math.round(savedEffectiveSettings.bpjsKetenagakerjaanRate * 10000) / 100)
+    setBpjsJhtPercent(
+      String(Math.round((savedEffectiveSettings.bpjsJhtEmployeeRate ?? 0.02) * 10000) / 100)
+    );
+    setBpjsJpPercent(
+      String(Math.round((savedEffectiveSettings.bpjsJpEmployeeRate ?? 0.01) * 10000) / 100)
     );
     setLatePerMinuteInput(String(savedEffectiveSettings.lateDeductionPerMinute));
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
@@ -878,10 +911,10 @@ export function AdminUserPayrollDetailPage({
 
               <label className="block space-y-1">
                 <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>BPJS TK / JHT (%)</span>
+                  <span>JHT Karyawan (%)</span>
                   <span className="font-mono text-rose-700">
                     {formatRupiah(
-                      Math.round(effectiveBpjsBase * (draftUserConfig.bpjsKetenagakerjaanRate ?? 0))
+                      Math.round(effectiveBpjsBase * (draftUserConfig.bpjsJhtEmployeeRate ?? 0))
                     )}
                   </span>
                 </span>
@@ -890,10 +923,33 @@ export function AdminUserPayrollDetailPage({
                   min={0}
                   max={100}
                   step={0.1}
-                  value={bpjsTkPercent}
-                  onChange={(e) => setBpjsTkPercent(e.target.value)}
+                  value={bpjsJhtPercent}
+                  onChange={(e) => setBpjsJhtPercent(e.target.value)}
                   className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
                 />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                  <span>JP Karyawan (%)</span>
+                  <span className="font-mono text-rose-700">
+                    {formatRupiah(
+                      Math.round(effectiveJpBase * (draftUserConfig.bpjsJpEmployeeRate ?? 0))
+                    )}
+                  </span>
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={bpjsJpPercent}
+                  onChange={(e) => setBpjsJpPercent(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold focus:border-[#0B2453] focus:outline-none"
+                />
+                <span className="text-[10px] text-slate-500 block">
+                  JP dibatasi upah maksimal {jpSalaryCap > 0 ? formatRupiah(jpSalaryCap) : 'sesuai ketentuan'}.
+                </span>
               </label>
 
               <div className="space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
@@ -1184,8 +1240,8 @@ export function AdminUserPayrollDetailPage({
                   <span>Penerimaan</span>
                 </div>
                 <div className="space-y-1.5 text-xs">
-                  {slip.earnings.map((line) => (
-                    <div key={line.code} className="flex justify-between gap-2">
+                  {slip.earnings.map((line, idx) => (
+                    <div key={`${line.code}-${idx}`} className="flex justify-between gap-2">
                       <span className="text-slate-600">{line.label}</span>
                       <span className="font-mono font-bold text-slate-900 whitespace-nowrap">
                         {formatRupiah(line.amount)}

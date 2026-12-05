@@ -1,6 +1,7 @@
 import type {
   AttendanceRecord,
   Employee,
+  EmployeePeriodIncome,
   ExitClearanceRequest,
   InvoiceSummary,
   LeaveRequest,
@@ -19,7 +20,7 @@ import {
   formatRupiah,
 } from './hrisLogic';
 import { DATA_GAP_LABELS, checkEmployeeData } from './pph21DataCheck';
-import { derivePtkpStatus } from './pph21';
+import { resolveEmployeePtkp } from './pph21';
 import {
   summarizeKertasKerjaPph21,
   type KertasKerjaPph21Row,
@@ -352,7 +353,7 @@ export function buildPph21GapExcel(employees: Employee[]): string {
         e.maritalStatus ?? '',
         e.childrenCount ?? 0,
         e.ptkpStatus ?? '',
-        e.maritalStatus ? derivePtkpStatus(e.maritalStatus, e.childrenCount ?? 0) : '',
+        resolveEmployeePtkp(e),
         e.baseSalary,
         e.positionAllowance,
         e.mealTransportAllowance,
@@ -661,7 +662,8 @@ export function buildPayrollRecapExcel(
   overtimes: OvertimeRequest[],
   components: PayslipComponent[] = [],
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
-  userConfigs: Record<string, UserPayrollConfig> = {}
+  userConfigs: Record<string, UserPayrollConfig> = {},
+  periodIncomes: EmployeePeriodIncome[] = []
 ): string {
   return renderExcelWorkbook([
     {
@@ -702,7 +704,8 @@ export function buildPayrollRecapExcel(
           overtimes,
           components,
           settings,
-          cfg
+          cfg,
+          periodIncomes
         );
         return [
           slip.periodLabel,
@@ -940,6 +943,8 @@ export interface FullExportDataset {
   payslipComponents?: PayslipComponent[];
   payrollSettings?: PayrollSettings;
   userPayrollConfigs?: Record<string, UserPayrollConfig>;
+  /** THR/bonus/insentif periode terpilih agar rekap & ekspor sama dengan tampilan. */
+  periodIncomes?: EmployeePeriodIncome[];
 }
 
 /**
@@ -956,7 +961,8 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       data.overtimes,
       data.payslipComponents ?? [],
       data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
-      data.userPayrollConfigs?.[emp.uid]
+      data.userPayrollConfigs?.[emp.uid],
+      data.periodIncomes ?? []
     );
     return [
       slip.periodLabel,
@@ -1144,7 +1150,8 @@ export function buildFullJsonExport(data: FullExportDataset): string {
       data.overtimes,
       data.payslipComponents ?? [],
       data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
-      data.userPayrollConfigs?.[emp.uid]
+      data.userPayrollConfigs?.[emp.uid],
+      data.periodIncomes ?? []
     ),
   }));
 

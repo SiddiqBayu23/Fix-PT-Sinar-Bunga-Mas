@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AppAuthUser,
+  adoptImplicitSessionFromUrl,
   consumeOAuthCallbackErrorFromUrl,
   deleteEmployeeAccount,
   getAuthRedirectUrl,
@@ -20,6 +21,7 @@ import {
   compressPhotoForFirestore,
   estimateDataUrlBytes,
 } from '../utils/mediaCompression';
+import { loadPeriodIncomes } from '../utils/periodIncomeStore';
 import {
   OperationType,
   collection,
@@ -371,7 +373,7 @@ interface HrisContextValue {
     notes?: string
   ) => Promise<void>;
   deleteEmployeeDocument: (uid: string, kind: EmployeeDocumentKind) => Promise<void>;
-  signContract: (uid: string) => Promise<void>;
+  signContract: (uid: string) => Promise<{ ok: boolean; error?: string }>;
   employeeContracts: Record<string, EmployeeContractDocument>;
   saveEmployeeContractDocument: (
     uid: string,
@@ -815,21 +817,37 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     let mounted = true;
-    void supabase.auth.getSession().then(({ data, error }) => {
-      if (!mounted || verifyingInteractiveLoginRef.current) return;
-      if (error) {
-        setAccountDisabledNotice(mapSupabaseAuthError(error));
-      }
-      const appUser = toAppAuthUser(data.session?.user);
-      setFirebaseUser(appUser);
-      setAuthReady(true);
-      if (!appUser || !appUser.emailVerified) {
-        setProfileReady(false);
-      }
-    });
+    const client = supabase;
+    void adoptImplicitSessionFromUrl()
+      .then((callback) => {
+        if (!mounted) return null;
+        if (callback.error) setAccountDisabledNotice(callback.error);
+        if (callback.recovery) setIsPasswordRecovery(true);
+        return client.auth.getSession();
+      })
+      .then((result) => {
+        if (!mounted || !result) return;
+        if (verifyingInteractiveLoginRef.current) return;
+        const { data, error } = result;
+        if (error) {
+          setAccountDisabledNotice(mapSupabaseAuthError(error));
+        }
+        const appUser = toAppAuthUser(data.session?.user);
+        setFirebaseUser(appUser);
+        setAuthReady(true);
+        if (!appUser || !appUser.emailVerified) {
+          setProfileReady(false);
+        }
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        console.error('Gagal memulihkan sesi autentikasi:', err);
+        setAccountDisabledNotice(mapSupabaseAuthError(err));
+        setAuthReady(true);
+      });
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
+    } = client.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
         setIsPasswordRecovery(true);
       }
@@ -991,6 +1009,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const closeSessionWithNotice = useCallback(async (message: string) => {
     setAccountDisabledNotice(message);
     setProfileReady(false);
+    setSelfRole(null);
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
@@ -1829,11 +1848,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, firebaseUser, profileReady, isBootstrapAdmin, selfRole, closeDeactivatedSession, closeUnregisteredSession]);
 
-  const currentUser = useMemo(() => {
-    if (!isFirebaseSynced || !firebaseUser) return null;
-    return employees.find((e) => e.uid === firebaseUser.uid) ?? null;
-  }, [employees, firebaseUser, isFirebaseSynced]);
-
   // Gabungkan PII (/employeeProfiles) ke objek karyawan: UI & ekspor tetap membaca `employee.<kolom>`.
   const employeesView = useMemo(() => {
     if (Object.keys(employeePersonal).length === 0) return employees;
@@ -1841,6 +1855,19 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       employeePersonal[emp.uid] ? { ...emp, ...employeePersonal[emp.uid] } : emp
     );
   }, [employees, employeePersonal]);
+
+  /**
+   * `currentUser` WAJIB diambil dari `employeesView` (baris employees + PII
+   * employeeProfiles), bukan dari `employees` mentah. Kalau memakai `employees`,
+   * kolom PII seperti `maritalStatus`, `ptkpStatus`, `npwpNumber`, data bank,
+   * dan `taxEmploymentStatus` selalu `undefined` di layar: form Pengaturan
+   * tampak kosong ("Pilih") walau datanya ada, dan menyimpan form berisiko
+   * menimpa data itu dengan string kosong.
+   */
+  const currentUser = useMemo(() => {
+    if (!isFirebaseSynced || !firebaseUser) return null;
+    return employeesView.find((e) => e.uid === firebaseUser.uid) ?? null;
+  }, [employeesView, firebaseUser, isFirebaseSynced]);
 
   const canReview: HrisContextValue['canReview'] = (ownerUid, routedSupervisorUid) => {
     if (!currentUser || ownerUid === currentUser.uid) return false;
@@ -2070,8 +2097,21 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     setIsPasswordRecovery(false);
     clearR2BlobCache();
     clearSensitiveSessionData(true);
+    setSelfRole(null);
+    setProfileReady(false);
     if (supabase) {
-      await supabase.auth.signOut();
+      try {
+        await supabase.auth.signOut();
+      } catch (err) {
+        // signOut gagal (mis. jaringan) tidak boleh menahan user di layar "Menghubungkan":
+        // paksa state lokal ke kondisi logout; token server akan kedaluwarsa sendiri.
+        console.warn('Supabase signOut gagal; sesi lokal tetap diakhiri:', err);
+        setFirebaseUser(null);
+        setAuthReady(true);
+      }
+    } else {
+      setFirebaseUser(null);
+      setAuthReady(true);
     }
   };
 
@@ -2479,6 +2519,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (updates.supervisorUid !== undefined) cleanUpdates.supervisorUid = updates.supervisorUid;
     if (updates.active !== undefined) cleanUpdates.active = updates.active;
     if (currentUser?.role === 'hrd') {
+      if (updates.attendanceExempt !== undefined) {
+        cleanUpdates.attendanceExempt = Boolean(updates.attendanceExempt);
+      }
       if (updates.name !== undefined) {
         const cleanName = sanitizeString(updates.name, 100);
         if (cleanName.length >= 2) cleanUpdates.name = cleanName;
@@ -2661,6 +2704,25 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       cleanPersonal.npwpNumber = sanitizeNpwpDigits(updates.npwpNumber);
     }
 
+    // Nomor HP, alamat, dan foto profil berada di tabel `employees`, yang tidak punya
+    // policy UPDATE mandiri. Untuk karyawan non-HRD, pindahkan ke RPC yang hanya boleh
+    // mengubah tiga kolom itu pada baris miliknya sendiri.
+    const selfContactPatch: { phone?: string; address?: string; photoUrl?: string } = {};
+    if (isFirebaseSynced && currentUser && currentUser.uid === uid && currentUser.role !== 'hrd') {
+      if (cleanUpdates.phone !== undefined) {
+        selfContactPatch.phone = cleanUpdates.phone;
+        delete cleanUpdates.phone;
+      }
+      if (cleanUpdates.address !== undefined) {
+        selfContactPatch.address = cleanUpdates.address;
+        delete cleanUpdates.address;
+      }
+      if (cleanUpdates.photoUrl !== undefined) {
+        selfContactPatch.photoUrl = cleanUpdates.photoUrl;
+        delete cleanUpdates.photoUrl;
+      }
+    }
+
     // Shift harus sesuai divisi: bila divisi berubah (atau shift tak diizinkan), pakai shift bawaan divisi.
     const target = employees.find((e) => e.uid === uid);
     // Atasan langsung wajib di divisi yang sama: jika divisi pindah atau peran bukan karyawan, bersihkan supervisorUid.
@@ -2729,6 +2791,24 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { syncedSchedules: mirroredSchedules.length };
     }
 
+    if (Object.keys(selfContactPatch).length > 0) {
+      if (!supabase) throw new Error('Supabase belum dikonfigurasi.');
+      const { error } = await supabase.rpc('update_my_contact', {
+        p_phone: selfContactPatch.phone ?? null,
+        p_address: selfContactPatch.address ?? null,
+        p_photo_url: selfContactPatch.photoUrl ?? null,
+      });
+      if (error) {
+        console.error('Supabase RPC update_my_contact gagal:', error);
+        throw new Error(
+          'Gagal memperbarui kontak/foto profil. Pastikan fungsi update_my_contact sudah dipasang di Supabase.'
+        );
+      }
+      setEmployees((prev) =>
+        prev.map((e) => (e.uid === uid ? { ...e, ...selfContactPatch } : e))
+      );
+    }
+
     if (Object.keys(cleanUpdates).length > 0) {
       const path = `employees/${uid}`;
       try {
@@ -2736,6 +2816,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ...cleanUpdates,
           updatedAt: serverTimestamp(),
         });
+        // Segera cerminkan perubahan di UI (tidak menunggu event realtime),
+        // agar tombol seperti "Wajib/Bebas Absen" langsung berubah.
+        setEmployees((prev) =>
+          prev.map((e) => (e.uid === uid ? { ...e, ...cleanUpdates } : e))
+        );
         if (cleanUpdates.role === 'hrd' && currentUser) {
           try {
             await setDoc(doc(db, 'admins', uid), {
@@ -2759,6 +2844,22 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           }
         }
       } catch (err) {
+        // supabase-js melempar objek PostgrestError (bukan selalu instanceof Error),
+        // jadi pesan aslinya harus dibaca dari properti `message`.
+        const rawMsg =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'object' && err !== null && 'message' in err
+              ? String((err as { message: unknown }).message)
+              : String(err);
+        if (
+          'attendanceExempt' in cleanUpdates &&
+          /attendance_exempt|schema cache|column .* does not exist/i.test(rawMsg)
+        ) {
+          throw new Error(
+            'Kolom "attendance_exempt" belum tersedia di Supabase. Jalankan migrasi layanan/supabase_migrasi_tanpa_absen.sql, lalu muat ulang skema (NOTIFY pgrst, \'reload schema\';).'
+          );
+        }
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     }
@@ -3039,26 +3140,56 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signContract = async (uid: string) => {
+  const signContract: HrisContextValue['signContract'] = async (uid) => {
     const nowWib = getWibComponents(new Date());
     const signedAt = sanitizeString(`${nowWib.isoDate} ${nowWib.timeShort} WIB`, 40);
 
     if (!isFirebaseSynced) {
       setEmployees((prev) =>
-        prev.map((e) => (e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e))
+        prev.map((e) =>
+          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
+        )
       );
-      return;
+      return { ok: true };
     }
 
-    const path = `employees/${uid}`;
+    // Karyawan tidak punya policy UPDATE pada tabel employees (hanya HRD/supervisor).
+    // Tanda tangan sendiri karena itu lewat RPC SECURITY DEFINER yang hanya boleh
+    // mengubah kolom TTD milik user yang sedang login.
+    if (currentUser && currentUser.uid === uid && currentUser.role !== 'hrd') {
+      if (!supabase) return { ok: false, error: 'Supabase belum dikonfigurasi.' };
+      const { error } = await supabase.rpc('sign_my_contract');
+      if (error) {
+        console.error('Supabase RPC sign_my_contract gagal:', error);
+        return {
+          ok: false,
+          error:
+            'Gagal menyimpan tanda tangan kontrak. Pastikan fungsi sign_my_contract sudah dipasang di Supabase.',
+        };
+      }
+      setEmployees((prev) =>
+        prev.map((e) =>
+          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
+        )
+      );
+      return { ok: true };
+    }
+
     try {
       await updateDoc(doc(db, 'employees', uid), {
         contractSigned: true,
         contractSignedAt: signedAt,
         updatedAt: serverTimestamp(),
       });
+      setEmployees((prev) =>
+        prev.map((e) =>
+          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
+        )
+      );
+      return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      console.error('Firestore Error (signContract):', err);
+      return { ok: false, error: 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.' };
     }
   };
 
@@ -3926,7 +4057,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true, backupName: resolvedBackupName, backupActivated: isSickImmediate };
     }
 
-    const path = `leaves/${id}`;
     try {
       const { id: _id, ...body } = item;
       await setDoc(doc(db, 'leaves', id), {
@@ -3937,7 +4067,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       await applyImmediateSickReplacement();
       return { ok: true, backupName: resolvedBackupName, backupActivated: isSickImmediate };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
+      console.error('Firestore Error (submitLeave):', err);
+      return { ok: false, error: 'Gagal mengirim pengajuan izin/cuti. Periksa koneksi lalu coba lagi.' };
     }
   };
 
@@ -3984,7 +4115,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     }
 
-    const path = `overtimes/${id}`;
     try {
       const { id: _id, ...body } = item;
       await setDoc(doc(db, 'overtimes', id), {
@@ -3994,7 +4124,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
+      console.error('Firestore Error (submitOvertime):', err);
+      return { ok: false, error: 'Gagal mengirim pengajuan lembur. Periksa koneksi lalu coba lagi.' };
     }
   };
 
@@ -4177,7 +4308,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     }
 
-    const path = `exitClearances/${id}`;
     try {
       const { id: _id, ...body } = item;
       await setDoc(doc(db, 'exitClearances', id), {
@@ -4187,7 +4317,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
+      console.error('Firestore Error (submitExitClearance):', err);
+      return { ok: false, error: 'Gagal mengirim pengajuan exit clearance. Periksa koneksi lalu coba lagi.' };
     }
   };
 
@@ -4197,7 +4328,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   ) => {
     const target = exitClearances.find((e) => e.id === requestId);
     if (!target) return;
-    if (target.status !== 'Menunggu' && currentUser?.role !== 'hrd') return;
+    // Checklist serah-terima diisi HRD; policy Supabase juga admin-only.
+    if (!currentUser || currentUser.role !== 'hrd') return;
     const nextChecklist = target.checklist.map((item) =>
       item.department === department ? { ...item, cleared: !item.cleared } : item
     );
@@ -4223,6 +4355,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   const togglePatrolComplete = async (scheduleId: string) => {
     const target = schedules.find((s) => s.id === scheduleId);
     if (!target) return;
+    if (target.date > wibNow.isoDate) return;
 
     if (!isFirebaseSynced) {
       setSchedules((prev) =>
@@ -4548,7 +4681,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: true };
     }
 
-    const path = `overtimes/${id}`;
     try {
       await updateDoc(doc(db, 'overtimes', id), {
         ...patch,
@@ -5899,6 +6031,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     const boundedRates: Array<[number | undefined, number, number, string]> = [
       [next.bpjsKesehatanRate, 0, 1, 'BPJS Kesehatan harus 0–100%.'],
       [next.bpjsKetenagakerjaanRate, 0, 1, 'BPJS Ketenagakerjaan harus 0–100%.'],
+      [next.bpjsJhtEmployeeRate, 0, 1, 'Iuran JHT karyawan harus 0–100%.'],
+      [next.bpjsJpEmployeeRate, 0, 1, 'Iuran JP karyawan harus 0–100%.'],
+      [next.bpjsJkkRate, 0, 1, 'Iuran JKK harus 0–100%.'],
+      [next.bpjsJkmRate, 0, 1, 'Iuran JKM harus 0–100%.'],
       [next.lateDeductionPerMinute, 0, 1_000_000, 'Potongan telat per menit tidak valid.'],
       [next.overtimeHourlyMultiplier, 0, 10, 'Pengali lembur per jam harus 0–10.'],
       [next.overtimeSessionRate, 0, 10_000_000, 'Tarif lembur per sesi tidak valid.'],
@@ -5967,6 +6103,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       );
       await wipeCollection('employeeDocuments', docIds);
       await wipeCollection('employeeContracts', Object.keys(employeeContracts));
+      await wipeCollection('employeeProfiles', Object.keys(employeePersonal));
+      await wipeCollection('periodIncomes', []);
       await wipeCollection('todos', todos.map((t) => t.id));
       await wipeCollection('userPayrollConfigs', Object.keys(userPayrollConfigs));
       await deleteDoc(doc(db, 'payrollSettings', 'global')).catch(() => undefined);
@@ -6099,6 +6237,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       approvedLeave: currentLeaveToday,
       active: currentUser.active !== false,
       documentVerification: currentUserDocumentVerification,
+      attendanceExempt: currentUser.attendanceExempt === true,
     });
   }, [
     currentUser,
@@ -6595,6 +6734,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     onProgress?.('Menyiapkan 14 tab data HRIS untuk Google Sheets...');
     const nowLabel = `${wibNow.isoDate} ${wibNow.timeShort} WIB`;
+    const syncedPeriodIncomes = await loadPeriodIncomes(wibNow.periodKey).catch(() => []);
     const safeDriveId = (val: string | undefined | null): string => {
       if (!val) return '';
       const id = extractDriveFileId(val);
@@ -6901,12 +7041,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       const p = calculatePayslip(
         e,
         wibNow.periodKey,
-        wibNow.periodKey,
+        wibNow.periodLabel,
         attendance,
         overtimes,
         payslipComponents,
         payrollSettings,
-        userPayrollConfigs[e.uid]
+        userPayrollConfigs[e.uid],
+        syncedPeriodIncomes
       );
       return [
         `pay_${wibNow.periodKey}_${e.uid}`,

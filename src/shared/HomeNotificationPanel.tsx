@@ -243,8 +243,12 @@ export function HomeNotificationPanel({
 
   const items: NotificationItem[] = [];
 
-  // 1. Gerbang Dokumen KTP & KK untuk Presensi
-  if (currentUserDocumentVerification && !currentUserDocumentVerification.isCompleteAndValidated) {
+  // 1. Gerbang Dokumen KTP & KK untuk Presensi (dilewati untuk karyawan bebas presensi)
+  if (
+    !currentUser.attendanceExempt &&
+    currentUserDocumentVerification &&
+    !currentUserDocumentVerification.isCompleteAndValidated
+  ) {
     const hasRejection =
       currentUserDocumentVerification.ktpStatus === 'Ditolak' ||
       currentUserDocumentVerification.kkStatus === 'Ditolak';
@@ -260,7 +264,7 @@ export function HomeNotificationPanel({
       actionLabel: 'Buka Pengaturan',
       onAction: onNavigateToSettings,
     });
-  } else if (todayAttendanceAvailability) {
+  } else if (todayAttendanceAvailability && !todayAttendanceAvailability.attendanceExempt) {
     // 2. Gerbang Jadwal / Jam Masuk / Reminder Pulang
     if (
       !todayAttendanceAvailability.hasClockedIn &&

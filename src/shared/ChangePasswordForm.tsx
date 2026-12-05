@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 
@@ -28,6 +28,14 @@ export function ChangePasswordForm({
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [pwdSuccess, setPwdSuccess] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
+  const successTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!disabled) return;
@@ -58,7 +66,8 @@ export function ChangePasswordForm({
     setPwdSuccess(true);
     setNewPwd('');
     setConfirmPwd('');
-    window.setTimeout(() => {
+    if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
+    successTimerRef.current = window.setTimeout(() => {
       setPwdSuccess(false);
       onSuccess?.();
     }, 1000);

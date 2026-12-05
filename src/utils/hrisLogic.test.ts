@@ -67,6 +67,7 @@ import {
   evaluateEmployeeLoginAccess,
   evaluateEmployeeDeletion,
   UNREGISTERED_ACCOUNT_NOTICE,
+  ATTENDANCE_EXEMPT_NOTICE,
 } from './hrisLogic';
 import type { ShiftSwapValidationInput } from './hrisLogic';
 import {
@@ -1619,6 +1620,43 @@ test('isAllowedTodoAttachmentFile and safeTodoMediaUrl reject HTML/SVG/script pa
     'todos/user-123/task_1_laporan.pdf'
   );
   assert.equal(safeTodoMediaUrl('todos/user-123/xss.svg', 'image'), null);
+});
+
+test('karyawan bebas presensi: absen diblokir dengan pesan jelas dan gaji dibayar penuh', () => {
+  const availability = evaluateAttendanceAvailability({
+    uid: 'hrd-1',
+    division: 'HRD',
+    isoDate: '2026-09-10',
+    timeFull: '08:00:00',
+    schedules: [],
+    attendanceExempt: true,
+  });
+  assert.equal(availability.attendanceExempt, true);
+  assert.equal(availability.canClockIn, false);
+  assert.equal(availability.canClockOut, false);
+  assert.equal(availability.clockInBlockReason, ATTENDANCE_EXEMPT_NOTICE);
+  assert.equal(availability.clockOutBlockReason, ATTENDANCE_EXEMPT_NOTICE);
+
+  const slip = calculatePayslip(
+    {
+      uid: 'hrd-1',
+      baseSalary: 8_500_000,
+      positionAllowance: 1_500_000,
+      mealTransportAllowance: 1_000_000,
+      attendanceExempt: true,
+    } as Employee,
+    '2026-09',
+    'September 2026',
+    [],
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS
+  );
+  // Tanpa catatan absensi pun gaji pokok & tunjangan dibayar penuh.
+  assert.equal(slip.attendanceDays, slip.workDaysTarget);
+  assert.equal(slip.earnedBasePay, 8_500_000);
+  assert.equal(slip.earnedPositionAllowance, 1_500_000);
+  assert.equal(slip.earnedMealAllowance, 1_000_000);
 });
 
 // ---------------------------------------------------------------------------

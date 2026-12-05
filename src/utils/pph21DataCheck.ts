@@ -77,12 +77,15 @@ export function checkEmployeeData(emp: Employee): DataGapKey[] {
   if (!marital) gaps.push('statusKawin');
   if (!emp.familyVerifiedAt) gaps.push('keluargaBelumDiverifikasi');
 
-  if (!emp.ptkpStatus) gaps.push('ptkp');
-  else if (marital && (emp.ptkpScheme ?? 'otomatis') === 'otomatis') {
-    // Wanita menikah bisa memilih MT (PTKP TK) walau berstatus Menikah, jadi tidak
-    // dibandingkan agar tidak muncul selisih palsu.
-    if (!(marital === 'Menikah' && emp.gender === 'Perempuan')) {
-      if (emp.ptkpStatus !== derivePtkpStatus(marital, countDependents(emp))) gaps.push('ptkpBeda');
+  // Skema K/TK/MT menurunkan PTKP tanpa perlu ptkpStatus manual.
+  if ((emp.ptkpScheme ?? 'otomatis') === 'otomatis') {
+    if (!emp.ptkpStatus) gaps.push('ptkp');
+    else if (marital) {
+      // Wanita menikah bisa memilih MT (PTKP TK) walau berstatus Menikah, jadi tidak
+      // dibandingkan agar tidak muncul selisih palsu.
+      if (!(marital === 'Menikah' && emp.gender === 'Perempuan')) {
+        if (emp.ptkpStatus !== derivePtkpStatus(marital, countDependents(emp))) gaps.push('ptkpBeda');
+      }
     }
   }
 

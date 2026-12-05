@@ -71,6 +71,11 @@ export function ResetPasswordView() {
           // ignore
         }
       })
+      .catch((err) => {
+        if (!cancelled) {
+          setTokenError(err instanceof Error ? err.message : 'Gagal memverifikasi tautan reset.');
+        }
+      })
       .finally(() => {
         if (!cancelled) setVerifyingToken(false);
       });

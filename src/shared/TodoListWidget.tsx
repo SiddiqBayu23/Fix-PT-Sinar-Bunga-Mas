@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Calendar,
@@ -54,6 +55,9 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
   const [newTitle, setNewTitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newAssigneeUid, setNewAssigneeUid] = useState('');
+  const [assigneeQuery, setAssigneeQuery] = useState('');
+  const [assigneeDivision, setAssigneeDivision] = useState('ALL');
+  const [assigneeListOpen, setAssigneeListOpen] = useState(false);
   const [newDueDate, setNewDueDate] = useState(wibNow.isoDate);
   const [newReportTypes, setNewReportTypes] = useState<ReportType[]>(['gambar']);
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -72,6 +76,24 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
 
   const canCreateTask = role === 'supervisor' || role === 'hrd';
 
+  /**
+   * Buka form tugas baru dengan state bersih. Tanpa ini, isian dan pesan error
+   * dari percobaan sebelumnya ikut muncul lagi saat pop-up dibuka.
+   */
+  const openCreateModal = () => {
+    setNewTitle('');
+    setNewDescription('');
+    setNewAssigneeUid('');
+    setAssigneeQuery('');
+    setAssigneeDivision('ALL');
+    setAssigneeListOpen(false);
+    setNewDueDate(wibNow.isoDate);
+    setNewReportTypes(['gambar']);
+    setCreateError(null);
+    setCreateSubmitting(false);
+    setShowCreateModal(true);
+  };
+
   // Subordinate employees list for assignment
   const assignableEmployees = useMemo(() => {
     return employees.filter((emp) => {
@@ -83,6 +105,37 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
       return false;
     });
   }, [employees, role, currentUser]);
+
+  /** Karyawan yang sudah dipilih sebagai penanggung jawab (null bila belum). */
+  const selectedAssignee = useMemo(
+    () => assignableEmployees.find((emp) => emp.uid === newAssigneeUid) ?? null,
+    [assignableEmployees, newAssigneeUid]
+  );
+
+  /** Daftar divisi yang ada di antara karyawan yang boleh ditugaskan. */
+  const assigneeDivisions = useMemo(
+    () => Array.from(new Set(assignableEmployees.map((emp) => emp.division))).sort(),
+    [assignableEmployees]
+  );
+
+  /** Hasil pencarian nama/NIK yang sudah disaring filter divisi. */
+  const filteredAssignees = useMemo(() => {
+    const q = assigneeQuery.trim().toLowerCase();
+    return assignableEmployees.filter((emp) => {
+      if (assigneeDivision !== 'ALL' && emp.division !== assigneeDivision) return false;
+      if (!q) return true;
+      return [emp.name, emp.nik, emp.division, emp.position]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [assignableEmployees, assigneeDivision, assigneeQuery]);
+
+  const chooseAssignee = (uid: string) => {
+    setNewAssigneeUid(uid);
+    setAssigneeQuery('');
+    setAssigneeListOpen(false);
+  };
 
   // Scope tasks by role first so both filter list and tab counters stay consistent
   const scopedTodos = useMemo(() => {
@@ -161,6 +214,9 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
       setNewTitle('');
       setNewDescription('');
       setNewAssigneeUid('');
+    setAssigneeQuery('');
+    setAssigneeDivision('ALL');
+    setAssigneeListOpen(false);
       onShowToast?.(`Tugas "${newTitle.trim()}" berhasil dibuat untuk ${assignee.name}.`);
     } catch {
       setCreateError('Gagal membuat tugas. Coba beberapa saat lagi.');
@@ -292,6 +348,31 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
     }
     onShowToast?.(`${res.deleted} tugas berhasil dihapus.`);
   };
+  // ------------------------------------------------------------------ pop-up
+  // Modal dipindahkan ke document.body lewat portal: kartu induk memakai
+  // `bg-white` yang di index.css diberi backdrop-filter, dan backdrop-filter
+  // membuat containing block baru sehingga `position: fixed` di dalamnya tidak
+  // menutup layar (pop-up tampak nyangkut di dalam kartu). Portal juga menjaga
+  // modal tetap di atas header & navbar bawah.
+  const anyModalOpen =
+    showCreateModal || Boolean(selectedTaskForReport) || Boolean(selectedTaskForReview);
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setShowCreateModal(false);
+      setSelectedTaskForReport(null);
+      setSelectedTaskForReview(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [anyModalOpen]);
+
   return (
     <section className="rounded-3xl bg-white border border-slate-200/80 shadow-[0_6px_24px_rgba(11,36,83,0.06)] p-5 sm:p-6 space-y-5">
       {/* Header bar */}
@@ -327,7 +408,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
             )}
             <button
               type="button"
-              onClick={() => setShowCreateModal(true)}
+              onClick={openCreateModal}
               className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#0B2453] to-[#153B7F] hover:brightness-110 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4 text-[#F4CE6A]" />
@@ -543,13 +624,13 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
       )}
 
       {/* MODAL 1: Buat Tugas Baru (Supervisor / Admin) */}
-      {showCreateModal && (
+      {showCreateModal && createPortal(
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden space-y-4 my-8">
+          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] space-y-4 my-4">
             <div className="bg-gradient-to-r from-[#0B2453] to-[#143B80] p-5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-2 h-5 rounded-full bg-[#F4CE6A]" />
@@ -600,24 +681,101 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                 />
               </div>
 
-              {/* Siapa yang harus mengerjakan? */}
+              {/* Siapa yang harus mengerjakan? — pencarian nama + filter divisi */}
               <div>
                 <label className="block text-xs font-bold text-[#0B2453] mb-1">
                   2. Siapa yang harus mengerjakan? (Penanggung Jawab) *
                 </label>
-                <select
-                  value={newAssigneeUid}
-                  onChange={(e) => setNewAssigneeUid(e.target.value)}
-                  className="w-full h-10 rounded-xl border border-slate-300 px-3 text-xs font-semibold bg-white focus:border-[#0B2453] focus:ring-1 focus:ring-[#0B2453]"
-                  required
-                >
-                  <option value="">-- Pilih Karyawan Penanggung Jawab --</option>
-                  {assignableEmployees.map((emp) => (
-                    <option key={emp.uid} value={emp.uid}>
-                      {emp.name} ({emp.nik}) - Divisi: {emp.division} ({emp.position})
-                    </option>
-                  ))}
-                </select>
+
+                {selectedAssignee && !assigneeListOpen ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-[#0B2453] truncate">
+                        {selectedAssignee.name}{' '}
+                        <span className="font-semibold text-slate-500">
+                          ({selectedAssignee.nik})
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-[#0B2453] text-white px-2 py-0.5 text-[10px] font-extrabold">
+                          {selectedAssignee.division}
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          {selectedAssignee.position}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAssigneeListOpen(true);
+                        setAssigneeQuery('');
+                      }}
+                      className="shrink-0 text-[11px] font-extrabold text-[#0B2453] underline cursor-pointer"
+                    >
+                      Ganti
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={assigneeQuery}
+                        onChange={(e) => setAssigneeQuery(e.target.value)}
+                        placeholder="Cari nama karyawan atau NIK..."
+                        className="flex-1 h-10 rounded-xl border border-slate-300 px-3 text-xs focus:border-[#0B2453] focus:ring-1 focus:ring-[#0B2453]"
+                      />
+                      <select
+                        value={assigneeDivision}
+                        onChange={(e) => setAssigneeDivision(e.target.value)}
+                        aria-label="Filter divisi penanggung jawab"
+                        className="h-10 rounded-xl border border-slate-300 px-3 text-xs font-semibold bg-white sm:w-48 focus:border-[#0B2453] focus:ring-1 focus:ring-[#0B2453]"
+                      >
+                        <option value="ALL">Semua Divisi</option>
+                        {assigneeDivisions.map((div) => (
+                          <option key={div} value={div}>
+                            {div}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 divide-y divide-slate-100">
+                      {filteredAssignees.length === 0 ? (
+                        <p className="px-3 py-3 text-[11px] text-slate-500">
+                          Tidak ada karyawan yang cocok dengan pencarian.
+                        </p>
+                      ) : (
+                        filteredAssignees.map((emp) => (
+                          <button
+                            key={emp.uid}
+                            type="button"
+                            onClick={() => chooseAssignee(emp.uid)}
+                            className="w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#EEF3FA] transition-colors cursor-pointer"
+                          >
+                            <span className="min-w-0">
+                              <span className="block text-xs font-bold text-[#0B2453] truncate">
+                                {emp.name}{' '}
+                                <span className="font-semibold text-slate-400">({emp.nik})</span>
+                              </span>
+                              <span className="block text-[11px] text-slate-500 truncate">
+                                {emp.position}
+                              </span>
+                            </span>
+                            <span className="shrink-0 rounded-full bg-[#EEF3FA] border border-[#D6E2F5] text-[#0B2453] px-2 py-0.5 text-[10px] font-extrabold">
+                              {emp.division}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-500">
+                      {filteredAssignees.length} karyawan ditampilkan
+                      {assigneeDivision !== 'ALL' ? ` \u00b7 divisi ${assigneeDivision}` : ''}.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Tanggal berapa? */}
@@ -701,17 +859,18 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL 2: Kirim Laporan Tugas (Karyawan) */}
-      {selectedTaskForReport && (
+      {selectedTaskForReport && createPortal(
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden space-y-4 my-8">
+          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] space-y-4 my-4">
             <div className="bg-gradient-to-r from-emerald-800 to-teal-800 p-5 text-white flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold">Kirim Laporan Pengerjaan Tugas</h3>
@@ -759,11 +918,11 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) =>
-                        readAttachment(e.target.files?.[0], 'image', (value) =>
-                          setReportPhoto(value)
-                        )
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        readAttachment(file, 'image', (value) => setReportPhoto(value));
+                      }}
                       className="hidden"
                     />
                   </label>
@@ -796,11 +955,11 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                     <input
                       type="file"
                       accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg"
-                      onChange={(e) =>
-                        readAttachment(e.target.files?.[0], 'document', (value) =>
-                          setReportDocument(value)
-                        )
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        readAttachment(file, 'document', (value) => setReportDocument(value));
+                      }}
                       className="hidden"
                     />
                   </label>
@@ -841,17 +1000,18 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL 3: Review Laporan Tugas (Supervisor & Admin) */}
-      {selectedTaskForReview && (
+      {selectedTaskForReview && createPortal(
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden space-y-4 my-8">
+          <div className="rounded-3xl bg-white w-full max-w-lg shadow-2xl border border-slate-200 overflow-y-auto overscroll-contain max-h-[calc(100dvh-2rem)] space-y-4 my-4">
             <div className="bg-gradient-to-r from-[#0B2453] to-[#143B80] p-5 text-white flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold">Review &amp; Validasi Laporan Tim</h3>
@@ -962,7 +1122,8 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </section>
   );
@@ -974,13 +1135,11 @@ function TodoReviewPhotoPreview({ src, name }: { src: string; name?: string }) {
     <div className="space-y-1.5">
       <div className="text-[11px] font-bold text-slate-700">Bukti Gambar / Foto:</div>
       {resolved ? (
-        <a href={resolved} target="_blank" rel="noopener noreferrer" className="block">
-          <img
-            src={resolved}
-            alt="Bukti Gambar Pengerjaan"
-            className="max-h-48 rounded-xl object-contain border border-slate-200 bg-white"
-          />
-        </a>
+        <img
+          src={resolved}
+          alt="Bukti Gambar Pengerjaan"
+          className="max-h-48 rounded-xl object-contain border border-slate-200 bg-white"
+        />
       ) : (
         <div className="h-24 rounded-xl border border-dashed border-slate-200 bg-white flex items-center justify-center text-[11px] text-slate-400">
           Memuat foto bukti...

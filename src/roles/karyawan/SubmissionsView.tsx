@@ -69,7 +69,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
   const [peerBusyId, setPeerBusyId] = useState<string | null>(null);
   const shiftSwapFormRef = useRef<HTMLElement | null>(null);
 
-  const [exDate, setExDate] = useState('2026-12-31');
+  const [exDate, setExDate] = useState(() => wibNow.isoDate);
   const [exReason, setExReason] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
@@ -740,7 +740,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   type="date"
                   disabled={!canCurrentDivisionSwapShift}
                   value={swDate}
-                  onChange={(e) => setSwDate(e.target.value)}
+                  onChange={(e) => {
+                    setSwDate(e.target.value);
+                    setSwTargetUid('');
+                  }}
                   className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                 />
               </div>
@@ -854,7 +857,10 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   </h2>
                 </div>
                 <div className="space-y-3">
-                  {incomingShiftSwaps.map((item) => (
+                  {incomingShiftSwaps.map((item) => {
+                    const finalStatus =
+                      item.status !== 'Menunggu' ? item.status : item.peerStatus;
+                    return (
                     <div
                       key={item.id}
                       className="rounded-2xl border border-amber-200 bg-white p-4 space-y-2 shadow-2xs"
@@ -871,16 +877,16 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                         </div>
                         <span
                           className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                            item.peerStatus === 'Disetujui'
+                            finalStatus === 'Disetujui'
                               ? 'bg-emerald-100 text-emerald-800'
-                              : item.peerStatus === 'Ditolak'
+                              : finalStatus === 'Ditolak'
                                 ? 'bg-rose-100 text-rose-800'
                                 : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {item.peerStatus === 'Disetujui'
+                          {finalStatus === 'Disetujui'
                             ? 'Anda Setujui'
-                            : item.peerStatus === 'Ditolak'
+                            : finalStatus === 'Ditolak'
                               ? 'Anda Tolak'
                               : 'Menunggu Respon Anda'}
                         </span>
@@ -911,7 +917,8 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -996,6 +1003,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                   id="ex-date"
                   type="date"
                   value={exDate}
+                  min={wibNow.isoDate}
                   onChange={(e) => setExDate(e.target.value)}
                   className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm focus:border-[#0B2453] focus:outline-none"
                 />
@@ -1058,11 +1066,16 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                     </div>
 
                     <div className="space-y-2 pt-1">
+                      {currentUser.role !== 'hrd' && (
+                        <p className="text-[10px] text-slate-500">
+                          Checklist serah-terima diisi oleh Admin HRD.
+                        </p>
+                      )}
                       {ex.checklist.map((chk) => (
                         <button
                           key={chk.department}
                           type="button"
-                          disabled={ex.status !== 'Menunggu'}
+                          disabled={ex.status !== 'Menunggu' || currentUser.role !== 'hrd'}
                           onClick={() => void toggleExitChecklistItem(ex.id, chk.department)}
                           className="w-full text-left rounded-xl bg-white border border-slate-200 px-3 py-2.5 flex items-center gap-2.5 hover:border-[#0B2453]/30 disabled:opacity-70 transition-colors cursor-pointer"
                         >

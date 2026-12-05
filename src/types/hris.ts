@@ -231,6 +231,7 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'shiftCode'
     | 'supervisorUid'
     | 'active'
+    | 'attendanceExempt'
     | 'photoUrl'
     | 'joinDate'
     | 'contractType'
@@ -279,6 +280,11 @@ export interface Employee extends EmployeePersonalData {
   mealTransportAllowance: number;
   leaveQuota: number;
   active: boolean;
+  /**
+   * true = karyawan ini tidak diwajibkan presensi (bebas absen), mis. Admin HRD
+   * atau staf kantor. Menu Presensi disembunyikan dan gaji dibayar penuh.
+   */
+  attendanceExempt?: boolean;
   /**
    * Foto profil persegi (data URL hasil crop 1:1, mis. `data:image/jpeg;base64,...`).
    * Diperbarui oleh pemilik akun lewat menu Pengaturan; '' bila belum diatur.

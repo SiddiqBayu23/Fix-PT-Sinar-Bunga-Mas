@@ -60,13 +60,11 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
     wibNow,
   } = useHris();
 
-  if (!currentUser || currentUser.role !== 'hrd') return null;
-
   const mergedPayroll = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
   const savedInv = mergedPayroll.invoiceSettings ?? DEFAULT_INVOICE_SETTINGS;
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);
@@ -132,6 +130,8 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
     if (branchFilter === 'ALL') return invoiceSummary.lines;
     return invoiceSummary.lines.filter((l) => l.workBranch === branchFilter);
   }, [invoiceSummary.lines, branchFilter]);
+
+  if (!currentUser || currentUser.role !== 'hrd') return null;
 
   const handleSaveInvoiceSettings = async (e: React.FormEvent) => {
     e.preventDefault();

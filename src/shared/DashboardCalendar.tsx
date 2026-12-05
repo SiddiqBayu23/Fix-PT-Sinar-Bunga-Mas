@@ -37,7 +37,7 @@ interface DashboardCalendarProps {
 }
 
 export function DashboardCalendar({ role, onSelectTodoTask }: DashboardCalendarProps) {
-  const { currentUser, employees, leaves, schedules, todos, wibNow } = useHris();
+  const { currentUser, employees, leaves, todos, wibNow } = useHris();
 
   // Selected viewing month/year
   const [viewYear, setViewYear] = useState(wibNow.year);

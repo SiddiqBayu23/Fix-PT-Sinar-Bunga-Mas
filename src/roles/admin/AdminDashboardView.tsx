@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import type { MainTab } from '../../types/hris';
+import type { EmployeePeriodIncome } from '../../types/hris';
+import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
 import {
   calculatePayslip,
   formatDuration,
@@ -80,6 +82,21 @@ export function AdminDashboardView({
   const [syncError, setSyncError] = useState<string | null>(null);
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [directoryDivision, setDirectoryDivision] = useState<string>('ALL');
+  const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    loadPeriodIncomes(wibNow.periodKey)
+      .then((rows) => {
+        if (active) setPeriodIncomes(rows);
+      })
+      .catch(() => {
+        if (active) setPeriodIncomes([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [wibNow.periodKey]);
 
   const todayAttendance = useMemo(
     () => attendance.filter((a) => a.date === wibNow.isoDate),
@@ -116,7 +133,8 @@ export function AdminDashboardView({
         overtimes,
         payslipComponents,
         payrollSettings,
-        userPayrollConfigs[emp.uid]
+        userPayrollConfigs[emp.uid],
+        periodIncomes
       );
       return sum + slip.netPay;
     }, 0);
@@ -127,6 +145,7 @@ export function AdminDashboardView({
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    periodIncomes,
     wibNow.periodKey,
     wibNow.periodLabel,
   ]);
@@ -344,6 +363,8 @@ export function AdminDashboardView({
               <FileSpreadsheet className="w-4 h-4 text-[#F3CA62]" />
               <span>Export Semua</span>
             </button>
+            {!todayAttendanceAvailability?.attendanceExempt && (
+              <>
             <button
               type="button"
               disabled={!adminCanClockIn}
@@ -378,6 +399,8 @@ export function AdminDashboardView({
               <Camera className={`w-4 h-4 ${adminCanClockOut ? 'text-amber-300' : 'text-slate-400'}`} />
               <span>{adminHasClockedOut ? 'Sudah Pulang' : 'Absen Pulang'}</span>
             </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => onOpenHrdSubTab('lokasi')}

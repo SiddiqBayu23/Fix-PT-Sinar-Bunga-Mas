@@ -112,6 +112,7 @@ export function HrdView({
     reviewExitClearance,
     isFirebaseSynced,
     deleteEmployee,
+    updateEmployeeProfile,
     shiftTemplateFor,
   } = useHris();
 
@@ -134,6 +135,7 @@ export function HrdView({
   const [deleteTarget, setDeleteTarget] = useState<(typeof employees)[number] | null>(null);
   const [deletingEmployee, setDeletingEmployee] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [exemptBusyUid, setExemptBusyUid] = useState<string | null>(null);
 
   // Tombol akses cepat karyawan mengisi kolom pencarian tabel data karyawan.
   useEffect(() => {
@@ -145,6 +147,29 @@ export function HrdView({
   const showToast = (msg: string) => {
     setNotice(msg);
     window.setTimeout(() => setNotice(null), 2800);
+  };
+
+  /** Menandai karyawan sebagai bebas presensi (tidak perlu absen) atau mewajibkannya kembali. */
+  const toggleAttendanceExempt = async (emp: (typeof employees)[number]) => {
+    if (exemptBusyUid) return;
+    setExemptBusyUid(emp.uid);
+    try {
+      const next = !emp.attendanceExempt;
+      await updateEmployeeProfile(emp.uid, { attendanceExempt: next });
+      showToast(
+        next
+          ? `${emp.name} ditandai bebas presensi (tidak perlu absen).`
+          : `${emp.name} kembali diwajibkan presensi.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal mengubah status presensi karyawan.'
+      );
+    } finally {
+      setExemptBusyUid(null);
+    }
   };
 
   const filteredEmployees = useMemo(() => {
@@ -175,8 +200,6 @@ export function HrdView({
   );
   const activeSupervisorUid = panelSupervisorUid || supervisors[0]?.uid || '';
 
-  if (!currentUser || currentUser.role !== 'hrd') return null;
-
   const pendingLeaves = leaves.filter((l) => l.status === 'Menunggu');
   const pendingOvertimes = overtimes.filter((o) => o.status === 'Menunggu');
   const pendingSwaps = shiftSwaps.filter((s) => s.status === 'Menunggu');
@@ -196,6 +219,8 @@ export function HrdView({
     [employees, employeeDocuments, employeeDocumentMeta]
   );
   const presentToday = attendance.filter((a) => a.date === wibNow.isoDate).length;
+
+  if (!currentUser || currentUser.role !== 'hrd') return null;
 
   const handleConfirmDeleteEmployee = async () => {
     if (!deleteTarget || deletingEmployee) return;
@@ -798,7 +823,7 @@ export function HrdView({
           )}
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1080px] text-left text-xs sm:text-sm">
+            <table className="w-full min-w-[1200px] text-left text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500 font-bold">
                   <th className="py-2.5 px-3">NIK</th>
@@ -807,6 +832,7 @@ export function HrdView({
                   <th className="py-2.5 px-3">Peran</th>
                   <th className="py-2.5 px-3">Atasan Langsung</th>
                   <th className="py-2.5 px-3">Shift</th>
+                  <th className="py-2.5 px-3">Absensi</th>
                   <th className="py-2.5 px-3 text-center">Kuota Izin</th>
                   <th className="py-2.5 px-3">Status Akun</th>
                   <th className="py-2.5 px-3">Kontrak</th>
@@ -872,6 +898,34 @@ export function HrdView({
                         {shiftTemplateFor(emp.shiftCode, emp.division).startTime}–
                         {shiftTemplateFor(emp.shiftCode, emp.division).endTime}
                       </div>
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={exemptBusyUid === emp.uid}
+                        onClick={() => void toggleAttendanceExempt(emp)}
+                        title={
+                          emp.attendanceExempt
+                            ? 'Klik untuk mewajibkan presensi kembali'
+                            : 'Klik agar karyawan ini tidak perlu absen'
+                        }
+                        className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[10px] font-extrabold border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          emp.attendanceExempt
+                            ? 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-[#C69214] hover:text-[#0B2453]'
+                        }`}
+                      >
+                        {emp.attendanceExempt ? (
+                          <ShieldCheck className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        {exemptBusyUid === emp.uid
+                          ? 'Menyimpan…'
+                          : emp.attendanceExempt
+                            ? 'Bebas Absen'
+                            : 'Wajib Absen'}
+                      </button>
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap text-center">
                       <span className="font-mono font-bold text-slate-900">

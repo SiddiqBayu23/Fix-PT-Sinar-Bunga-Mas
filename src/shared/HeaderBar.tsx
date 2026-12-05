@@ -16,6 +16,7 @@ import type { MainTab } from '../types/hris';
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { SbumBadgeIcon } from './SbumLogo';
 import { useSlidingIndicator } from './useSlidingIndicator';
+import { isTabHiddenForExempt } from './navVisibility';
 
 interface HeaderBarProps {
   activeTab: MainTab;
@@ -83,7 +84,11 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
               />
             )}
             {DESKTOP_NAV.filter(
-              (item) => item.id !== 'hrd' || currentUser.role === 'hrd' || currentUser.role === 'supervisor'
+              (item) =>
+                (item.id !== 'hrd' ||
+                  currentUser.role === 'hrd' ||
+                  currentUser.role === 'supervisor') &&
+                !isTabHiddenForExempt(item.id, currentUser.attendanceExempt)
             ).map((item) => {
               const isActive = activeTab === item.id;
               const displayLabel =

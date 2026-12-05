@@ -97,6 +97,8 @@ export function AssistedAttendancePanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraRequestRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [search, setSearch] = useState('');
   const [selectedUid, setSelectedUid] = useState('');
@@ -112,6 +114,7 @@ export function AssistedAttendancePanel({
   const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
 
   const stopCamera = () => {
+    cameraRequestRef.current += 1;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -123,9 +126,13 @@ export function AssistedAttendancePanel({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      cameraRequestRef.current += 1;
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
     };
   }, []);
@@ -196,21 +203,33 @@ export function AssistedAttendancePanel({
       setCameraError('Perangkat/browser ini tidak mendukung kamera langsung. Gunakan unggah foto.');
       return;
     }
+    const requestId = cameraRequestRef.current + 1;
+    cameraRequestRef.current = requestId;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       });
+      if (!mountedRef.current || requestId !== cameraRequestRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
       streamRef.current = stream;
       setCameraOpen(true);
       window.setTimeout(() => {
+        if (!mountedRef.current || requestId !== cameraRequestRef.current) return;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           void videoRef.current.play().catch(() => {});
         }
       }, 60);
     } catch {
-      setCameraError('Izin kamera ditolak atau kamera tidak tersedia. Gunakan unggah foto.');
+      if (requestId === cameraRequestRef.current) {
+        setCameraError('Izin kamera ditolak atau kamera tidak tersedia. Gunakan unggah foto.');
+      }
     }
   };
 

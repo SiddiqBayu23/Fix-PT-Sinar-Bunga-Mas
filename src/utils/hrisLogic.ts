@@ -1949,7 +1949,7 @@ export function calculatePayslip(
   const payoutStatus: EmployeePayoutStatus = userConfig?.payoutStatus ?? 'active';
   const isHeldOrCancelled = payoutStatus === 'resign_hold' || payoutStatus === 'batal_join';
 
-  const attendanceDays = empAttendance.length;
+  const attendanceDays = employee.attendanceExempt ? workDaysTarget : empAttendance.length;
   const dailyBaseRate = Math.round(employee.baseSalary / workDaysTarget);
   const dailyTotalRate = Math.round(
     (employee.baseSalary + employee.positionAllowance + employee.mealTransportAllowance) /
@@ -2062,7 +2062,12 @@ export function calculatePayslip(
   }
   const periodIncomeRows = isHeldOrCancelled
     ? []
-    : periodIncomes.filter((item) => item.uid === employee.uid && Number(item.amount) > 0);
+    : periodIncomes.filter(
+        (item) =>
+          item.uid === employee.uid &&
+          item.periodKey === periodKey &&
+          Number(item.amount) > 0
+      );
   const periodIncomeTotal = periodIncomeRows.reduce((sum, item) => sum + Math.round(Number(item.amount)), 0);
   periodIncomeRows.forEach((item) => {
     earnings.push({
@@ -2084,7 +2089,9 @@ export function calculatePayslip(
   const pph21Ptkp = pph21Result.ptkp;
   const pph21Ter = pph21Result.category;
   const pph21Method = pph21Result.method;
-  const pph21 = hasActivity ? Math.round(pph21Result.amount) : 0;
+  // THR/bonus tetap objek PPh 21 walau tidak ada absen/lembur pada periode itu.
+  const hasTaxableIncome = hasActivity || periodIncomeTotal > 0;
+  const pph21 = hasTaxableIncome ? Math.round(pph21Result.amount) : 0;
 
   const deductions: PayslipLineItem[] = [];
   if (bpjsKesehatan > 0) {
@@ -3048,6 +3055,10 @@ export function evaluateEmployeeDeletion(params: {
 export const NO_SCHEDULE_ATTENDANCE_NOTICE =
   'Anda belum memiliki jadwal masuk kerja hari ini. Jadwal harus diinput oleh Supervisor atau Admin HRD terlebih dahulu.';
 
+/** Ditampilkan untuk karyawan yang ditandai "bebas presensi" oleh Admin HRD. */
+export const ATTENDANCE_EXEMPT_NOTICE =
+  'Anda tidak diwajibkan melakukan presensi (bebas absen). Hubungi Admin HRD bila status ini perlu diubah.';
+
 export interface AttendanceWindowInfo {
   inOpensAt: string;
   inClosesAt: string;
@@ -3173,6 +3184,8 @@ export interface AttendanceAvailability {
   canClockOut: boolean;
   clockInBlockReason: string | null;
   clockOutBlockReason: string | null;
+  /** true = karyawan bebas presensi (tidak diwajibkan absen). */
+  attendanceExempt: boolean;
 }
 
 /**
@@ -3194,6 +3207,8 @@ export function evaluateAttendanceAvailability(params: {
   approvedLeave?: LeaveRequest | null;
   active?: boolean;
   documentVerification?: DocumentVerificationSummary | null;
+  /** true = karyawan bebas presensi; absen masuk/pulang selalu diblokir dengan pesan informatif. */
+  attendanceExempt?: boolean;
 }): AttendanceAvailability {
   const {
     uid,
@@ -3206,6 +3221,7 @@ export function evaluateAttendanceAvailability(params: {
     approvedLeave = null,
     active = true,
     documentVerification = null,
+    attendanceExempt = false,
   } = params;
 
   const rawTodaySchedule =
@@ -3251,7 +3267,9 @@ export function evaluateAttendanceAvailability(params: {
 
   const clockInGate: ClockGateResult = !active
     ? { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' }
-    : docsBlocked
+    : attendanceExempt
+      ? { ok: false, error: ATTENDANCE_EXEMPT_NOTICE }
+      : docsBlocked
       ? {
           ok: false,
           error:
@@ -3274,7 +3292,9 @@ export function evaluateAttendanceAvailability(params: {
 
   const clockOutGate: ClockGateResult = !active
     ? { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' }
-    : approvedLeave
+    : attendanceExempt
+      ? { ok: false, error: ATTENDANCE_EXEMPT_NOTICE }
+      : approvedLeave
       ? {
           ok: false,
           error: `Anda tercatat ${approvedLeave.type} disetujui (${approvedLeave.startDate} s/d ${approvedLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
@@ -3286,25 +3306,41 @@ export function evaluateAttendanceAvailability(params: {
           : validateClockOut(timeFull, outShiftCode, outRule);
 
   const canClockIn =
-    active && !docsBlocked && !approvedLeave && hasSchedule && !hasClockedIn && clockInGate.ok;
+    active &&
+    !attendanceExempt &&
+    !docsBlocked &&
+    !approvedLeave &&
+    hasSchedule &&
+    !hasClockedIn &&
+    clockInGate.ok;
   const canClockOut =
-    active && !approvedLeave && hasSchedule && hasClockedIn && !hasClockedOut && clockOutGate.ok;
+    active &&
+    !attendanceExempt &&
+    !approvedLeave &&
+    hasSchedule &&
+    hasClockedIn &&
+    !hasClockedOut &&
+    clockOutGate.ok;
 
-  const clockInBlockReason = canClockIn
-    ? null
-    : hasClockedIn
-      ? 'Anda sudah melakukan Absen Masuk hari ini.'
-      : !clockInGate.ok
-        ? clockInGate.error
-        : NO_SCHEDULE_ATTENDANCE_NOTICE;
+  const clockInBlockReason = attendanceExempt
+    ? ATTENDANCE_EXEMPT_NOTICE
+    : canClockIn
+      ? null
+      : hasClockedIn
+        ? 'Anda sudah melakukan Absen Masuk hari ini.'
+        : !clockInGate.ok
+          ? clockInGate.error
+          : NO_SCHEDULE_ATTENDANCE_NOTICE;
 
-  const clockOutBlockReason = canClockOut
-    ? null
-    : hasClockedOut
-      ? 'Anda sudah melakukan Absen Pulang hari ini.'
-      : !clockOutGate.ok
-        ? clockOutGate.error
-        : NO_SCHEDULE_ATTENDANCE_NOTICE;
+  const clockOutBlockReason = attendanceExempt
+    ? ATTENDANCE_EXEMPT_NOTICE
+    : canClockOut
+      ? null
+      : hasClockedOut
+        ? 'Anda sudah melakukan Absen Pulang hari ini.'
+        : !clockOutGate.ok
+          ? clockOutGate.error
+          : NO_SCHEDULE_ATTENDANCE_NOTICE;
 
   return {
     todaySchedule,
@@ -3321,6 +3357,7 @@ export function evaluateAttendanceAvailability(params: {
     canClockOut,
     clockInBlockReason,
     clockOutBlockReason,
+    attendanceExempt,
   };
 }
 
