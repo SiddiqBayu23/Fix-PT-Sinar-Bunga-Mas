@@ -1,0 +1,35 @@
+# Backup R2 -> Google Drive untuk foto presensi.
+# Pola aman: copy objek berumur >= 24 jam (tidak menghapus R2), baru hapus objek
+# berumur >= 30 hari setelah ter-copy — shift malam (22:00-06:00) dan validasi HRD
+# beberapa hari kemudian tidak kehilangan foto.
+name: Nightly Backup R2 Attendance to Google Drive
+
+on:
+  schedule:
+    # 18:00 UTC = 01:00 WIB (setiap hari)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup-attendance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup rclone
+        uses: AnimMouse/setup-rclone@v1
+        with:
+          rclone_config: ${{ secrets.RCLONE_CONFIG }}
+
+      - name: Salin arsip foto presensi (umur >= 24 jam) ke Google Drive
+        run: |
+          TANGGAL=$(TZ="Asia/Jakarta" date -d "yesterday" +"%Y/%m/%d")
+          rclone copy r2:sbe-hris-media/attendance gdrive:SBUM_HRIS_Backup/attendance/$TANGGAL \
+            --min-age 24h --max-age 48h --transfers=8 --checkers=16 --stats=30s
+
+      - name: Salin dokumen permanen (profiles & documents) secara inkremental
+        run: |
+          rclone sync r2:sbe-hris-media/profiles gdrive:SBUM_HRIS_Backup/profiles --transfers=8 --checkers=16
+          rclone sync r2:sbe-hris-media/documents gdrive:SBUM_HRIS_Backup/documents --transfers=8 --checkers=16
+
+      - name: Bersihkan foto presensi lama di R2 (umur >= 30 hari) setelah terbackup
+        run: |
+          rclone delete r2:sbe-hris-media/attendance --min-age 30d --rmdirs
