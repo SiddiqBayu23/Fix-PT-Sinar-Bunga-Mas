@@ -1,0 +1,31 @@
+# Patch untuk r2-gateway/src/index.ts
+# Tujuan: menambah endpoint publik ringan `GET /health` SEBELUM pengecekan Authorization
+# agar probe Lapis 1 (tanpa JWT user) bisa membuktikan Worker R2 hidup DAN binding
+# bucket `HRIS_BUCKET` dapat diakses secara nyata (`head` ke key non-sensitif).
+#
+# Lokasi di r2-gateway/src/index.ts (sekitar baris 317-325):
+#
+#   export default {
+#     async fetch(request: Request, env: Env): Promise<Response> {
+#       const cors = getCorsHeaders(request, env);
+#       if (request.method === 'OPTIONS') {
+#         return new Response(null, { status: 204, headers: cors });
+#       }
+# +     const url = new URL(request.url);
+# +     if (request.method === 'GET' && url.pathname === '/health') {
+# +       try {
+# +         await env.HRIS_BUCKET.head('_healthcheck_probe');
+# +         return json({ ok: true, service: 'sbe-r2-gateway', bucket: 'reachable' }, 200, cors);
+# +       } catch (err) {
+# +         return json(
+# +           { ok: false, service: 'sbe-r2-gateway', error: err instanceof Error ? err.message : 'R2 error' },
+# +           503,
+# +           cors
+# +         );
+# +       }
+# +     }
+#
+# Catatan: hapus deklarasi duplikat `const url = new URL(request.url);` di baris 340 bila
+# `url` sudah dideklarasikan di atas.
+# Setelah edit, deploy ulang dengan:
+#   cd r2-gateway && npx wrangler@3 deploy

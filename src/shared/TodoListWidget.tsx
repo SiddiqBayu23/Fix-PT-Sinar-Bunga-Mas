@@ -21,6 +21,12 @@ import {
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import { R2Image, useR2MediaUrl } from './R2Image';
+import {
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_LABEL,
+  MEDIA_RAW_MAX_BYTES,
+  compressImageForFirestore,
+} from '../utils/mediaCompression';
 import type { Division, ReportType, TodoStatus, TodoTask, UserRole } from '../types/hris';
 import {
   formatReportTypesLabel,
@@ -225,15 +231,21 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
     }
   };
 
-  /** Baca berkas bukti (gambar/dokumen) menjadi data URL, maksimal 5 MB. */
+  /** Baca berkas bukti (gambar/dokumen) menjadi data URL; gambar dikompres ke maks. 250 KB. */
   const readAttachment = (
     file: File | undefined,
     accept: 'image' | 'document',
     onLoaded: (value: { name: string; url: string } | null) => void
   ) => {
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setReportError('Ukuran file maksimal 5 MB.');
+    const isImage = accept === 'image' || file.type.startsWith('image/');
+    const sizeLimit = isImage ? MEDIA_RAW_MAX_BYTES : 5 * 1024 * 1024;
+    if (file.size > sizeLimit) {
+      setReportError(
+        isImage
+          ? `Ukuran berkas gambar maksimal 10 MB (otomatis dikompres ke maks. ${MEDIA_MAX_LABEL}).`
+          : 'Ukuran file maksimal 5 MB.'
+      );
       return;
     }
     if (!isAllowedTodoAttachmentFile(file.name, file.type, accept)) {
@@ -246,7 +258,17 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
     }
     setReportError(null);
     const reader = new FileReader();
-    reader.onload = () => onLoaded({ name: file.name, url: reader.result as string });
+    reader.onerror = () => setReportError('Berkas tidak dapat dibaca.');
+    reader.onload = () => {
+      const raw = String(reader.result ?? '');
+      if (!isImage) {
+        onLoaded({ name: file.name, url: raw });
+        return;
+      }
+      void compressImageForFirestore(raw, { maxBytes: MEDIA_MAX_BYTES, maxSide: 1280 })
+        .then((compressed) => onLoaded({ name: file.name, url: compressed }))
+        .catch(() => setReportError('Gagal mengompres gambar. Coba gambar lain.'));
+    };
     reader.readAsDataURL(file);
   };
 
@@ -914,7 +936,7 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                     <span className="text-xs font-bold text-slate-700">
                       {reportPhoto ? reportPhoto.name : 'Pilih foto/gambar bukti (JPG, PNG)'}
                     </span>
-                    <span className="text-[10px] text-slate-400 mt-0.5">Maksimal 5 MB</span>
+                    <span className="text-[10px] text-slate-400 mt-0.5">Maks. {MEDIA_MAX_LABEL} (otomatis dikompres)</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -1100,7 +1122,12 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
                 />
               </div>
 
-              <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">
+              <div className="pt-3 space-y-2 border-t border-slate-100">
+                <p className="text-[11px] font-semibold text-amber-700">
+                  Menyetujui (ACC) akan menghapus bukti gambar pengerjaan secara permanen. Memilih
+                  &quot;Minta Revisi / Tolak&quot; menyimpan foto agar karyawan dapat memperbaiki.
+                </p>
+                <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={reviewSubmitting}
@@ -1122,7 +1149,8 @@ export function TodoListWidget({ role, onShowToast }: TodoListWidgetProps) {
               </div>
             </div>
           </div>
-        </div>,
+        </div>
+      </div>,
         document.body
       )}
     </section>

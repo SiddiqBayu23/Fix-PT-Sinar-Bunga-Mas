@@ -6,13 +6,13 @@ import {
   FileCheck2,
   ImagePlus,
   Search,
-  X,
   XCircle,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import type { EmployeeDocumentKind } from '../../types/hris';
 import { evaluateEmployeeDocumentVerification } from '../../utils/hrisLogic';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { R2Image } from '../../shared/R2Image';
 
 type DocFilter = 'ALL' | 'MENUNGGU' | 'DITOLAK' | 'BELUM_UNGGAH' | 'VALID';
@@ -386,33 +386,12 @@ export function DocumentValidationPanel({
       )}
 
       {preview && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setPreview(null)}
-        >
-          <div
-            className="max-w-2xl w-full rounded-3xl bg-white p-4 space-y-3 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-extrabold text-[#0B2453] truncate">{preview.title}</h3>
-              <button
-                type="button"
-                onClick={() => setPreview(null)}
-                className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 grid place-items-center text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <R2Image
-              src={preview.url}
-              alt={preview.title}
-              className="w-full max-h-[75vh] object-contain rounded-2xl bg-slate-100"
-            />
-          </div>
-        </div>
+        <ImageZoomModal
+          src={preview.url}
+          title={preview.title}
+          alt={preview.title}
+          onClose={() => setPreview(null)}
+        />
       )}
     </div>
   );

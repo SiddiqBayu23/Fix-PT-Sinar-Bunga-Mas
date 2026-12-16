@@ -1,0 +1,174 @@
+name: Monitoring Lapis 1 & Ekspor Metrik Grafana
+
+# Probe eksternal 13 titik tiap 10 menit + ekspor metrics.prom untuk Grafana Cloud.
+# Repo publik -> GitHub Actions gratis. Biaya nyata: nol.
+#
+# Desain penyimpanan data (penting):
+#   - Riwayat lengkap tinggal di Supabase (tabel monitoring_heartbeats) dan di
+#     Grafana Cloud (Prometheus menyimpan tiap scrape).
+#   - Git hanya menyimpan SNAPSHOT TERBARU di branch `monitoring-data`.
+#     Commit tunggal yang di-amend + force-push -> ukuran repo tidak tumbuh,
+#     tidak ada 144 commit/hari di branch main.
+#
+# Secret/variable opsional (Repo Settings -> Secrets and variables -> Actions):
+#   vars.SUPABASE_URL / SUPABASE_ANON_KEY / R2_GATEWAY_URL
+#   secrets.SUPABASE_SERVICE_ROLE_KEY   -> metrik HR + insert monitoring_heartbeats
+#   secrets.TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID  -> alert state-diff
+#   secrets.MONITORING_CRON_SECRET -> pemicu Edge Function monitoring-cron
+
+on:
+  schedule:
+    # Tiap 10 menit. Grafana Metrics Endpoint mem-scrape metrics.prom tiap 60 detik.
+    - cron: '*/10 * * * *'
+    # 23:30 UTC = 06:30 WIB (ringkasan pagi)
+    - cron: '30 23 * * *'
+    # 02:30 UTC = 09:30 WIB, Senin-Sabtu (audit absensi + rollup DB)
+    - cron: '30 2 * * 1-6'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'monitoring/**'
+      - '.github/workflows/monitoring.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monitoring-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Probe sintetik 13 cek (append ke heartbeat.jsonl)
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01' }}
+          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway.faridev33.workers.dev' }}
+          SBM_GITHUB_REPO: ${{ github.repository }}
+        run: node monitoring/scripts/probe.mjs --append
+
+      - name: Ekspor metrik Prometheus (metrics.prom)
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            echo "Tanpa SUPABASE_SERVICE_ROLE_KEY: hanya metrik infra yang diekspor."
+            node monitoring/scripts/export-metrics.mjs --no-db
+          else
+            node monitoring/scripts/export-metrics.mjs
+          fi
+
+      - name: Tampilkan ringkasan status
+        run: |
+          echo "### Snapshot terakhir" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^sbm_probe_(overall|counts|uptime_ratio|check_failing|snapshot_age_seconds)' \
+            monitoring/data/metrics.prom >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Alert Telegram bila status berubah
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "Lewati: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID belum diset."
+            exit 0
+          fi
+          node monitoring/scripts/telegram-alert.mjs
+
+      - name: Ringkasan harian pagi (06:30 WIB)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ "${SCHEDULE:-}" != "30 23 * * *" ]; then
+            echo "Lewati: bukan jadwal ringkasan harian."
+            exit 0
+          fi
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "Lewati: kredensial Telegram belum diset."
+            exit 0
+          fi
+          node monitoring/scripts/telegram-alert.mjs --daily-digest
+
+      - name: Panggil Supabase monitoring-cron (09:30 WIB, Senin-Sabtu)
+        env:
+          MONITORING_CRON_SECRET: ${{ secrets.MONITORING_CRON_SECRET }}
+          SB_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ "${SCHEDULE:-}" != "30 2 * * 1-6" ]; then
+            echo "Lewati: bukan jadwal rollup."
+            exit 0
+          fi
+          if [ -z "${MONITORING_CRON_SECRET:-}" ]; then
+            echo "Lewati: MONITORING_CRON_SECRET belum diset."
+            exit 0
+          fi
+          curl -fsS -X POST "$SB_URL/functions/v1/monitoring-cron" \
+            -H "x-cron-secret: $MONITORING_CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            -d '{"keepDays":7,"notifyTelegram":true}'
+
+      - name: Publikasikan snapshot terbaru ke branch monitoring-data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+
+          STAGE="$(mktemp -d)"
+          cp monitoring/data/heartbeat.jsonl "$STAGE/"
+          cp monitoring/data/metrics.prom "$STAGE/"
+
+          # Clone terpisah: tidak pernah menyentuh worktree job, jadi tidak ada
+          # risiko git clean menghapus berkas penting.
+          PUB="$(mktemp -d)/pub"
+          if git clone -q --depth=1 --branch monitoring-data "$REPO_URL" "$PUB" 2>/dev/null; then
+            echo "Branch monitoring-data ditemukan; amend commit tunggal."
+          else
+            echo "Branch monitoring-data belum ada; membuat orphan."
+            git clone -q --depth=1 "$REPO_URL" "$PUB"
+            cd "$PUB"
+            git checkout -q --orphan monitoring-data
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cd "$PUB"
+          mkdir -p monitoring/data
+          cp "$STAGE/heartbeat.jsonl" monitoring/data/heartbeat.jsonl
+          cp "$STAGE/metrics.prom" monitoring/data/metrics.prom
+          git add -f monitoring/data/heartbeat.jsonl monitoring/data/metrics.prom
+
+          export GIT_AUTHOR_NAME="sbum-monitoring-bot" GIT_AUTHOR_EMAIL="bot@sinarbungamas.local"
+          export GIT_COMMITTER_NAME="sbum-monitoring-bot" GIT_COMMITTER_EMAIL="bot@sinarbungamas.local"
+          MSG="chore(monitoring): snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          git commit --amend -m "$MSG" 2>/dev/null || git commit -m "$MSG"
+
+          # force-with-lease: bila job lain menulis lebih dulu, ulangi dengan commit baru.
+          for i in 1 2 3; do
+            if git push --force-with-lease origin monitoring-data; then
+              echo "Snapshot dipublikasikan ke branch monitoring-data." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((i * 5))
+          done
+          echo "Gagal push branch monitoring-data setelah 3 percobaan" >&2
+          exit 1

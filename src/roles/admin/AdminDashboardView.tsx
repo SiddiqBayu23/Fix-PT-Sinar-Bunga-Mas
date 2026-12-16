@@ -134,7 +134,8 @@ export function AdminDashboardView({
         payslipComponents,
         payrollSettings,
         userPayrollConfigs[emp.uid],
-        periodIncomes
+        periodIncomes,
+        leaves
       );
       return sum + slip.netPay;
     }, 0);
@@ -150,11 +151,16 @@ export function AdminDashboardView({
     wibNow.periodLabel,
   ]);
 
-  /** Akses cepat semua karyawan: filter nama/NIK/divisi langsung dari beranda admin. */
+  /**
+   * Akses cepat SEMUA KARYAWAN AKTIF: filter nama/NIK/divisi langsung dari beranda
+   * admin. Akun non-aktif dikeluarkan dari direktori ini dan hanya tampil di tab
+   * "User Nonaktif" panel HRD.
+   */
   const quickDirectory = useMemo(() => {
     const q = directoryQuery.trim().toLowerCase();
     return employees
       .filter((emp) => {
+        if (!emp.active) return false;
         const matchDivision = directoryDivision === 'ALL' || emp.division === directoryDivision;
         const matchQuery =
           !q ||
@@ -259,7 +265,7 @@ export function AdminDashboardView({
     },
     {
       label: 'Export Semua',
-      sub: 'Excel 7 Sheet & per kategori',
+      sub: 'Excel 8 Sheet & per kategori',
       icon: <FileSpreadsheet className="w-5 h-5 text-[#9B710D]" />,
       accent: 'bg-[#FFF8E6] border-[#F3D88B]',
       onClick: () => onOpenHrdSubTab('export'),
@@ -723,8 +729,12 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        void reviewLeave(lv.id, 'Disetujui').then(() =>
-                          onShowToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
+                        void reviewLeave(lv.id, 'Disetujui').then((res) =>
+                          onShowToast(
+                            res.ok
+                              ? `Izin/Cuti ${lv.employeeName} disetujui.`
+                              : res.error ?? 'Gagal menyetujui izin/cuti.'
+                          )
                         )
                       }
                       className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -734,8 +744,12 @@ export function AdminDashboardView({
                     <button
                       type="button"
                       onClick={() =>
-                        void reviewLeave(lv.id, 'Ditolak').then(() =>
-                          onShowToast(`Izin/Cuti ${lv.employeeName} ditolak.`)
+                        void reviewLeave(lv.id, 'Ditolak').then((res) =>
+                          onShowToast(
+                            res.ok
+                              ? `Izin/Cuti ${lv.employeeName} ditolak.`
+                              : res.error ?? 'Gagal menolak izin/cuti.'
+                          )
                         )
                       }
                       className="h-9 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -884,8 +898,12 @@ export function AdminDashboardView({
                   <button
                     type="button"
                     onClick={() =>
-                      void reviewExitClearance(ex.id, 'Disetujui').then(() =>
-                        onShowToast(`Exit Clearance ${ex.employeeName} difinalisasi.`)
+                      void reviewExitClearance(ex.id, 'Disetujui').then((res) =>
+                        onShowToast(
+                          res.ok
+                            ? `Exit Clearance ${ex.employeeName} difinalisasi.`
+                            : res.error ?? 'Gagal memfinalisasi exit clearance.'
+                        )
                       )
                     }
                     className="h-9 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"

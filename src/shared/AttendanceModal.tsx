@@ -13,6 +13,7 @@ import {
   calculateDistanceMeters,
   renderWatermarkedPhoto,
 } from '../utils/hrisLogic';
+import { MEDIA_MAX_LABEL } from '../utils/mediaCompression';
 
 interface AttendanceModalProps {
   mode: 'in' | 'out';
@@ -273,18 +274,28 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
       distanceMeters: coords.distanceMeters,
     };
 
-    const res = mode === 'in' ? await recordClockIn(payload) : await recordClockOut(payload);
-    setSubmitting(false);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    try {
+      const res = mode === 'in' ? await recordClockIn(payload) : await recordClockOut(payload);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      stopCamera();
+      onSuccess(
+        mode === 'in'
+          ? `Absen Masuk berhasil tersimpan di Firebase pada ${res.record.clockInTime} WIB.`
+          : `Absen Pulang berhasil tersimpan di Firebase pada ${res.record.clockOutTime} WIB.`
+      );
+    } catch (err) {
+      // Tanpa catch, tombol tetap "Menyimpan..." selamanya saat penulisan gagal.
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Absensi gagal disimpan. Periksa koneksi lalu coba lagi.'
+      );
+    } finally {
+      setSubmitting(false);
     }
-    stopCamera();
-    onSuccess(
-      mode === 'in'
-        ? `Absen Masuk berhasil tersimpan di Firebase pada ${res.record.clockInTime} WIB.`
-        : `Absen Pulang berhasil tersimpan di Firebase pada ${res.record.clockOutTime} WIB.`
-    );
   };
 
   return (
@@ -313,12 +324,13 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               stopCamera();
               onClose();
             }}
             aria-label="Tutup modal absensi"
-            className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-5 h-5" />
           </button>
@@ -424,6 +436,10 @@ export function AttendanceModal({ mode, onClose, onSuccess }: AttendanceModalPro
               <span className="text-[11px] font-mono text-amber-200 tabular-nums">
                 {wibNow.timeFull} WIB
               </span>
+            </div>
+
+            <div className="px-3.5 py-1.5 bg-[#0B2453]/95 text-white/70 text-[10px] font-semibold">
+              Hasil foto otomatis dikompres ke maks. {MEDIA_MAX_LABEL}.
             </div>
 
             <div className="relative aspect-[4/3] w-full bg-[#0A1936] flex items-center justify-center overflow-hidden">

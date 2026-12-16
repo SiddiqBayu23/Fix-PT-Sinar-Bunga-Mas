@@ -9,6 +9,7 @@ import type {
   EmployeeDocumentKind,
   EmployeeDocumentValidationMeta,
   EmployeePayoutStatus,
+  InvoiceAdditionalCharge,
   InvoiceLineItem,
   InvoiceSettings,
   InvoiceSummary,
@@ -34,7 +35,9 @@ import type {
   UserRole,
   WibComponents,
 } from '../types/hris';
-import { computeEmployeeMonthlyPph21, resolveEmployeePtkp } from './pph21';
+import { computeAnnualPph21, computeEmployeeMonthlyPph21, resolveEmployeePtkp } from './pph21';
+import { MEDIA_MAX_BYTES, estimateDataUrlBytes } from './mediaCompression';
+import { buildPkoSampleClauses, PKO_INTRO } from './contractText';
 
 export const MIN_ATTENDANCE_RADIUS_METERS = 10;
 export const MAX_ATTENDANCE_RADIUS_METERS = 1000;
@@ -354,6 +357,7 @@ export function registerShiftTemplates(templates: readonly ShiftTemplate[]): voi
         DEFAULT_SHIFT_TOLERANCE.lateOutMinutes
       ),
       custom: true,
+      ...(template.hidden === true ? { hidden: true } : {}),
     }));
 }
 
@@ -369,13 +373,36 @@ export function isBuiltinShiftHidden(code: ShiftCode | null | undefined): boolea
   return typeof code === 'string' && hiddenBuiltinShiftCodes.includes(code);
 }
 
+/**
+ * Apakah shift (bawaan maupun buatan HRD) sudah dihapus HRD dari katalog. Shift yang
+ * dihapus tetap bisa di-resolve supaya absensi/jadwal lama tidak kehilangan jam kerjanya,
+ * tetapi tidak lagi ditawarkan ke divisi maupun karyawan.
+ */
+export function isShiftTemplateHidden(code: ShiftCode | null | undefined): boolean {
+  if (typeof code !== 'string' || code === '') return false;
+  if (hiddenBuiltinShiftCodes.includes(code)) return true;
+  return customShiftTemplates.some((template) => template.code === code && template.hidden === true);
+}
+
 /** Seluruh shift yang bisa dipakai karyawan: shift bawaan lebih dulu, lalu buatan HRD. */
 export function allShiftTemplates(): ShiftTemplate[] {
   return [
     ...BUILTIN_SHIFT_CODES.filter((code) => !hiddenBuiltinShiftCodes.includes(code)).map(
       (code) => SHIFT_TEMPLATES[code]
     ),
-    ...customShiftTemplates,
+    ...customShiftTemplates.filter((template) => template.hidden !== true),
+  ];
+}
+
+/** Shift yang sudah dihapus HRD (bawaan maupun buatan HRD) — kandidat "Pulihkan". */
+export function hiddenShiftTemplates(): ShiftTemplate[] {
+  return [
+    ...hiddenBuiltinShiftCodes
+      .filter((code) => Boolean(SHIFT_TEMPLATES[code]))
+      .map((code) => ({ ...SHIFT_TEMPLATES[code], hidden: true })),
+    ...customShiftTemplates
+      .filter((template) => template.hidden === true)
+      .map((template) => ({ ...template, hidden: true })),
   ];
 }
 
@@ -496,7 +523,7 @@ export function normalizeCustomShiftTemplates(raw: unknown): ShiftTemplate[] {
   const templates: ShiftTemplate[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const record = item as Partial<ShiftTemplateInput> & { code?: unknown };
+    const record = item as Partial<ShiftTemplateInput> & { code?: unknown; hidden?: unknown };
     if (typeof record.name !== 'string') continue;
     const code = typeof record.code === 'string' ? record.code : undefined;
     if (code && (templates.some((template) => template.code === code) || SHIFT_TEMPLATES[code])) continue;
@@ -518,7 +545,9 @@ export function normalizeCustomShiftTemplates(raw: unknown): ShiftTemplate[] {
       templates.map((template) => template.code),
       code
     );
-    if (built.ok) templates.push(built.template);
+    if (built.ok) {
+      templates.push(record.hidden === true ? { ...built.template, hidden: true } : built.template);
+    }
   }
   return templates;
 }
@@ -545,7 +574,7 @@ function normalizeToleranceMinutes(value: unknown, fallback: number): number {
 }
 
 const INDONESIAN_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-const INDONESIAN_MONTHS = [
+export const INDONESIAN_MONTHS = [
   'Januari',
   'Februari',
   'Maret',
@@ -634,21 +663,46 @@ export function calculateAge(birthDate: string, todayIso: string): number | null
   return age < 0 ? null : age;
 }
 
+/** Prefix 3 huruf NIK menurut peran akun. */
+export type EmployeeNikRole = 'hrd' | 'supervisor' | 'employee';
+
+const EMPLOYEE_NIK_PREFIX: Record<EmployeeNikRole, string> = {
+  hrd: 'HRD',
+  supervisor: 'SPV',
+  employee: 'KRY',
+};
+
 /**
- * Generates a clean, uppercase alphanumeric NIK matching ^[A-Z0-9\-]+$ from division and UID/seed.
+ * Periode YYYYMM dari tanggal masuk (joinDate). Bila tanggal tidak valid,
+ * pakai bulan berjalan WIB supaya NIK tetap terbentuk.
  */
-export function generateEmployeeNik(division: Division, seed: string): string {
-  const prefixMap: Record<Division, string> = {
-    HRD: 'HRD',
-    Security: 'SEC',
-    'Cleaning Service': 'CLN',
-    Operasional: 'OPS',
-    Keuangan: 'FIN',
-  };
-  const prefix = prefixMap[division] ?? 'SBM';
-  const cleanSeed = seed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const suffix = (cleanSeed.slice(-4) || String(Date.now()).slice(-4)).padStart(4, '0');
-  return `${prefix}-${suffix}`;
+export function employeeNikPeriod(joinDate: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(joinDate.trim());
+  if (match) return `${match[1]}${match[2]}`;
+  const nowWib = new Date(Date.now() + 7 * 3600_000);
+  return `${nowWib.getUTCFullYear()}${String(nowWib.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** NIK lengkap: PREFIX + YYYYMM (bulan masuk) + urutan 5 digit. */
+export function buildEmployeeNik(role: EmployeeNikRole, joinDate: string, sequence: number): string {
+  const seq = Number.isFinite(sequence) ? Math.max(1, Math.trunc(sequence)) : 1;
+  return `${EMPLOYEE_NIK_PREFIX[role]}${employeeNikPeriod(joinDate)}${String(seq).padStart(5, '0')}`;
+}
+
+/** Urutan NIK berikutnya untuk prefix+periode, dihitung dari NIK yang sudah terpakai. */
+export function nextEmployeeNikSequence(
+  existingNiks: readonly string[],
+  role: EmployeeNikRole,
+  joinDate: string
+): number {
+  const base = `${EMPLOYEE_NIK_PREFIX[role]}${employeeNikPeriod(joinDate)}`;
+  let max = 0;
+  for (const nik of existingNiks) {
+    if (!nik.startsWith(base)) continue;
+    const seq = Number(nik.slice(base.length));
+    if (Number.isFinite(seq) && seq > max) max = seq;
+  }
+  return max + 1;
 }
 
 /**
@@ -657,30 +711,22 @@ export function generateEmployeeNik(division: Division, seed: string): string {
 export function getDivisionCompensationDefaults(division: Division): {
   contractType: 'PKWT' | 'PKO' | 'PKWTT';
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
 } {
   if (division === 'HRD') {
     return {
       contractType: 'PKWTT',
       baseSalary: 8500000,
-      positionAllowance: 1500000,
-      mealTransportAllowance: 1000000,
     };
   }
   if (division === 'Security' || division === 'Cleaning Service') {
     return {
       contractType: 'PKO',
       baseSalary: 5400000,
-      positionAllowance: 600000,
-      mealTransportAllowance: 750000,
     };
   }
   return {
     contractType: 'PKWT',
     baseSalary: 6200000,
-    positionAllowance: 800000,
-    mealTransportAllowance: 900000,
   };
 }
 
@@ -728,6 +774,11 @@ export function formatIndonesianDateFromIso(isoDate: string): string {
   if (!y || !m || !d) return isoDate;
   const dt = new Date(y, m - 1, d);
   return `${INDONESIAN_DAYS[dt.getDay()]}, ${d} ${INDONESIAN_MONTHS[m - 1]} ${y}`;
+}
+
+/** Label tarif pajak, mis. `2,5%` (koma sebagai pemisah desimal). */
+export function percentLabel(rate: number): string {
+  return `${String(Number((rate * 100).toFixed(4))).replace('.', ',')}%`;
 }
 
 /** Nominal bulat dengan pemisah ribuan dan tanda minus di depan, tanpa prefiks "Rp" (mis. "-5.000"). */
@@ -1133,7 +1184,7 @@ export function resolveDivisionShiftRule(
       ? found.allowedShiftCodes
       : FALLBACK_DIVISION_SHIFT_CODES;
   // Shift yang sudah dihapus HRD berhenti ditawarkan untuk divisi ini.
-  const allowedShiftCodes = source.filter((code) => !isBuiltinShiftHidden(code));
+  const allowedShiftCodes = source.filter((code) => !isShiftTemplateHidden(code));
   if (found && allowedShiftCodes.length === source.length) return found;
   const swapFlag = found?.allowShiftSwap === false ? { allowShiftSwap: false } : {};
   if (allowedShiftCodes.length === 0) {
@@ -1424,6 +1475,7 @@ export const DEFAULT_INVOICE_SETTINGS: InvoiceSettings = {
   employerBpjsKesRate: 0.04,
   employerBpjsTkRate: 0.0624,
   includeBpuInMainInvoice: false,
+  periodExtras: {},
 };
 
 /** Template Acuan Gaji bawaan sesuai dokumen Acuan Gaji Project Nexa (Titan). */
@@ -1591,6 +1643,130 @@ const PERIOD_INCOME_LABELS: Record<PeriodIncomeKind, string> = {
   INSENTIF: 'Insentif',
   LAIN: 'Penghasilan Lain',
 };
+
+export interface ThrCalculationResult {
+  eligible: boolean;
+  /** Masa kerja penuh dalam bulan sejak `joinDate` s/d tanggal acuan. */
+  tenureMonths: number;
+  tenureLabel: string;
+  /** Dasar upah bulanan THR (Gaji Pokok + Tunjangan Jabatan). */
+  monthlyWage: number;
+  /** Rasio THR terhadap 1 bulan upah (0..1). */
+  ratio: number;
+  amount: number;
+  note: string;
+}
+
+/**
+ * Menghitung THR keagamaan berdasarkan lama masa kerja karyawan (Permenaker 6/2016):
+ * - Masa kerja < 1 bulan: Rp 0 (belum berhak THR).
+ * - Masa kerja 1..11 bulan: proporsional `masaKerjaBulan / 12 × (gaji pokok + tunjangan tetap)`.
+ * - Masa kerja ≥ 12 bulan: penuh 100% (1 bulan upah).
+ * - Karyawan non-aktif / keluar sebelum tanggal acuan: Rp 0.
+ *
+ * `monthlyAllowance` adalah total komponen tunjangan (earning) yang berlaku untuk karyawan
+ * tersebut — dipakai menggantikan tunjangan tetap yang dulu tersimpan di data karyawan.
+ */
+export function calculateEmployeeThr(
+  employee: Pick<Employee, 'joinDate' | 'baseSalary' | 'active'>,
+  referenceDateIso: string,
+  userConfig?: Pick<UserPayrollConfig, 'payoutStatus' | 'resignDate'>,
+  monthlyAllowance = 0
+): ThrCalculationResult {
+  const monthlyWage = Math.max(0, Math.round((employee.baseSalary || 0) + monthlyAllowance));
+  if (!isValidIsoDateString(employee.joinDate) || !isValidIsoDateString(referenceDateIso)) {
+    return {
+      eligible: false,
+      tenureMonths: 0,
+      tenureLabel: 'Tanggal tidak valid',
+      monthlyWage,
+      ratio: 0,
+      amount: 0,
+      note: 'Tanggal masuk atau tanggal acuan THR tidak valid',
+    };
+  }
+
+  const resignDate =
+    userConfig?.resignDate && isValidIsoDateString(userConfig.resignDate)
+      ? userConfig.resignDate
+      : null;
+  const payoutStatus = userConfig?.payoutStatus ?? 'active';
+  const effectiveEnd =
+    resignDate && resignDate < referenceDateIso ? resignDate : referenceDateIso;
+
+  let tenureMonths = 0;
+  if (effectiveEnd >= employee.joinDate) {
+    const exclusiveEnd = addDaysToIsoDate(effectiveEnd, 1);
+    while (tenureMonths < 1200 && addMonthsToIsoDate(employee.joinDate, tenureMonths + 1) <= exclusiveEnd) {
+      tenureMonths += 1;
+    }
+  }
+
+  const tenureLabel =
+    tenureMonths === 0
+      ? 'Kurang dari 1 bulan'
+      : tenureMonths < 12
+        ? `${tenureMonths} bulan`
+        : tenureMonths % 12 === 0
+          ? `${tenureMonths / 12} tahun`
+          : `${Math.floor(tenureMonths / 12)} tahun ${tenureMonths % 12} bulan`;
+
+  const isResignedOrInactive =
+    !employee.active ||
+    payoutStatus === 'batal_join' ||
+    payoutStatus === 'resign_paid' ||
+    payoutStatus === 'resign_hold' ||
+    Boolean(resignDate && resignDate <= referenceDateIso);
+
+  if (isResignedOrInactive) {
+    return {
+      eligible: false,
+      tenureMonths,
+      tenureLabel,
+      monthlyWage,
+      ratio: 0,
+      amount: 0,
+      note: resignDate
+        ? `Karyawan keluar kerja (${resignDate}), masa kerja ${tenureLabel}`
+        : `Karyawan non-aktif, masa kerja ${tenureLabel}`,
+    };
+  }
+
+  if (tenureMonths < 1) {
+    return {
+      eligible: false,
+      tenureMonths,
+      tenureLabel,
+      monthlyWage,
+      ratio: 0,
+      amount: 0,
+      note: `Masa kerja < 1 bulan (masuk ${employee.joinDate})`,
+    };
+  }
+
+  if (tenureMonths >= 12) {
+    return {
+      eligible: true,
+      tenureMonths,
+      tenureLabel,
+      monthlyWage,
+      ratio: 1,
+      amount: monthlyWage,
+      note: `THR penuh 100% (${tenureLabel}, masuk ${employee.joinDate})`,
+    };
+  }
+
+  const ratio = tenureMonths / 12;
+  return {
+    eligible: true,
+    tenureMonths,
+    tenureLabel,
+    monthlyWage,
+    ratio,
+    amount: Math.round((monthlyWage * tenureMonths) / 12),
+    note: `THR proporsional ${tenureMonths}/12 bulan (masuk ${employee.joinDate})`,
+  };
+}
 
 /** Menggabungkan pengaturan payroll dari penyimpanan agar field bersarang selalu lengkap. */
 export function mergePayrollSettings(raw?: Partial<PayrollSettings> | null): PayrollSettings {
@@ -1776,17 +1952,53 @@ export function resolveEffectivePayrollSettings(
   };
 }
 
-/** Insentif lembur satu pengajuan sesuai mode per jam / per sesi. */
+/** Pengali jam lembur ke-2 dan seterusnya pada hari kerja (UU 13/2003 Pasal 78 ayat 2). */
+export const OVERTIME_NEXT_HOUR_MULTIPLIER = 2;
+/** Pengali lembur hari istirahat/libur: 7 jam pertama ×2, jam ke-8 ×3, jam ke-9 dst ×4. */
+export const OVERTIME_RESTDAY_MULTIPLIERS = { first7: 2, eighth: 3, rest: 4 } as const;
+/** Batas jam lembur hari kerja & hari libur per hari (Pasal 78 ayat 1 & 2). */
+export const OVERTIME_MAX_HOURS_WEEKDAY = 4;
+export const OVERTIME_MAX_HOURS_RESTDAY = 11;
+
+/** true bila tanggal ISO jatuh pada hari Minggu (hari istirahat mingguan). */
+export function isSundayIsoDate(isoDate: string | undefined): boolean {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  return Number.isFinite(ms) && new Date(ms).getUTCDay() === 0;
+}
+
+/**
+ * Insentif lembur satu pengajuan sesuai mode per jam / per sesi.
+ *
+ * Mode `perJam` mengikuti UU 13/2003 Pasal 78 ayat (2): upah sejam = 1/173 upah sebulan,
+ * jam pertama ×1,5 (`overtimeHourlyMultiplier`) dan jam berikutnya ×2 pada hari kerja;
+ * pada hari istirahat/libur 7 jam pertama ×2, jam ke-8 ×3, jam ke-9 dst ×4.
+ */
 export function calculateOvertimePayForRequest(
-  request: Pick<OvertimeRequest, 'hours'>,
+  request: Pick<OvertimeRequest, 'hours'> & { date?: string },
   baseSalary: number,
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS
 ): number {
   if (settings.overtimeRateMode === 'perSesi') {
     return Math.max(0, Math.round(settings.overtimeSessionRate));
   }
+  const hours = Math.max(0, Number(request.hours) || 0);
+  if (hours <= 0) return 0;
   const hourlyRate = baseSalary / 173;
-  return Math.round(request.hours * hourlyRate * settings.overtimeHourlyMultiplier);
+  if (isSundayIsoDate(request.date)) {
+    const capped = Math.min(OVERTIME_MAX_HOURS_RESTDAY, hours);
+    const first7 = Math.min(capped, 7);
+    const eighth = capped > 7 ? 1 : 0;
+    const rest = Math.max(0, capped - 8);
+    const weightedHours =
+      first7 * OVERTIME_RESTDAY_MULTIPLIERS.first7 +
+      eighth * OVERTIME_RESTDAY_MULTIPLIERS.eighth +
+      rest * OVERTIME_RESTDAY_MULTIPLIERS.rest;
+    return Math.round(hourlyRate * weightedHours);
+  }
+  const firstHour = Math.min(hours, 1) * settings.overtimeHourlyMultiplier;
+  const nextHours = Math.max(0, hours - 1) * OVERTIME_NEXT_HOUR_MULTIPLIER;
+  return Math.round(hourlyRate * (firstHour + nextHours));
 }
 
 /**
@@ -1861,7 +2073,46 @@ export function resolvePayslipComponents(
     else deductions.push(line);
   }
 
+  // Tunjangan lama (`employees.position_allowance`, `meal_transport_allowance`) tetap
+  // dibayar selama migrasi 06 belum dijalankan. Setelah migrasi, kedua nilai itu sudah
+  // menjadi komponen gaji dengan id `comp-jabatan-<uid>` / `comp-makan-<uid>`, jadi
+  // baris lama di bawah ini otomatis berhenti agar tidak dobel.
+  const componentIds = new Set(components.map((component) => component.id));
+  const legacyPosition = componentIds.has(`comp-jabatan-${employee.uid}`)
+    ? 0
+    : Math.max(0, Math.round(Number(employee.positionAllowance ?? 0)));
+  const legacyMeal = componentIds.has(`comp-makan-${employee.uid}`)
+    ? 0
+    : Math.max(0, Math.round(Number(employee.mealTransportAllowance ?? 0)));
+  if (legacyPosition > 0) {
+    earnings.push({
+      code: 'LEGACY_JABATAN',
+      label: 'Tunjangan Jabatan (data lama)',
+      amount: legacyPosition,
+      kind: 'earning',
+    });
+  }
+  if (legacyMeal > 0) {
+    earnings.push({
+      code: 'LEGACY_MAKAN',
+      label: 'Tunjangan Makan & Transport (data lama)',
+      amount: legacyMeal,
+      kind: 'earning',
+    });
+  }
+
   return { earnings, deductions };
+}
+
+/** Total komponen tunjangan (earning) bulanan yang berlaku untuk karyawan ini. */
+export function resolveMonthlyAllowance(
+  employee: Employee,
+  components: PayslipComponent[] = []
+): number {
+  return resolvePayslipComponents(employee, components).earnings.reduce(
+    (sum, line) => sum + line.amount,
+    0
+  );
 }
 
 /** Persentase potongan BPJS untuk label rincian slip. */
@@ -1886,6 +2137,73 @@ function prorateByAttendance(
   return Math.round((monthlyAmount * effectiveDays) / workDaysTarget);
 }
 
+/** Jenis izin/cuti yang tetap dibayar penuh (UU 13/2003 Pasal 79 & 93). */
+export const PAID_LEAVE_TYPES: ReadonlyArray<LeaveRequest['type']> = [
+  'Cuti Tahunan',
+  'Izin Sakit',
+  'Izin Khusus',
+];
+
+/** true bila jenis izin/cuti tetap dibayar; 'Izin Pribadi' sengaja tidak dibayar. */
+export function isPaidLeaveType(type: LeaveRequest['type'] | ''): boolean {
+  return (PAID_LEAVE_TYPES as readonly string[]).includes(type);
+}
+
+/**
+ * Jumlah hari kerja (Senin–Sabtu) izin/cuti berbayar yang jatuh di dalam rentang periode
+ * dan belum tercatat presensinya. Dipakai `calculatePayslip` supaya cuti yang disetujui
+ * tidak memotong gaji.
+ */
+export function countPaidLeaveDays(params: {
+  leaves: LeaveRequest[];
+  uid: string;
+  startDate: string;
+  endDate: string;
+  attendedDates?: ReadonlySet<string>;
+}): number {
+  const { leaves, uid, startDate, endDate, attendedDates } = params;
+  if (!Array.isArray(leaves) || leaves.length === 0) return 0;
+  if (!isValidIsoDateString(startDate) || !isValidIsoDateString(endDate)) return 0;
+  const counted = new Set<string>();
+  for (const leave of leaves) {
+    if (leave.uid !== uid) continue;
+    if (leave.status !== 'Disetujui') continue;
+    if (!isPaidLeaveType(leave.type)) continue;
+    const from = leave.startDate > startDate ? leave.startDate : startDate;
+    const to = leave.endDate < endDate ? leave.endDate : endDate;
+    if (!isValidIsoDateString(from) || !isValidIsoDateString(to) || to < from) continue;
+    const fromMs = Date.parse(`${from}T00:00:00Z`);
+    const toMs = Date.parse(`${to}T00:00:00Z`);
+    for (let ms = fromMs; ms <= toMs; ms += 86_400_000) {
+      const day = new Date(ms);
+      if (day.getUTCDay() === 0) continue; // Minggu bukan hari kerja
+      const isoDate = day.toISOString().slice(0, 10);
+      if (attendedDates?.has(isoDate)) continue; // hari itu tetap dihitung dari presensi
+      counted.add(isoDate);
+    }
+  }
+  return counted.size;
+}
+
+/** Jumlah bulan masa kerja karyawan dalam satu tahun pajak (dasar batas biaya jabatan). */
+export function employmentMonthsInYear(
+  joinDate: string,
+  resignDate: string | undefined,
+  year: number
+): number {
+  const yearStart = `${year}-01`;
+  const yearEnd = `${year}-12`;
+  const joinMonth = joinDate?.slice(0, 7) ?? '';
+  const resignMonth = resignDate?.slice(0, 7) ?? '';
+  if (joinMonth && joinMonth > yearEnd) return 0;
+  if (resignMonth && resignMonth < yearStart) return 0;
+  const start = joinMonth.startsWith(String(year)) ? Number(joinMonth.slice(5, 7)) || 1 : 1;
+  const end = resignMonth.startsWith(String(year)) ? Number(resignMonth.slice(5, 7)) || 12 : 12;
+  const from = Math.min(12, Math.max(1, start));
+  const to = Math.min(12, Math.max(0, end));
+  return to >= from ? to - from + 1 : 0;
+}
+
 export const PAYOUT_STATUS_LABELS: Record<EmployeePayoutStatus, string> = {
   active: 'Aktif (Dibayarkan)',
   resign_paid: 'Resign — Dicairkan',
@@ -1908,7 +2226,43 @@ export function calculatePayslip(
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
   userConfig?: Partial<UserPayrollConfig>,
   /** Penghasilan periodik (THR/bonus/insentif) periode ini; hanya baris milik karyawan dipakai. */
-  periodIncomes: EmployeePeriodIncome[] = []
+  periodIncomes: EmployeePeriodIncome[] = [],
+  /** Izin/cuti karyawan — cuti berbayar yang disetujui menambah hari dibayar. */
+  leaves: LeaveRequest[] = [],
+  /** Opsi perhitungan; `decemberReconciliation=false` memaksa TER bulanan (dipakai uji). */
+  options: { decemberReconciliation?: boolean } = {}
+): PayslipBreakdown {
+  return calculatePayslipInternal(
+    employee,
+    periodKey,
+    periodLabel,
+    attendanceRecords,
+    overtimeRequests,
+    components,
+    settings,
+    userConfig,
+    periodIncomes,
+    leaves,
+    options.decemberReconciliation !== false
+  );
+}
+
+/**
+ * Implementasi `calculatePayslip`. `allowDecemberReconciliation=false` hanya dipakai saat
+ * menghitung slip Januari–November untuk rekonsiliasi masa pajak terakhir (mencegah rekursi).
+ */
+function calculatePayslipInternal(
+  employee: Employee,
+  periodKey: string,
+  periodLabel: string,
+  attendanceRecords: AttendanceRecord[],
+  overtimeRequests: OvertimeRequest[],
+  components: PayslipComponent[],
+  settings: PayrollSettings,
+  userConfig: Partial<UserPayrollConfig> | undefined,
+  periodIncomes: EmployeePeriodIncome[],
+  leaves: LeaveRequest[],
+  allowDecemberReconciliation: boolean
 ): PayslipBreakdown {
   const periodRange = resolvePayrollPeriodRange(periodKey, periodLabel, settings);
   const { settings: effectiveSettings, workDaysTarget } = resolveEffectivePayrollSettings(
@@ -1947,42 +2301,57 @@ export function calculatePayslip(
   );
 
   const payoutStatus: EmployeePayoutStatus = userConfig?.payoutStatus ?? 'active';
+  // Gaji ditahan/dibatalkan: slip sengaja dikosongkan.
   const isHeldOrCancelled = payoutStatus === 'resign_hold' || payoutStatus === 'batal_join';
-
-  const attendanceDays = employee.attendanceExempt ? workDaysTarget : empAttendance.length;
-  const dailyBaseRate = Math.round(employee.baseSalary / workDaysTarget);
-  const dailyTotalRate = Math.round(
-    (employee.baseSalary + employee.positionAllowance + employee.mealTransportAllowance) /
-      workDaysTarget
+  // Karyawan "resign — dicairkan" hanya dibayar sampai periode resign-nya. Periode
+  // sesudah tanggal resign tidak boleh lagi membayar gaji/tunjangan/deduction apa pun;
+  // kalau tidak, slip & Kertas Kerja PPh 21 bulan-bulan berikutnya terus berisi
+  // tunjangan hantu dan potongan komponen global.
+  const resignDate = userConfig?.resignDate;
+  const isAfterResignation = Boolean(
+    resignDate && isValidIsoDateString(resignDate) && periodRange.startDate > resignDate
   );
+  const isPayrollSuspended = isHeldOrCancelled || isAfterResignation;
 
-  const earnedBasePay = isHeldOrCancelled
+  const attendedDates = new Set(empAttendance.map((record) => record.date));
+  // Cuti/izin berbayar yang disetujui (Cuti Tahunan, Izin Sakit, Izin Khusus) menambah
+  // hari dibayar — sebelumnya hari cuti hanya memblokir presensi sehingga gaji terpotong.
+  const paidLeaveDays =
+    employee.attendanceExempt || isPayrollSuspended
+      ? 0
+      : countPaidLeaveDays({
+          leaves,
+          uid: employee.uid,
+          startDate: periodRange.startDate,
+          endDate: periodRange.endDate,
+          attendedDates,
+        });
+  const attendanceDays = employee.attendanceExempt
+    ? workDaysTarget
+    : empAttendance.length + paidLeaveDays;
+  const dailyBaseRate = Math.round(employee.baseSalary / workDaysTarget);
+
+  const earnedBasePay = isPayrollSuspended
     ? 0
     : prorateByAttendance(employee.baseSalary, attendanceDays, workDaysTarget, capAtTarget);
-  const earnedPositionAllowance = isHeldOrCancelled
-    ? 0
-    : prorateByAttendance(employee.positionAllowance, attendanceDays, workDaysTarget, capAtTarget);
-  const earnedMealAllowance = isHeldOrCancelled
-    ? 0
-    : prorateByAttendance(employee.mealTransportAllowance, attendanceDays, workDaysTarget, capAtTarget);
 
   const overtimeHours = empOvertime.reduce((sum, item) => sum + item.hours, 0);
-  const overtimePay = isHeldOrCancelled
+  const overtimePay = isPayrollSuspended
     ? 0
     : empOvertime.reduce(
         (sum, item) => sum + calculateOvertimePayForRequest(item, employee.baseSalary, effectiveSettings),
         0
       );
   const lateMinutesTotal = empAttendance.reduce((sum, item) => sum + (item.lateMinutes || 0), 0);
-  const lateDeduction = isHeldOrCancelled
+  const lateDeduction = isPayrollSuspended
     ? 0
     : lateMinutesTotal * effectiveSettings.lateDeductionPerMinute;
 
-  const bosAddition = isHeldOrCancelled ? 0 : Math.max(0, Math.round(userConfig?.bosAddition ?? 0));
-  const bosDeduction = isHeldOrCancelled ? 0 : Math.max(0, Math.round(userConfig?.bosDeduction ?? 0));
+  const bosAddition = isPayrollSuspended ? 0 : Math.max(0, Math.round(userConfig?.bosAddition ?? 0));
+  const bosDeduction = isPayrollSuspended ? 0 : Math.max(0, Math.round(userConfig?.bosDeduction ?? 0));
   const bosNote = userConfig?.bosNote?.trim() || undefined;
 
-  const hasActivity = !isHeldOrCancelled && (attendanceDays > 0 || overtimePay > 0 || bosAddition > 0);
+  const hasActivity = !isPayrollSuspended && (attendanceDays > 0 || overtimePay > 0 || bosAddition > 0);
   const bpjsBaseForEmployee =
     userConfig?.bpjsBaseMode === 'custom' && (userConfig.bpjsCustomBase ?? 0) > 0
       ? Number(userConfig.bpjsCustomBase)
@@ -2016,28 +2385,30 @@ export function calculatePayslip(
     employerPremiumsActive && hasActivity ? Math.round(bpjsBaseForEmployee * employerKesRate) : 0;
   const employerBpjsTk =
     employerPremiumsActive && hasActivity ? Math.round(bpjsBaseForEmployee * employerTkRate) : 0;
-  const employerPremiums = employerBpjsKes + employerBpjsTk;
-  const { earnings: extraEarnings, deductions: extraDeductions } = isHeldOrCancelled
+  // Rincian premi JKK & JKM (bagian dari BPJS TK pemberi kerja) untuk kertas kerja PPh 21.
+  const employerBpjsJkk =
+    employerPremiumsActive && hasActivity
+      ? Math.round(bpjsBaseForEmployee * (effectiveSettings.bpjsJkkRate ?? 0.0024))
+      : 0;
+  const employerBpjsJkm =
+    employerPremiumsActive && hasActivity
+      ? Math.round(bpjsBaseForEmployee * (effectiveSettings.bpjsJkmRate ?? 0.003))
+      : 0;
+  // Yang menjadi penghasilan bruto pajak karyawan hanyalah premi JKK, JKM, dan
+  // Kesehatan pemberi kerja. Iuran JHT/JP pemberi kerja bukan penghasilan saat
+  // disetor (baru taxed saat manfaatnya dibayar), jadi tidak boleh menambah dasar PPh 21.
+  const employerPremiums = employerBpjsKes + employerBpjsJkk + employerBpjsJkm;
+  const { earnings: extraEarnings, deductions: extraDeductions } = isPayrollSuspended
     ? { earnings: [], deductions: [] }
     : resolvePayslipComponents(employee, components);
 
   const earnings: PayslipLineItem[] = [
     {
       code: 'BASE',
-      label: `Gaji Kehadiran (${attendanceDays}/${workDaysTarget} hari • ${formatRupiah(dailyBaseRate)}/hadir)`,
+      label: `Gaji Kehadiran (${attendanceDays}/${workDaysTarget} hari${
+        paidLeaveDays > 0 ? ` • ${paidLeaveDays} hari cuti dibayar` : ''
+      } • ${formatRupiah(dailyBaseRate)}/hadir)`,
       amount: earnedBasePay,
-      kind: 'earning',
-    },
-    {
-      code: 'POSITION',
-      label: `Tunjangan Jabatan (${attendanceDays}/${workDaysTarget} hari)`,
-      amount: earnedPositionAllowance,
-      kind: 'earning',
-    },
-    {
-      code: 'MEAL',
-      label: `Tunjangan Makan & Transport (${attendanceDays}/${workDaysTarget} hari)`,
-      amount: earnedMealAllowance,
       kind: 'earning',
     },
   ];
@@ -2060,7 +2431,7 @@ export function calculatePayslip(
       kind: 'earning',
     });
   }
-  const periodIncomeRows = isHeldOrCancelled
+  const periodIncomeRows = isPayrollSuspended
     ? []
     : periodIncomes.filter(
         (item) =>
@@ -2079,6 +2450,9 @@ export function calculatePayslip(
   });
 
   earnings.push(...extraEarnings);
+  // Seluruh tunjangan (Tunjangan Jabatan, Makan & Transport, dsb.) kini berupa komponen
+  // gaji yang dikelola Admin HRD, bukan kolom tetap pada data karyawan.
+  const allowanceTotal = extraEarnings.reduce((sum, line) => sum + line.amount, 0);
 
   const grossPay = earnings.reduce((sum, line) => sum + line.amount, 0);
   // PPh 21 (PP 58/2023 jo. PMK 168/2023): dasar pemotongan = penghasilan bruto bulan ini,
@@ -2089,9 +2463,57 @@ export function calculatePayslip(
   const pph21Ptkp = pph21Result.ptkp;
   const pph21Ter = pph21Result.category;
   const pph21Method = pph21Result.method;
-  // THR/bonus tetap objek PPh 21 walau tidak ada absen/lembur pada periode itu.
-  const hasTaxableIncome = hasActivity || periodIncomeTotal > 0;
-  const pph21 = hasTaxableIncome ? Math.round(pph21Result.amount) : 0;
+  // PPh 21 dihitung dari bruto kena pajak yang benar-benar ada. Tunjangan tetap
+  // dibayar penuh tanpa melihat kehadiran, jadi bruto > 0 harus tetap kena pajak
+  // walau periode itu tanpa absen/lembur (mis. cuti panjang atau bulan berjalan).
+  const hasTaxableIncome = pph21TaxableGross > 0;
+  let pph21 = hasTaxableIncome ? Math.round(pph21Result.amount) : 0;
+  let pph21DecemberReconciliation = false;
+  let pph21SetahunTerutang = 0;
+  let pph21WithheldBefore = 0;
+
+  // Masa pajak terakhir (Desember): PPh 21 = PPh setahun (Pasal 17) − yang sudah dipotong
+  // Jan–Nov (PP 58/2023). Tanpa ini slip Desember memakai TER bulanan sehingga total
+  // setahun tidak pernah sama dengan kewajiban pada Kertas Kerja PPh 21.
+  const periodYearMonth = /^(\d{4})-(\d{2})$/.exec(periodKey.trim());
+  if (allowDecemberReconciliation && pph21Method === 'ter' && periodYearMonth?.[2] === '12' && !isPayrollSuspended) {
+    const year = Number(periodYearMonth[1]);
+    let brutoSetahun = pph21TaxableGross;
+    let iuranSetahun = (bpjsJht ?? 0) + (bpjsJp ?? 0);
+    let withheldBefore = 0;
+    for (let month = 1; month <= 11; month += 1) {
+      const key = `${year}-${String(month).padStart(2, '0')}`;
+      const previous = calculatePayslipInternal(
+        employee,
+        key,
+        periodLabel,
+        attendanceRecords,
+        overtimeRequests,
+        components,
+        settings,
+        userConfig,
+        periodIncomes,
+        leaves,
+        false
+      );
+      brutoSetahun += previous.pph21TaxableGross ?? 0;
+      iuranSetahun += (previous.bpjsJht ?? 0) + (previous.bpjsJp ?? 0);
+      withheldBefore += previous.pph21;
+    }
+    const months = Math.max(1, employmentMonthsInYear(employee.joinDate, resignDate, year));
+    const annual = computeAnnualPph21({
+      brutoSetahun,
+      iuranJhtJpSetahun: iuranSetahun,
+      months,
+      ptkp: pph21Ptkp,
+      hasNpwp: Boolean(employee.npwpNumber?.trim()),
+    });
+    pph21SetahunTerutang = annual.pphTerutang;
+    pph21WithheldBefore = withheldBefore;
+    // Negatif = PPh setahun lebih kecil dari yang sudah dipotong → dikembalikan ke karyawan.
+    pph21 = pph21SetahunTerutang - withheldBefore;
+    pph21DecemberReconciliation = true;
+  }
 
   const deductions: PayslipLineItem[] = [];
   if (bpjsKesehatan > 0) {
@@ -2120,9 +2542,10 @@ export function calculatePayslip(
   }
   deductions.push({
     code: 'PPH21',
-    label:
-      pph21Method === 'pasal17'
-        ? `PPh 21 (Pasal 17, PTKP ${pph21Ptkp})`
+    label: pph21DecemberReconciliation
+      ? `PPh 21 Desember (setahun Pasal 17 − Jan–Nov, PTKP ${pph21Ptkp})`
+      : pph21Method === 'pasal17'
+        ? `PPh 21 (Pasal 17 · 50% bruto, PTKP ${pph21Ptkp})`
         : `PPh 21 (${pph21Ter ?? 'TER'}, PTKP ${pph21Ptkp})`,
     amount: pph21,
     kind: 'deduction',
@@ -2155,14 +2578,10 @@ export function calculatePayslip(
     periodStartDate: periodRange.startDate,
     periodEndDate: periodRange.endDate,
     baseSalary: employee.baseSalary,
-    positionAllowance: employee.positionAllowance,
-    mealTransportAllowance: employee.mealTransportAllowance,
+    allowanceTotal,
     workDaysTarget,
     dailyBaseRate,
-    dailyTotalRate,
     earnedBasePay,
-    earnedPositionAllowance,
-    earnedMealAllowance,
     overtimeHours,
     overtimePay,
     grossPay,
@@ -2172,6 +2591,8 @@ export function calculatePayslip(
     bpjsJp,
     employerBpjsKes,
     employerBpjsTk,
+    employerBpjsJkk,
+    employerBpjsJkm,
     employerPremiums,
     periodIncomeTotal,
     pph21TaxableGross,
@@ -2179,6 +2600,10 @@ export function calculatePayslip(
     pph21,
     pph21Ter,
     pph21Ptkp,
+    paidLeaveDays,
+    pph21DecemberReconciliation,
+    pph21SetahunTerutang,
+    pph21WithheldBefore,
     lateMinutesTotal,
     lateDeduction,
     totalDeductions,
@@ -2195,11 +2620,38 @@ export function calculatePayslip(
 }
 
 /**
+ * Membersihkan baris nota tambahan invoice: buang baris tanpa deskripsi, kuantitas, atau harga satuan,
+ * lalu hitung nilai per baris. Dipakai form Admin (sebelum simpan) dan perhitungan invoice.
+ */
+export function normalizeInvoiceCharges(raw: unknown): Array<InvoiceAdditionalCharge & { amount: number }> {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: Array<InvoiceAdditionalCharge & { amount: number }> = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const item = entry as Partial<InvoiceAdditionalCharge>;
+    const description = String(item.description ?? '').trim();
+    const qty = Number(item.qty);
+    const unitPrice = Math.max(0, Math.round(Number(item.unitPrice) || 0));
+    if (!description || !Number.isFinite(qty) || qty <= 0 || unitPrice <= 0) return;
+    const roundedQty = Math.round(qty * 100) / 100;
+    cleaned.push({
+      id: String(item.id || `chg_${idx + 1}`),
+      description,
+      qty: roundedQty,
+      unit: String(item.unit ?? '').trim(),
+      unitPrice,
+      amount: Math.round(roundedQty * unitPrice),
+    });
+  });
+  return cleaned;
+}
+
+/**
  * Menghitung rekap tagihan Invoice Klien Outsourcing (INV PAYROLL & INV IMUN) khusus Admin HRD.
  * Mengikuti rumus panduan Nexa Titan:
  * Total Biaya TK = Biaya Operasional Bruto + BPJS Kes Perusahaan (4%) + BPJS TK Perusahaan (6,24%) (+ BPU opsional)
  * Management Fee = Total Biaya TK * managementFeeRate (8%)
- * Subtotal = Total Biaya TK + Management Fee
+ * Subtotal = Total Biaya TK + Management Fee + Nota Tambahan (mis. peminjaman seragam, tanpa Management Fee)
  * DPP Nilai Lain = Management Fee * (11/12) -> PPN 12% = DPP * 12%
  * PPh 23 (2%) = Management Fee (atau Subtotal) * 2%
  * Grand Total = Subtotal + PPN - PPh 23
@@ -2213,6 +2665,7 @@ export function calculateClientInvoice(params: {
   components?: PayslipComponent[];
   payrollSettings?: PayrollSettings;
   userPayrollConfigs?: Record<string, Partial<UserPayrollConfig>>;
+  leaves?: LeaveRequest[];
 }): InvoiceSummary {
   const {
     employees,
@@ -2223,6 +2676,7 @@ export function calculateClientInvoice(params: {
     components = [],
     payrollSettings = DEFAULT_PAYROLL_SETTINGS,
     userPayrollConfigs = {},
+    leaves = [],
   } = params;
 
   const mergedSettings = mergePayrollSettings(payrollSettings);
@@ -2262,7 +2716,9 @@ export function calculateClientInvoice(params: {
       overtimes,
       components,
       mergedSettings,
-      cfg
+      cfg,
+      [],
+      leaves
     );
 
     const bosDeduction = Math.max(0, Math.round(cfg?.bosDeduction ?? 0));
@@ -2330,13 +2786,27 @@ export function calculateClientInvoice(params: {
     totalOperationalCost + totalEmployerBpjsKes + totalEmployerBpjsTk + totalBpuInInvoice;
 
   const managementFee = Math.round(totalBiayaTenagaKerja * invSettings.managementFeeRate);
-  const subtotalTagihan = totalBiayaTenagaKerja + managementFee;
+  const subtotalBiayaTenagaKerja = totalBiayaTenagaKerja + managementFee;
+
+  // Nota tambahan periode ini (mis. peminjaman seragam): tanpa Management Fee, ikut Subtotal Tagihan & PPN.
+  const periodExtras = invSettings.periodExtras?.[periodKey];
+  const additionalCharges = normalizeInvoiceCharges(periodExtras?.charges);
+  const additionalNote = String(periodExtras?.note ?? '').trim();
+  const totalAdditionalCharges = additionalCharges.reduce((sum, c) => sum + c.amount, 0);
+
+  const subtotalTagihan = subtotalBiayaTenagaKerja + totalAdditionalCharges;
   const dppNilaiLain = invSettings.useDppNilaiLain
     ? Math.round(
         (managementFee * invSettings.dppRatioNumerator) / Math.max(1, invSettings.dppRatioDenominator)
       )
     : managementFee;
-  const ppnAmount = Math.round(dppNilaiLain * invSettings.ppnRate);
+  const dppAdditionalCharges = invSettings.useDppNilaiLain
+    ? Math.round(
+        (totalAdditionalCharges * invSettings.dppRatioNumerator) /
+          Math.max(1, invSettings.dppRatioDenominator)
+      )
+    : totalAdditionalCharges;
+  const ppnAmount = Math.round((dppNilaiLain + dppAdditionalCharges) * invSettings.ppnRate);
   const pph23Base = invSettings.pph23Basis === 'subtotal' ? subtotalTagihan : managementFee;
   const pph23Amount = Math.round(pph23Base * invSettings.pph23Rate);
   const grandTotal = subtotalTagihan + ppnAmount - pph23Amount;
@@ -2359,6 +2829,11 @@ export function calculateClientInvoice(params: {
     totalBpuSeparate,
     totalBiayaTenagaKerja,
     managementFee,
+    subtotalBiayaTenagaKerja,
+    additionalCharges,
+    totalAdditionalCharges,
+    dppAdditionalCharges,
+    additionalNote,
     subtotalTagihan,
     dppNilaiLain,
     ppnAmount,
@@ -2483,7 +2958,12 @@ export function renderWatermarkedPhoto(params: {
   ctx.font = '12px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(`Divisi: ${params.division} • PT Sinar Bunga Mas`, 20, scrimY + 122);
 
-  return canvas.toDataURL('image/jpeg', 0.84);
+  // Jaga ukuran hasil di bawah batas aplikasi (250 KB) dengan menurunkan kualitas JPEG.
+  for (let quality = 0.84; quality >= 0.3; quality -= 0.06) {
+    const encoded = canvas.toDataURL('image/jpeg', quality);
+    if (estimateDataUrlBytes(encoded) <= MEDIA_MAX_BYTES) return encoded;
+  }
+  return canvas.toDataURL('image/jpeg', 0.3);
 }
 
 /**
@@ -2714,7 +3194,7 @@ export function checkScheduleGaps(params: {
 
 /** Judul lengkap dokumen perjanjian kerja berdasarkan tipe kontrak karyawan. */
 export function contractTypeFullLabel(contractType: Employee['contractType']): string {
-  if (contractType === 'PKO') return 'PERJANJIAN KERJA OPERASIONAL (PKO)';
+  if (contractType === 'PKO') return 'PERJANJIAN KEMITRAAN OPERASIONAL (PKO)';
   if (contractType === 'PKWTT') return 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)';
   return 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)';
 }
@@ -2858,6 +3338,14 @@ export function buildDefaultContractDocument(
   employee: Pick<Employee, 'nik' | 'contractType' | 'baseSalary' | 'leaveQuota'>,
   year = 2026
 ): { contractNumber: string; introText: string; clauses: string[]; notes: string } {
+  if (employee.contractType === 'PKO') {
+    return {
+      contractNumber: `No. SBM/HRD/PKO/${employee.nik}/${year}`,
+      introText: PKO_INTRO,
+      clauses: buildPkoSampleClauses(),
+      notes: '',
+    };
+  }
   return {
     contractNumber: `No. SBM/HRD/${employee.contractType}/${employee.nik}/${year}`,
     introText:
@@ -3401,6 +3889,7 @@ export function normalizeShiftConfigSetting(
       earlyOutMinutes: tpl.earlyOutMinutes,
       lateOutMinutes: tpl.lateOutMinutes,
       custom: true as const,
+      ...(tpl.hidden === true ? { hidden: true as const } : {}),
     })
   );
 
@@ -3538,12 +4027,6 @@ export function safeTodoMediaUrl(
   if (typeof url !== 'string') return null;
   const trimmed = url.trim();
   if (!trimmed) return null;
-  if (
-    trimmed.startsWith('https://drive.google.com/') ||
-    trimmed.startsWith('https://lh3.googleusercontent.com/')
-  ) {
-    return trimmed;
-  }
   if (/^(profiles|documents|attendance|todos|leaves)\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9._-]{1,160}$/.test(trimmed)) {
     const filePart = trimmed.split('/').pop() ?? '';
     if (/\.(svg|html?|js|mjs|exe|bat|cmd|sh)$/i.test(filePart)) return null;

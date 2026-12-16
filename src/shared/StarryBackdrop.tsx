@@ -40,8 +40,23 @@ const STAR_COLORS = [
  * kedalaman paralaks, kelip halus, dan sesekali bintang jatuh.
  */
 export function StarryBackdrop() {
-  const { theme } = useHris();
+  const { theme, starDensity } = useHris();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Kepadatan 1–100 dibaca tiap frame lewat ref: menggeser slider hanya mengubah
+  // jumlah bintang yang digambar, tanpa membangun ulang starfield atau me-restart animasi.
+  const densityRef = useRef(starDensity);
+  // Tema juga dibaca tiap frame: di langit siang bintang digambar lebih pudar
+  // supaya tidak tampak seperti bintik debu di atas latar terang.
+  const themeRef = useRef(theme);
+  // Gambar ulang manual: saat prefers-reduced-motion tidak ada loop animasi,
+  // jadi tanpa ini perubahan kepadatan tidak terlihat sampai halaman dimuat ulang.
+  const redrawRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    densityRef.current = starDensity;
+    themeRef.current = theme;
+    redrawRef.current?.();
+  }, [starDensity, theme]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -71,7 +86,11 @@ export function StarryBackdrop() {
 
     const buildStars = () => {
       const area = width * height;
-      const count = Math.min(340, Math.max(150, Math.round(area / 6200)));
+      // Kumpulan dibuat untuk kepadatan maksimum (100 = dua kali jumlah baku);
+      // jumlah yang digambar dihitung dari densityRef tiap frame. Kepadatan 1
+      // menyisakan 1% (nyaris kosong), 50 = jumlah baku.
+      const base = Math.min(340, Math.max(150, Math.round(area / 6200)));
+      const count = base * 2;
       stars = new Array<StarParticle>(count);
       for (let i = 0; i < count; i += 1) {
         const layerRoll = Math.random();
@@ -119,7 +138,15 @@ export function StarryBackdrop() {
     const drawFrame = (timeSec: number, dt: number) => {
       ctx.clearRect(0, 0, width, height);
 
-      for (let i = 0; i < stars.length; i += 1) {
+      // Langit siang: bintang dan meteor diredupkan agar tidak seperti debu.
+      const starFade = themeRef.current === 'dark' ? 1 : 0.55;
+
+      const visible = Math.min(
+        stars.length,
+        Math.max(1, Math.round((stars.length * densityRef.current) / 100))
+      );
+
+      for (let i = 0; i < visible; i += 1) {
         const s = stars[i];
         if (!reducedMotion && dt > 0) {
           s.x += s.vx * dt;
@@ -137,7 +164,7 @@ export function StarryBackdrop() {
         const twinkle = reducedMotion
           ? 0.85
           : 0.62 + 0.38 * Math.sin(timeSec * s.twinkleSpeed + s.twinklePhase);
-        const alpha = Math.min(1, s.baseAlpha * twinkle);
+        const alpha = Math.min(1, s.baseAlpha * twinkle) * starFade;
 
         if (s.glow) {
           ctx.beginPath();
@@ -174,7 +201,7 @@ export function StarryBackdrop() {
           if (progress >= 1) {
             meteor.active = false;
           } else {
-            const fade = Math.sin(progress * Math.PI);
+            const fade = Math.sin(progress * Math.PI) * starFade;
             const norm = Math.hypot(meteor.vx, meteor.vy) || 1;
             const tailX = meteor.x - (meteor.vx / norm) * meteor.length;
             const tailY = meteor.y - (meteor.vy / norm) * meteor.length;
@@ -195,6 +222,7 @@ export function StarryBackdrop() {
 
     resize();
     drawFrame(0, 0);
+    redrawRef.current = () => drawFrame(0, 0);
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -214,6 +242,7 @@ export function StarryBackdrop() {
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      redrawRef.current = null;
     };
   }, []);
 

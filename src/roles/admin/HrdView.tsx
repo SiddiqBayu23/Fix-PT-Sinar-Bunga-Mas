@@ -6,58 +6,80 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   FileBadge2,
   FileCheck2,
   FileSpreadsheet,
+  HelpCircle,
+  History,
   MapPin,
   IdCard,
+  Package,
   Paperclip,
   Receipt,
   ShieldAlert,
   Search,
-  Trash2,
   ShieldCheck,
   UserCheck,
   UserPlus,
   Users,
+  UserX,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
+import { decidedMeta, type DecidedEntryShape } from '../../shared/approvalHistory';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { R2Image } from '../../shared/R2Image';
 import { AttendanceValidationPanel } from '../../shared/AttendanceValidationPanel';
 import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { ScheduleCalendarView } from '../../shared/ScheduleCalendarView';
 import { useSlidingIndicator } from '../../shared/useSlidingIndicator';
-import { BOOTSTRAP_ADMIN_EMAIL } from '../../utils/mediaCompression';
 import { ROLE_LABELS } from '../../types/hris';
+import type { ExitClearanceAsset, ExitClearanceRequest } from '../../types/hris';
 import {
   checkLeaveBackupCoverage,
-  evaluateEmployeeDeletion,
   formatRupiah,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
+import {
+  EXCEL_MIME,
+  buildEmployeesCsv,
+  buildEmployeesExcel,
+  downloadTextFile,
+} from '../../utils/exportUtils';
 import { AttendanceLocationSettingsPanel } from './AttendanceLocationSettingsPanel';
 import { AdminContractPanel } from './AdminContractPanel';
 import { AdminInvoicePanel } from './AdminInvoicePanel';
 import { AdminPayrollPanel } from './AdminPayrollPanel';
 import { EmployeeDetailPage } from './EmployeeDetailPage';
-import { DeleteEmployeeModal } from './DeleteEmployeeModal';
+import { EmployeeExportDialog, type EmployeeExportConfig } from './EmployeeExportDialog';
+import { EmployeeImportDialog } from './EmployeeImportDialog';
+import type { EmployeeImportRowInput } from '../../utils/employeeImport';
 import { ExportAllPanel } from './ExportAllPanel';
 import { DivisiShiftPanel } from './DivisiShiftPanel';
 import { JadwalShiftPanel } from './JadwalShiftPanel';
 import { KertasKerjaPph21Panel } from './KertasKerjaPph21Panel';
 import { NewEmployeePage } from './NewEmployeePage';
+import { NonaktifEmployeePanel } from './NonaktifEmployeePanel';
 import { SupervisorPanelView } from '../supervisor/SupervisorPanelView';
 import { ShiftSwapPolicyPanel } from './ShiftSwapPolicyPanel';
 import { DocumentValidationPanel } from './DocumentValidationPanel';
+import { ContractScanValidationPanel } from './ContractScanValidationPanel';
+import { EmployeeExitGuidePanel } from './EmployeeExitGuidePanel';
+import { InventoryPanel } from './InventoryPanel';
+import { ExitAssetChecklist } from '../../shared/ExitAssetChecklist';
 export type HrdSubTab =
   | 'persetujuan'
   | 'karyawan'
+  | 'inventaris'
+  | 'nonaktif'
+  | 'panduan-keluar'
   | 'input-karyawan'
   | 'validasi-dokumen'
   | 'absensi'
@@ -83,6 +105,8 @@ interface HrdViewProps {
   onCloseDetail?: () => void;
 }
 
+const HRD_HISTORY_PREVIEW_COUNT = 8;
+
 export function HrdView({
   activeSubTab,
   onChangeSubTab,
@@ -100,20 +124,24 @@ export function HrdView({
     overtimes,
     shiftSwaps,
     exitClearances,
+    employeeInventory,
     schedules,
     divisions,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     wibNow,
     canReview,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
     reviewExitClearance,
+    setExitAssetStatus,
     isFirebaseSynced,
-    deleteEmployee,
+    toggleEmployeeActive,
     updateEmployeeProfile,
     shiftTemplateFor,
+    addEmployeeByHrd,
   } = useHris();
 
   const [internalSubTab, setInternalSubTab] = useState<HrdSubTab>('persetujuan');
@@ -126,16 +154,23 @@ export function HrdView({
   const [searchEmp, setSearchEmp] = useState(employeeSearchSeed);
   const appliedSearchSeed = useRef(employeeSearchSeed);
   const [divisionFilter, setDivisionFilter] = useState<string>('ALL');
+  /** Pop-up ekspor Data Karyawan (format + kolom yang diunduh). */
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const noticeTimerRef = useRef<number | null>(null);
   // Panel supervisor yang sedang dipantau Admin HRD (kosong = supervisor pertama)
   const [panelSupervisorUid, setPanelSupervisorUid] = useState<string>('');
 
   const [photoPreview, setPhotoPreview] = useState<{ url: string; title: string } | null>(null);
   const [leaveBackupChoice, setLeaveBackupChoice] = useState<Record<string, string>>({});
-  const [deleteTarget, setDeleteTarget] = useState<(typeof employees)[number] | null>(null);
-  const [deletingEmployee, setDeletingEmployee] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [exemptBusyUid, setExemptBusyUid] = useState<string | null>(null);
+  const [activeBusyUid, setActiveBusyUid] = useState<string | null>(null);
+  /** Karyawan non-aktif yang slip gajinya langsung dibuka di tab Slip Gaji. */
+  const [payrollSeedUid, setPayrollSeedUid] = useState<string | null>(null);
+  /** Barang inventaris Exit Clearance yang sedang diproses HRD. */
+  const [exitAssetBusyId, setExitAssetBusyId] = useState<string | null>(null);
 
   // Tombol akses cepat karyawan mengisi kolom pencarian tabel data karyawan.
   useEffect(() => {
@@ -144,9 +179,111 @@ export function HrdView({
     if (employeeSearchSeed) setSearchEmp(employeeSearchSeed);
   }, [employeeSearchSeed]);
 
+  /** Keterangan filter tabel Data Karyawan yang sedang aktif (untuk pilihan cakupan ekspor). */
+  const employeeFilterLabel = [
+    divisionFilter !== 'ALL' ? `Divisi ${divisionFilter}` : '',
+    searchEmp.trim() ? `Kata kunci "${searchEmp.trim()}"` : '',
+  ]
+    .filter(Boolean)
+    .join(' • ');
+
+  /**
+   * Unduh Data Karyawan dari pop-up ekspor. Cakupan `all` menyertakan akun
+   * non-aktif; nama atasan langsung selalu diambil dari daftar karyawan penuh
+   * supaya tetap terisi walau yang diekspor hanya hasil filter.
+   */
+  const handleEmployeeExport = ({ format, scope, columnIds }: EmployeeExportConfig) => {
+    const rows =
+      scope === 'filtered'
+        ? filteredEmployees
+        : scope === 'all'
+          ? employees
+          : employees.filter((emp) => emp.active);
+    const scopeKey = scope === 'filtered' ? 'filter' : scope === 'all' ? 'semua-akun' : 'aktif';
+    const ext = format === 'excel' ? 'xls' : 'csv';
+    const filename = `sbum-data-karyawan-${scopeKey}-${wibNow.isoDate}.${ext}`;
+    if (format === 'csv') {
+      downloadTextFile(filename, buildEmployeesCsv(rows, columnIds, employees), 'text/csv;charset=utf-8;');
+    } else {
+      downloadTextFile(filename, buildEmployeesExcel(rows, columnIds, employees), EXCEL_MIME);
+    }
+    setExportDialogOpen(false);
+    showToast(
+      `Berhasil export ${rows.length} karyawan ke ${format === 'excel' ? 'Excel' : 'CSV'} (${filename}).`
+    );
+  };
+
   const showToast = (msg: string) => {
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     setNotice(msg);
-    window.setTimeout(() => setNotice(null), 2800);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice(null);
+      noticeTimerRef.current = null;
+    }, 4500);
+  };
+
+  /**
+   * Barang Exit Clearance = snapshot saat pengajuan + barang yang masih
+   * dipegang saat ini. Barang yang ditambahkan HRD setelah pengajuan tetap
+   * terlihat dan bisa diputuskan tanpa menunggu karyawan mengajukan ulang.
+   */
+  const exitAssetsFor = (exit: ExitClearanceRequest): ExitClearanceAsset[] => {
+    const snapshot = Array.isArray(exit.assets) ? exit.assets : [];
+    const known = new Set(snapshot.map((asset) => asset.inventoryId));
+    const currentHeld = employeeInventory
+      .filter(
+        (entry) => entry.uid === exit.uid && entry.status === 'Dipegang' && !known.has(entry.id)
+      )
+      .map(
+        (entry): ExitClearanceAsset => ({
+          inventoryId: entry.id,
+          itemName: entry.itemName,
+          category: entry.category,
+          unit: entry.unit,
+          quantity: entry.quantity,
+          requiresReturn: entry.requiresReturn,
+          status: entry.status,
+          checkedAt: '',
+          checkedBy: '',
+          note: entry.notes,
+        })
+      );
+    return [...snapshot, ...currentHeld];
+  };
+
+  /**
+   * Satu baris dari pop-up Impor Excel. Memakai alur yang sama dengan "Input
+   * Karyawan Baru" agar validasi email/divisi/peran tidak berbeda jalur.
+   */
+  const handleImportEmployee = async (input: EmployeeImportRowInput) => {
+    const supervisorUid = input.supervisorEmail
+      ? employees.find((emp) => emp.email.toLowerCase() === input.supervisorEmail)?.uid
+      : '';
+    const result = await addEmployeeByHrd({
+      name: input.name,
+      email: input.email,
+      position: input.position,
+      division: input.division,
+      role: input.role,
+      joinDate: input.joinDate,
+      contractType: input.contractType,
+      contractEnd: input.contractEnd,
+      baseSalary: input.baseSalary,
+      leaveQuota: input.leaveQuota,
+      phone: input.phone,
+      address: input.address,
+      shiftCode: input.shiftCode,
+      supervisorUid: supervisorUid || undefined,
+      initialPassword: input.initialPassword,
+    });
+    if (result.ok) {
+      showToast(`Karyawan ${input.name} ditambahkan dari Excel.`);
+      return {
+        ok: true,
+        note: `Akun login dibuat. Kata sandi awal: ${input.initialPassword}`,
+      };
+    }
+    return { ok: false, error: result.error };
   };
 
   /** Menandai karyawan sebagai bebas presensi (tidak perlu absen) atau mewajibkannya kembali. */
@@ -175,6 +312,9 @@ export function HrdView({
   const filteredEmployees = useMemo(() => {
     const q = searchEmp.trim().toLowerCase();
     return employees.filter((e) => {
+      // Karyawan non-aktif punya tab sendiri ("User Nonaktif") supaya direktori
+      // ini hanya berisi karyawan yang benar-benar berjalan.
+      if (!e.active) return false;
       const matchDiv = divisionFilter === 'ALL' || e.division === divisionFilter;
       const matchQ =
         !q ||
@@ -185,6 +325,18 @@ export function HrdView({
       return matchDiv && matchQ;
     });
   }, [employees, searchEmp, divisionFilter]);
+
+  /** Jumlah akun non-aktif untuk lencana tab "User Nonaktif". */
+  const inactiveEmployeeCount = useMemo(
+    () => employees.filter((e) => !e.active).length,
+    [employees]
+  );
+
+  // Saat keluar dari tab Slip Gaji, seed dibuang supaya membuka tab itu lagi
+  // tidak selalu melompat ke user non-aktif yang sama.
+  useEffect(() => {
+    if (subTab !== 'payroll') setPayrollSeedUid(null);
+  }, [subTab]);
 
   /** Keterangan atasan langsung pengaju (routing persetujuan). */
   const routingLabel = (supervisorUid: string) => {
@@ -206,6 +358,99 @@ export function HrdView({
   const pendingExits = exitClearances.filter((e) => e.status === 'Menunggu');
   const totalPending =
     pendingLeaves.length + pendingOvertimes.length + pendingSwaps.length + pendingExits.length;
+
+  /** Lembur dipisah agar data tidak menumpuk: siap ACC HRD, masih di atasan, dan riwayat. */
+  const overtimeReady = overtimes.filter(
+    (o) => o.status === 'Menunggu' && (!o.supervisorUid || o.supervisorStatus === 'Disetujui')
+  );
+  const overtimeWaitingSupervisor = overtimes.filter(
+    (o) =>
+      o.status === 'Menunggu' && Boolean(o.supervisorUid) && o.supervisorStatus !== 'Disetujui'
+  );
+  /** Riwayat keputusan HRD: izin, lembur, tukar shift, exit clearance yang sudah diputuskan. */
+  const hrdDecided = [
+    ...leaves
+      .filter((l) => l.status !== 'Menunggu')
+      .map((item) => ({ id: `izin-${item.id}`, label: 'Izin/Cuti', item })),
+    ...overtimes
+      .filter((o) => o.status !== 'Menunggu')
+      .map((item) => ({ id: `lembur-${item.id}`, label: 'Lembur', item })),
+    ...shiftSwaps
+      .filter((s) => s.status !== 'Menunggu')
+      .map((item) => ({ id: `shift-${item.id}`, label: 'Tukar Shift', item })),
+    ...exitClearances
+      .filter((e) => e.status !== 'Menunggu')
+      .map((item) => ({ id: `exit-${item.id}`, label: 'Exit Clearance', item })),
+  ].sort((a, b) => b.item.createdLabel.localeCompare(a.item.createdLabel));
+  const visibleHrdDecided = historyExpanded
+    ? hrdDecided
+    : hrdDecided.slice(0, HRD_HISTORY_PREVIEW_COUNT);
+
+  const stageNoteClass =
+    'rounded-xl border px-3 py-2 text-[11px] font-bold leading-relaxed flex items-start gap-2';
+
+  /** Kartu lembur: catatan tahap persetujuan ikut di dalam kartu, bukan baris terpisah. */
+  const renderOvertimeCard = (ot: (typeof overtimes)[number]) => {
+    const sup = ot.supervisorUid ? employees.find((e) => e.uid === ot.supervisorUid) : null;
+    const supNeedsApproval = Boolean(
+      ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus !== 'Disetujui'
+    );
+    const supApproved = Boolean(
+      ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus === 'Disetujui'
+    );
+    return (
+      <ApprovalCard
+        key={ot.id}
+        title={`Lembur: ${ot.employeeName} (${ot.nik})`}
+        meta={`${ot.date} • ${ot.startTime}-${ot.endTime} • ${ot.hours} jam • ${formatRupiah(ot.estimatedPay)} • ${ot.division}${routingLabel(ot.supervisorUid ?? '')}`}
+        status={ot.status}
+        reason={ot.reason}
+        approveLabel={supNeedsApproval ? 'Menunggu Atasan' : 'Setujui'}
+        extraContent={
+          supNeedsApproval ? (
+            <div className={`${stageNoteClass} border-amber-300 bg-amber-50 text-amber-900`}>
+              <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>
+                Tahap 1: Lembur wajib disetujui Atasan (
+                <strong>{sup?.name ?? 'Supervisor'}</strong>) terlebih dahulu sebelum ACC final HRD.
+              </span>
+            </div>
+          ) : supApproved ? (
+            <div className={`${stageNoteClass} border-emerald-300 bg-emerald-50 text-emerald-900`}>
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+              <span>
+                Tahap 1 selesai: disetujui Atasan (
+                <strong>{ot.supervisorReviewedBy ?? sup?.name ?? 'Supervisor'}</strong>). Siap ACC
+                final HRD.
+              </span>
+            </div>
+          ) : undefined
+        }
+        onApprove={
+          supNeedsApproval || !canReview(ot.uid, ot.supervisorUid)
+            ? undefined
+            : () => {
+                void reviewOvertime(ot.id, 'Disetujui').then((res) =>
+                  showToast(
+                    res.ok ? `Lembur ${ot.employeeName} disetujui.` : (res.error ?? 'Lembur gagal disetujui.')
+                  )
+                );
+              }
+        }
+        onReject={
+          canReview(ot.uid, ot.supervisorUid)
+            ? () => {
+                void reviewOvertime(ot.id, 'Ditolak').then((res) =>
+                  showToast(
+                    res.ok ? `Lembur ${ot.employeeName} ditolak.` : (res.error ?? 'Lembur gagal ditolak.')
+                  )
+                );
+              }
+            : undefined
+        }
+      />
+    );
+  };
   const pendingDocValidationCount = useMemo(
     () =>
       employees.filter((emp) => {
@@ -214,33 +459,39 @@ export function HrdView({
         const meta = employeeDocumentMeta[emp.uid] ?? {};
         const ktpWaiting = Boolean(docs.ktp) && (meta.ktp?.validationStatus ?? 'Menunggu') === 'Menunggu';
         const kkWaiting = Boolean(docs.kk) && (meta.kk?.validationStatus ?? 'Menunggu') === 'Menunggu';
-        return ktpWaiting || kkWaiting;
+        const contract = employeeContracts[emp.uid];
+        const contractWaiting =
+          Boolean(contract?.signedScanUrl) &&
+          (contract?.signedScanReviewStatus ?? 'Menunggu') === 'Menunggu';
+        return ktpWaiting || kkWaiting || contractWaiting;
       }).length,
-    [employees, employeeDocuments, employeeDocumentMeta]
+    [employees, employeeDocuments, employeeDocumentMeta, employeeContracts]
   );
   const presentToday = attendance.filter((a) => a.date === wibNow.isoDate).length;
 
   if (!currentUser || currentUser.role !== 'hrd') return null;
 
-  const handleConfirmDeleteEmployee = async () => {
-    if (!deleteTarget || deletingEmployee) return;
-    setDeletingEmployee(true);
-    setDeleteError(null);
-    const target = deleteTarget;
+  /**
+   * Menonaktifkan karyawan dari Data Karyawan. Penghapusan permanen tidak lagi
+   * tersedia di sini: user harus dinonaktifkan dulu, lalu dihapus dari tab
+   * "User Nonaktif".
+   */
+  const handleDeactivateEmployee = async (emp: (typeof employees)[number]) => {
+    if (activeBusyUid) return;
+    setActiveBusyUid(emp.uid);
     try {
-      const res = await deleteEmployee(target.uid);
+      const res = await toggleEmployeeActive(emp.uid, false);
       if (!res.ok) {
-        setDeleteError(res.error);
+        showToast(res.error);
         return;
       }
-      setDeleteTarget(null);
       showToast(
-        res.authDeleted
-          ? `User ${target.name} (${target.nik}) dihapus permanen dari sistem & Supabase Auth.`
-          : `Data ${target.name} (${target.nik}) dihapus dari HRIS; akses login diblokir. Hapus akun Auth membutuhkan Edge Function delete-employee.`
+        res.authLocked
+          ? `Akun ${emp.name} dinonaktifkan: tidak bisa login lagi. Data gaji & pajaknya tetap tersimpan di tab User Nonaktif.`
+          : `Akun ${emp.name} dinonaktifkan di database kepegawaian dan pindah ke tab User Nonaktif.`
       );
     } finally {
-      setDeletingEmployee(false);
+      setActiveBusyUid(null);
     }
   };
 
@@ -282,9 +533,12 @@ export function HrdView({
       {/* KPI Summary Strip */}
       <div className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl bg-white p-4 border border-slate-200/80 shadow-xs">
-          <div className="text-xs font-semibold text-slate-500">Total Karyawan</div>
+          <div className="text-xs font-semibold text-slate-500">Karyawan Aktif</div>
           <div className="mt-1 text-2xl font-extrabold text-[#0B2453] tabular-nums">
-            {employees.length}
+            {employees.length - inactiveEmployeeCount}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {inactiveEmployeeCount} user nonaktif
           </div>
         </div>
         <div className="rounded-2xl bg-white p-4 border border-slate-200/80 shadow-xs">
@@ -337,8 +591,23 @@ export function HrdView({
               icon: <Users className="w-4 h-4 shrink-0" />,
             },
             {
+              id: 'inventaris',
+              label: 'Inventaris Karyawan',
+              icon: <Package className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'nonaktif',
+              label: `User Nonaktif (${inactiveEmployeeCount})`,
+              icon: <UserX className="w-4 h-4 shrink-0" />,
+            },
+            {
+              id: 'panduan-keluar',
+              label: 'Panduan Keluar/Nonaktif',
+              icon: <HelpCircle className="w-4 h-4 shrink-0" />,
+            },
+            {
               id: 'validasi-dokumen',
-              label: `Validasi KTP/KK (${pendingDocValidationCount})`,
+              label: `Validasi Dokumen (${pendingDocValidationCount})`,
               icon: <FileCheck2 className="w-4 h-4 shrink-0" />,
             },
             {
@@ -422,15 +691,36 @@ export function HrdView({
         ))}
       </div>
 
-      {notice && (
-        <div
-          role="status"
-          className="no-print rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-800 flex items-center gap-2"
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{notice}</span>
-        </div>
-      )}
+      {notice && (() => {
+        const isErr = /\b(gagal|tidak|ditolak|minimal|maksimal|masih|harus|hanya)\b/i.test(
+          notice
+        );
+        return (
+          <div
+            role="status"
+            className={`no-print fixed bottom-20 sm:bottom-6 right-4 left-4 sm:left-auto z-50 sm:max-w-md rounded-2xl px-4 py-3 text-xs sm:text-sm font-semibold shadow-lg border flex items-start gap-2.5 ${
+              isErr
+                ? 'bg-rose-50 border-rose-300 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            {isErr ? (
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            )}
+            <span className="flex-1">{notice}</span>
+            <button
+              type="button"
+              aria-label="Tutup notifikasi"
+              onClick={() => setNotice(null)}
+              className="shrink-0 opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* SUBTAB 1: PERSETUJUAN */}
       {subTab === 'persetujuan' && (
@@ -565,8 +855,12 @@ export function HrdView({
                                 selectedEmp
                                   ? { uid: selectedEmp.uid, name: selectedEmp.name }
                                   : undefined
-                              ).then(() =>
-                                showToast(`Izin/Cuti ${lv.employeeName} disetujui.`)
+                              ).then((res) =>
+                                showToast(
+                                  res.ok
+                                    ? `Izin/Cuti ${lv.employeeName} disetujui.`
+                                    : res.error ?? 'Gagal menyetujui izin/cuti.'
+                                )
                               );
                             }
                           : undefined
@@ -574,8 +868,12 @@ export function HrdView({
                       onReject={
                         canReview(lv.uid, lv.supervisorUid)
                           ? () => {
-                              void reviewLeave(lv.id, 'Ditolak').then(() =>
-                                showToast(`Izin/Cuti ${lv.employeeName} ditolak.`)
+                              void reviewLeave(lv.id, 'Ditolak').then((res) =>
+                                showToast(
+                                  res.ok
+                                    ? `Izin/Cuti ${lv.employeeName} ditolak.`
+                                    : res.error ?? 'Gagal menolak izin/cuti.'
+                                )
                               );
                             }
                           : undefined
@@ -605,98 +903,55 @@ export function HrdView({
                 </p>
               )}
 
-              {overtimes.map((ot) => {
-                const sup = ot.supervisorUid
-                  ? employees.find((e) => e.uid === ot.supervisorUid)
-                  : null;
-                const supNeedsApproval = Boolean(
-                  ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus !== 'Disetujui'
-                );
-                const supApproved = Boolean(
-                  ot.status === 'Menunggu' && ot.supervisorUid && ot.supervisorStatus === 'Disetujui'
-                );
-                return (
-                  <div key={ot.id} className="space-y-1.5">
-                    {supNeedsApproval && (
-                      <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>
-                          Tahap 1: Lembur wajib disetujui Atasan (
-                          <strong>{sup?.name ?? 'Supervisor'}</strong>) terlebih dahulu sebelum ACC final HRD.
-                        </span>
-                      </div>
-                    )}
-                    {supApproved && (
-                      <div className="text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>
-                          Tahap 1 Selesai: Disetujui Atasan (
-                          <strong>{ot.supervisorReviewedBy ?? sup?.name ?? 'Supervisor'}</strong>). Siap ACC final HRD.
-                        </span>
-                      </div>
-                    )}
-                    <ApprovalCard
-                      title={`Lembur: ${ot.employeeName} (${ot.nik})`}
-                      meta={`${ot.date} • ${ot.startTime}-${ot.endTime} • ${ot.hours} jam • ${formatRupiah(ot.estimatedPay)} • ${ot.division}${routingLabel(ot.supervisorUid ?? '')}`}
-                      status={ot.status}
-                      reason={ot.reason}
-                      approveLabel={supNeedsApproval ? 'Menunggu Atasan' : 'Setujui'}
-                      onApprove={
-                        supNeedsApproval || !canReview(ot.uid, ot.supervisorUid)
-                          ? undefined
-                          : () => {
-                              void reviewOvertime(ot.id, 'Disetujui').then((res) =>
-                                showToast(
-                                  res.ok
-                                    ? `Lembur ${ot.employeeName} disetujui.`
-                                    : (res.error ?? 'Lembur gagal disetujui.')
-                                )
-                              );
-                            }
-                      }
-                      onReject={
-                        canReview(ot.uid, ot.supervisorUid)
-                          ? () => {
-                              void reviewOvertime(ot.id, 'Ditolak').then((res) =>
-                                showToast(
-                                  res.ok
-                                    ? `Lembur ${ot.employeeName} ditolak.`
-                                    : (res.error ?? 'Lembur gagal ditolak.')
-                                )
-                              );
-                            }
-                          : undefined
-                      }
-                    />
+              {overtimes.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-baseline justify-between gap-2 border-b border-slate-200/70 pb-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                      Lembur
+                    </h3>
+                    <span className="text-[11px] font-bold tabular-nums text-slate-500">
+                      {pendingOvertimes.length} menunggu
+                    </span>
                   </div>
-                );
-              })}
+
+                  {overtimeReady.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-800">
+                        Siap ACC final HRD ({overtimeReady.length})
+                      </p>
+                      {overtimeReady.map(renderOvertimeCard)}
+                    </div>
+                  )}
+
+                  {overtimeWaitingSupervisor.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wide text-amber-800">
+                        Menunggu persetujuan atasan ({overtimeWaitingSupervisor.length})
+                      </p>
+                      {overtimeWaitingSupervisor.map(renderOvertimeCard)}
+                    </div>
+                  )}
+
+                </div>
+              )}
+
+              {shiftSwaps.length > 0 && (
+                <div className="flex items-baseline justify-between gap-2 border-b border-slate-200/70 pb-2">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Tukar Shift
+                  </h3>
+                  <span className="text-[11px] font-bold tabular-nums text-slate-500">
+                    {pendingSwaps.length} menunggu
+                  </span>
+                </div>
+              )}
 
               {shiftSwaps.map((sw) => {
                 const peerNeedsApproval = Boolean(sw.targetUid && sw.peerStatus === 'Menunggu');
                 const peerApproved = sw.targetUid && sw.peerStatus === 'Disetujui';
 
                 return (
-                  <div key={sw.id} className="space-y-1.5">
-                    {peerNeedsApproval && (
-                      <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>
-                          Tahap 1: Menunggu konfirmasi rekan (
-                          <strong>{sw.targetEmployeeName ?? 'rekan kerja'}</strong>) terlebih dahulu
-                          sebelum dapat disetujui HRD.
-                        </span>
-                      </div>
-                    )}
-                    {peerApproved && (
-                      <div className="text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-300 px-3.5 py-1.5 rounded-xl flex items-center gap-2">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>
-                          Tahap 1 Selesai: Rekan (<strong>{sw.targetEmployeeName}</strong>) telah
-                          menyetujui pertukaran ini. Siap disetujui HRD.
-                        </span>
-                      </div>
-                    )}
+                  <div key={sw.id}>
                     <ApprovalCard
                       title={`Tukar Shift: ${sw.employeeName} (${sw.nik}) ${
                         sw.targetEmployeeName ? `↔ ${sw.targetEmployeeName}` : ''
@@ -707,6 +962,27 @@ export function HrdView({
                       status={sw.status}
                       reason={sw.reason}
                       approveLabel={peerNeedsApproval ? 'Menunggu Rekan' : 'Setujui'}
+                      extraContent={
+                        peerNeedsApproval ? (
+                          <div className={`${stageNoteClass} border-amber-300 bg-amber-50 text-amber-900`}>
+                            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              Tahap 1: Menunggu konfirmasi rekan (
+                              <strong>{sw.targetEmployeeName ?? 'rekan kerja'}</strong>) terlebih
+                              dahulu sebelum dapat disetujui HRD.
+                            </span>
+                          </div>
+                        ) : peerApproved ? (
+                          <div className={`${stageNoteClass} border-emerald-300 bg-emerald-50 text-emerald-900`}>
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                            <span>
+                              Tahap 1 selesai: rekan (
+                              <strong>{sw.targetEmployeeName}</strong>) telah menyetujui pertukaran
+                              ini. Siap disetujui HRD.
+                            </span>
+                          </div>
+                        ) : undefined
+                      }
                       onApprove={
                         peerNeedsApproval || !canReview(sw.uid, sw.supervisorUid)
                           ? undefined
@@ -738,40 +1014,192 @@ export function HrdView({
                 );
               })}
 
-              {exitClearances.map((ex) => (
-                <ApprovalCard
-                  key={ex.id}
-                  title={`Exit Clear: ${ex.employeeName} (${ex.nik})`}
-                  meta={`Hari terakhir: ${ex.lastWorkingDate} • ${ex.position} • checklist ${ex.checklist.filter((c) => c.cleared).length}/${ex.checklist.length}${routingLabel(ex.supervisorUid ?? '')}`}
-                  status={ex.status}
-                  reason={ex.reason}
-                  approveLabel="Finalisasi Exit Clear"
-                  onApprove={
-                    canReview(ex.uid, ex.supervisorUid)
-                      ? () => {
-                          void reviewExitClearance(ex.id, 'Disetujui').then(() =>
-                            showToast(`Exit Clearance ${ex.employeeName} disetujui.`)
-                          );
-                        }
-                      : undefined
-                  }
-                  onReject={
-                    ex.status === 'Menunggu' && canReview(ex.uid, ex.supervisorUid)
-                      ? () => {
-                          void reviewExitClearance(ex.id, 'Ditolak').then(() =>
-                            showToast(`Exit Clearance ${ex.employeeName} ditolak.`)
-                          );
-                        }
-                      : undefined
-                  }
-                />
-              ))}
+              {exitClearances.length > 0 && (
+                <div className="flex items-baseline justify-between gap-2 border-b border-slate-200/70 pb-2">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Exit Clearance
+                  </h3>
+                  <span className="text-[11px] font-bold tabular-nums text-slate-500">
+                    {pendingExits.length} menunggu
+                  </span>
+                </div>
+              )}
+
+              {exitClearances.map((ex) => {
+                const exitAssets = exitAssetsFor(ex);
+                const pendingReturn = exitAssets.filter(
+                  (asset) => asset.requiresReturn && asset.status === 'Dipegang'
+                ).length;
+                const settledAssets = exitAssets.filter((asset) => asset.status !== 'Dipegang').length;
+                return (
+                  <ApprovalCard
+                    key={ex.id}
+                    title={`Exit Clear: ${ex.employeeName} (${ex.nik})`}
+                    meta={`Hari terakhir: ${ex.lastWorkingDate} • ${ex.position} • checklist ${ex.checklist.filter((c) => c.cleared).length}/${ex.checklist.length} • barang ${settledAssets}/${exitAssets.length}${routingLabel(ex.supervisorUid ?? '')}`}
+                    status={ex.status}
+                    reason={ex.reason}
+                    extraContent={
+                      <ExitAssetChecklist
+                        assets={exitAssets}
+                        readOnly={!canReview(ex.uid, ex.supervisorUid) || ex.status !== 'Menunggu'}
+                        busyId={exitAssetBusyId}
+                        onSetStatus={(inventoryId, status) => {
+                          setExitAssetBusyId(inventoryId);
+                          void setExitAssetStatus(ex.id, inventoryId, status).then((res) => {
+                            setExitAssetBusyId(null);
+                            showToast(
+                              res.ok
+                                ? `Status barang diperbarui: ${status}.`
+                                : res.error ?? 'Gagal memperbarui status barang.'
+                            );
+                          });
+                        }}
+                      />
+                    }
+                    approveLabel="Finalisasi Exit Clear"
+                    onApprove={
+                      canReview(ex.uid, ex.supervisorUid)
+                        ? () => {
+                            if (pendingReturn > 0) {
+                              showToast(
+                                `Masih ada ${pendingReturn} barang wajib dikembalikan. Selesaikan dulu inventarisnya.`
+                              );
+                              return;
+                            }
+                            const belumSelesai = ex.checklist.filter((c) => !c.cleared).length;
+                            const pesan =
+                              belumSelesai > 0
+                                ? `${belumSelesai} item serah-terima belum dicentang. Finalisasi tetap menandai semuanya selesai. Lanjutkan?`
+                                : `Finalisasi exit clearance ${ex.employeeName}?`;
+                            if (!window.confirm(pesan)) return;
+                            void reviewExitClearance(ex.id, 'Disetujui').then((res) =>
+                              showToast(
+                                res.ok
+                                  ? `Exit Clearance ${ex.employeeName} disetujui.`
+                                  : res.error ?? 'Gagal menyetujui exit clearance.'
+                              )
+                            );
+                          }
+                        : undefined
+                    }
+                    onReject={
+                      ex.status === 'Menunggu' && canReview(ex.uid, ex.supervisorUid)
+                        ? () => {
+                            void reviewExitClearance(ex.id, 'Ditolak').then((res) =>
+                              showToast(
+                                res.ok
+                                  ? `Exit Clearance ${ex.employeeName} ditolak.`
+                                  : res.error ?? 'Gagal menolak exit clearance.'
+                              )
+                            );
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
+          </section>
+
+          {/* Riwayat keputusan HRD */}
+          <section className="rounded-3xl bg-white p-5 shadow-xs border border-slate-200/80 space-y-3 lg:col-span-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="w-1 h-5 rounded-full bg-[#C69214]" aria-hidden="true" />
+                <History className="w-4 h-4 text-[#0B2453]" aria-hidden="true" />
+                <h2 className="text-base font-extrabold text-[#0B2453]">
+                  Riwayat Keputusan HRD
+                </h2>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-xs font-extrabold tabular-nums text-[#0B2453]">
+                  {hrdDecided.length} keputusan
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {historyExpanded
+                    ? 'Seluruh riwayat'
+                    : `${Math.min(hrdDecided.length, HRD_HISTORY_PREVIEW_COUNT)} terbaru`}
+                </div>
+              </div>
+            </div>
+
+            {hrdDecided.length === 0 ? (
+              <p className="text-xs text-slate-500">Belum ada pengajuan yang diputuskan.</p>
+            ) : (
+              <>
+                <ul
+                  className={
+                    historyExpanded
+                      ? 'space-y-2 max-h-[520px] overflow-y-auto pr-1'
+                      : 'space-y-2'
+                  }
+                >
+                  {visibleHrdDecided.map((entry) => {
+                    const meta = decidedMeta(entry.item as unknown as DecidedEntryShape);
+                    const approved = entry.item.status === 'Disetujui';
+                    return (
+                      <li
+                        key={entry.id}
+                        className="rounded-2xl border border-slate-200/80 bg-[#F9FBFE] px-4 py-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <span className="inline-flex rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                              {entry.label}
+                            </span>
+                            <div className="text-xs font-bold text-[#0B2453] truncate">
+                              {entry.item.employeeName}
+                            </div>
+                            {meta && (
+                              <div className="text-[11px] leading-relaxed text-slate-500">
+                                {meta}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                              approved
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            {approved ? (
+                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                            ) : (
+                              <X className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            {entry.item.status}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {hrdDecided.length > HRD_HISTORY_PREVIEW_COUNT && (
+                  <button
+                    type="button"
+                    onClick={() => setHistoryExpanded((prev) => !prev)}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 cursor-pointer transition-colors"
+                  >
+                    {historyExpanded
+                      ? 'Ringkas riwayat'
+                      : `Tampilkan semua ${hrdDecided.length} keputusan`}
+                    {historyExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </>
+            )}
           </section>
         </div>
       )}
 
       {/* SUBTAB 2: DATA KARYAWAN */}
+      {subTab === 'inventaris' && <InventoryPanel onShowToast={showToast} />}
+
       {subTab === 'karyawan' && (
         <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-xs border border-slate-200/80 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -802,22 +1230,65 @@ export function HrdView({
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSubTab('input-karyawan')}
-              className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Input Karyawan Baru</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setExportDialogOpen(true)}
+                disabled={employees.length === 0}
+                className="h-10 px-4 rounded-xl border border-[#0B2453] bg-white hover:bg-[#EAF2FD] text-[#0B2453] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Ekspor Excel / CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportDialogOpen(true)}
+                className="h-10 px-4 rounded-xl border border-[#C69214]/50 bg-[#FFFBEB] hover:bg-[#FFF4D6] text-[#0B2453] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Impor Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('input-karyawan')}
+                className="h-10 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Input Karyawan Baru</span>
+              </button>
+            </div>
           </div>
 
+          {exportDialogOpen && (
+            <EmployeeExportDialog
+              activeCount={employees.filter((emp) => emp.active).length}
+              filteredCount={filteredEmployees.length}
+              totalCount={employees.length}
+              filterLabel={employeeFilterLabel}
+              onDownload={handleEmployeeExport}
+              onClose={() => setExportDialogOpen(false)}
+            />
+          )}
+
+
+          {importDialogOpen && (
+            <EmployeeImportDialog
+              divisions={divisions}
+              existingEmails={employees.map((emp) => emp.email)}
+              today={wibNow.isoDate}
+              onImport={handleImportEmployee}
+              onClose={() => setImportDialogOpen(false)}
+            />
+          )}
 
           {filteredEmployees.length === 0 && (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-1">
-              <p className="text-xs font-bold text-slate-600">Tidak ada karyawan yang cocok.</p>
+              <p className="text-xs font-bold text-slate-600">
+                Tidak ada karyawan aktif yang cocok.
+              </p>
               <p className="text-[11px] text-slate-500">
-                Ubah kata kunci pencarian atau pilih divisi lain.
+                Ubah kata kunci pencarian atau pilih divisi lain. Karyawan non-aktif ada di tab
+                User Nonaktif.
               </p>
             </div>
           )}
@@ -955,42 +1426,42 @@ export function HrdView({
                       </div>
                     </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
-                      {(() => {
-                        const del = evaluateEmployeeDeletion({
-                          actorUid: currentUser.uid,
-                          actorRole: currentUser.role,
-                          target: emp,
-                          bootstrapAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
-                        });
-                        return (
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onOpenDetail?.(emp.uid)}
-                              title={`Buka data pribadi, KTP/KK, bank, dan jabatan ${emp.name}`}
-                              aria-label={`Detail karyawan ${emp.name}`}
-                              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg text-[11px] font-extrabold bg-[#0B2453] text-white hover:bg-[#163A7A] transition-all cursor-pointer"
-                            >
-                              <IdCard className="w-3 h-3" />
-                              Detail
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!del.allowed || deletingEmployee}
-                              onClick={() => {
-                                setDeleteError(null);
-                                setDeleteTarget(emp);
-                              }}
-                              title={!del.allowed ? del.message : `Hapus permanen user ${emp.name}`}
-                              aria-label={`Hapus user ${emp.name}`}
-                              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              Hapus
-                            </button>
-                          </div>
-                        );
-                      })()}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail?.(emp.uid)}
+                          title={`Buka data pribadi, KTP/KK, bank, dan jabatan ${emp.name}`}
+                          aria-label={`Detail karyawan ${emp.name}`}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg text-[11px] font-extrabold bg-[#0B2453] text-white hover:bg-[#163A7A] transition-all cursor-pointer"
+                        >
+                          <IdCard className="w-3 h-3" />
+                          Detail
+                        </button>
+                        <button
+                          type="button"
+                          disabled={activeBusyUid === emp.uid || emp.uid === currentUser.uid}
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                `Nonaktifkan ${emp.name} (${emp.nik})? Login & presensi karyawan ini langsung diblokir.`
+                              )
+                            ) {
+                              return;
+                            }
+                            void handleDeactivateEmployee(emp);
+                          }}
+                          title={
+                            emp.uid === currentUser.uid
+                              ? 'Akun Anda sendiri tidak bisa dinonaktifkan.'
+                              : `Nonaktifkan akun ${emp.name} (pindah ke tab User Nonaktif)`
+                          }
+                          aria-label={`Nonaktifkan ${emp.name}`}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[11px] font-extrabold border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
+                        >
+                          <UserX className="w-3 h-3" />
+                          {activeBusyUid === emp.uid ? 'Memproses…' : 'Nonaktifkan'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1000,6 +1471,19 @@ export function HrdView({
         </section>
       )}
 
+      {/* SUBTAB 2a: USER NONAKTIF (gaji & pajak tetap bisa dilihat) */}
+      {subTab === 'nonaktif' && (
+        <NonaktifEmployeePanel
+          onOpenDetail={(uid) => onOpenDetail?.(uid)}
+          onOpenPayroll={(uid) => {
+            setPayrollSeedUid(uid);
+            setSubTab('payroll');
+          }}
+          onOpenPph21={() => setSubTab('kertas-kerja-pph21')}
+          onShowToast={showToast}
+        />
+      )}
+
       {/* SUBTAB 3: VALIDASI ABSENSI & FOTO/GPS */}
       {subTab === 'absensi' && <AttendanceValidationPanel onShowToast={showToast} />}
 
@@ -1007,7 +1491,13 @@ export function HrdView({
       {subTab === 'jadwal' && (<JadwalShiftPanel onShowToast={showToast} onOpenDivisiTab={() => setSubTab('divisi')} />)}
 
       {/* SUBTAB 5: SLIP GAJI PER KARYAWAN */}
-      {subTab === 'payroll' && <AdminPayrollPanel onShowToast={showToast} />}
+      {subTab === 'payroll' && (
+        <AdminPayrollPanel
+          onShowToast={showToast}
+          initialEmployeeUid={payrollSeedUid ?? undefined}
+          initialStatusFilter={payrollSeedUid ? 'inactive' : undefined}
+        />
+      )}
 
       {/* SUBTAB 5a: KERTAS KERJA PPh 21 (dihitung dari data aplikasi) */}
       {subTab === 'kertas-kerja-pph21' && <KertasKerjaPph21Panel />}
@@ -1032,12 +1522,18 @@ export function HrdView({
       {/* SUBTAB 5b: PENGATURAN LOKASI & RADIUS PRESENSI */}
       {subTab === 'lokasi' && <AttendanceLocationSettingsPanel onShowToast={showToast} />}
 
-      {/* SUBTAB: VALIDASI DOKUMEN KTP & KK */}
+      {/* SUBTAB: VALIDASI DOKUMEN KTP/KK + KONTRAK */}
       {subTab === 'validasi-dokumen' && (
-        <DocumentValidationPanel
-          onOpenDetail={(uid) => onOpenDetail?.(uid)}
-          onShowToast={showToast}
-        />
+        <div className="space-y-4">
+          <ContractScanValidationPanel
+            onOpenDetail={(uid) => onOpenDetail?.(uid)}
+            onShowToast={showToast}
+          />
+          <DocumentValidationPanel
+            onOpenDetail={(uid) => onOpenDetail?.(uid)}
+            onShowToast={showToast}
+          />
+        </div>
       )}
 
       {/* SUBTAB 5: PANEL SUPERVISOR */}
@@ -1089,6 +1585,9 @@ export function HrdView({
         </section>
       )}
 
+      {/* SUBTAB: PANDUAN KARYAWAN KELUAR / NONAKTIF */}
+      {subTab === 'panduan-keluar' && <EmployeeExitGuidePanel onOpenSubTab={setSubTab} />}
+
       {/* SUBTAB 6: EXPORT SEMUA */}
       {subTab === 'bantu-presensi' && <AssistedAttendancePanel onShowToast={showToast} />}
 
@@ -1123,19 +1622,7 @@ export function HrdView({
           </div>
         </div>
       )}
-
-      <DeleteEmployeeModal
-        employee={deleteTarget}
-        busy={deletingEmployee}
-        error={deleteError}
-        onCancel={() => {
-          if (!deletingEmployee) {
-            setDeleteTarget(null);
-            setDeleteError(null);
-          }
-        }}
-        onConfirm={() => void handleConfirmDeleteEmployee()}
-      />
     </div>
   );
 }
+

@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { AdminDashboardView } from './roles/admin/AdminDashboardView';
+import { AiAssistantView } from './roles/admin/AiAssistantView';
 import { AppVersionBadge } from './shared/AppVersionBadge';
 import { AttendanceModal } from './shared/AttendanceModal';
 import { BottomNav } from './shared/BottomNav';
@@ -31,6 +32,36 @@ import type {
   SubmissionSubTab,
 } from './types/hris';
 import { NO_SCHEDULE_ATTENDANCE_NOTICE } from './utils/hrisLogic';
+import { supabase } from './supabase';
+
+function recordPushClick(url: string): void {
+  if (!supabase) return;
+  void supabase.rpc('record_push_click', { p_url: url }).then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+const MAIN_TABS: readonly MainTab[] = [
+  'beranda',
+  'presensi',
+  'schedule',
+  'pengajuan',
+  'dokumen',
+  'hrd',
+  'ai',
+  'pengaturan',
+];
+
+function isMainTab(value: string | null): value is MainTab {
+  return value !== null && (MAIN_TABS as readonly string[]).includes(value);
+}
+
+function isIsoDate(value: string | null): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 
 function HrisShell() {
   const {
@@ -56,7 +87,9 @@ function HrisShell() {
   const [employeeSearchSeed, setEmployeeSearchSeed] = useState('');
   const [attendanceModalMode, setAttendanceModalMode] = useState<'in' | 'out' | null>(null);
   const [employeeDetailUid, setEmployeeDetailUid] = useState<string | null>(null);
+  const [focusScheduleDate, setFocusScheduleDate] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const deepLinkAppliedRef = useRef(false);
 
   // ------------------------------------------------------------------ riwayat tab
   // Shell Android memanggil webView.goBack() saat tombol back ditekan dan hanya
@@ -157,6 +190,92 @@ function HrisShell() {
     // langsung keluar aplikasi, bukan memutar ulang tab sesi sebelumnya.
     if (!sessionActive && !isPasswordRecovery) resetNavToBase();
   }, [sessionActive, isPasswordRecovery, resetNavToBase]);
+
+  // Deep link dari notifikasi: /?tab=schedule&date=YYYY-MM-DD
+  useEffect(() => {
+    if (!sessionActive) {
+      deepLinkAppliedRef.current = false;
+      return;
+    }
+    if (deepLinkAppliedRef.current) return;
+    deepLinkAppliedRef.current = true;
+
+    const params = new URLSearchParams(window.location.search);
+    const dateParam = params.get('date');
+    const tabParam = params.get('tab');
+    const isPushClick = params.get('push') === '1';
+    const nextDate = isIsoDate(dateParam) ? dateParam : null;
+    let nextTab = isMainTab(tabParam) ? tabParam : null;
+
+    if (nextTab === 'hrd' && currentUser?.role !== 'hrd' && currentUser?.role !== 'supervisor') {
+      nextTab = 'beranda';
+    }
+    if (nextTab === 'presensi' && currentUser?.attendanceExempt === true) {
+      nextTab = 'beranda';
+    }
+
+    if (isPushClick) {
+      recordPushClick(`${window.location.pathname}${window.location.search}`);
+    }
+
+    if (nextDate) setFocusScheduleDate(nextDate);
+    if (nextTab) {
+      activeTabRef.current = nextTab;
+      setActiveTab(nextTab);
+    } else if (nextDate) {
+      activeTabRef.current = 'schedule';
+      setActiveTab('schedule');
+    }
+
+    if (nextTab || nextDate) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('tab');
+      url.searchParams.delete('date');
+      url.searchParams.delete('push');
+      window.history.replaceState(
+        { sbmTab: nextTab ?? 'schedule' },
+        '',
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }
+  }, [sessionActive, currentUser]);
+
+  // Tab yang sudah terbuka: SW mengirim pesan setelah fokus, bukan navigasi.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleNotificationClick = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== 'SBM_NOTIFICATION_CLICK' || typeof data.url !== 'string') {
+        return;
+      }
+
+      let target: URL;
+      try {
+        target = new URL(data.url, window.location.origin);
+      } catch {
+        return;
+      }
+
+      const tab = target.searchParams.get('tab');
+      const date = target.searchParams.get('date');
+      if (target.searchParams.get('push') === '1') {
+        recordPushClick(`${target.pathname}${target.search}`);
+      }
+      if (isIsoDate(date)) setFocusScheduleDate(date);
+
+      if (isMainTab(tab)) {
+        activeTabRef.current = tab;
+        setActiveTab(tab);
+      } else if (isIsoDate(date)) {
+        activeTabRef.current = 'schedule';
+        setActiveTab('schedule');
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleNotificationClick);
+    return () => navigator.serviceWorker.removeEventListener('message', handleNotificationClick);
+  }, []);
   // Badge = pengajuan yang memang bisa diputuskan user ini (HRD: semua, supervisor: bawahan se-divisi).
   const pendingApprovalsCount = useMemo(
     () =>
@@ -240,12 +359,17 @@ function HrisShell() {
   const canAccessHrdPanel = isHrd || isSupervisor;
   const safeActiveTab: MainTab =
     (!canAccessHrdPanel && activeTab === 'hrd') ||
+    (!isHrd && activeTab === 'ai') ||
     (currentUser.attendanceExempt === true && activeTab === 'presensi')
       ? 'beranda'
       : activeTab;
 
   const handleSelectTab = (tab: MainTab) => {
     if (tab === 'hrd' && !canAccessHrdPanel) {
+      goToTab('beranda');
+      return;
+    }
+    if (tab === 'ai' && !isHrd) {
       goToTab('beranda');
       return;
     }
@@ -330,7 +454,10 @@ function HrisShell() {
         )}
 
         {safeActiveTab === 'schedule' && (
-          <ScheduleView onOpenShiftSwap={navigateSubmission} />
+          <ScheduleView
+            onOpenShiftSwap={navigateSubmission}
+            focusDate={focusScheduleDate}
+          />
         )}
 
         {safeActiveTab === 'pengajuan' && (
@@ -375,6 +502,10 @@ function HrisShell() {
             onOpenDetail={openEmployeeDetail}
             onCloseDetail={closeEmployeeDetail}
           />
+        )}
+
+        {safeActiveTab === 'ai' && isHrd && (
+          <AiAssistantView onOpenSettings={() => handleSelectTab('pengaturan')} />
         )}
 
         {safeActiveTab === 'pengaturan' && <SettingsView />}

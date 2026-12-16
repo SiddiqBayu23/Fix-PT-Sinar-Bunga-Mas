@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   CalendarDays,
@@ -31,6 +31,7 @@ import {
   formatIndonesianDateFromIso,
   formatRupiah,
 } from '../../utils/hrisLogic';
+import { usePayrollPayout } from '../../shared/usePayrollPayout';
 import { DashboardCalendar } from '../../shared/DashboardCalendar';
 import { HomeNotificationPanel } from '../../shared/HomeNotificationPanel';
 import { R2Image } from '../../shared/R2Image';
@@ -57,6 +58,7 @@ export function DashboardHome({
     shiftSwaps,
     exitClearances,
     localPhotos,
+    userPayrollConfigs,
     wibNow,
     todayAttendanceAvailability,
     isDivisionShiftSwapAllowed,
@@ -64,6 +66,12 @@ export function DashboardHome({
   const [refreshing, setRefreshing] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [previewRecord, setPreviewRecord] = useState<AttendanceRecord | null>(null);
+  const currentUid = currentUser?.uid ?? '';
+  const currentPeriodKey = wibNow.periodKey;
+  const { payout: currentPayout, state: payoutLoad } = usePayrollPayout(
+    currentUid,
+    currentPeriodKey
+  );
 
   const myAttendance = useMemo(
     () => (currentUser ? attendance.filter((a) => a.uid === currentUser.uid) : []),
@@ -102,6 +110,35 @@ export function DashboardHome({
         ? todayAttendanceAvailability?.clockOutBlockReason
         : null;
   const canSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
+  const myPayrollStatus =
+    userPayrollConfigs[currentUser.uid]?.payoutStatus ??
+    (currentUser.active ? 'active' : 'resign_hold');
+  const payoutBadge: { label: string; className: string; title?: string } | null =
+    payoutLoad === 'error'
+      ? {
+          label: 'TF?',
+          className: 'bg-slate-100 text-slate-600 border-slate-200',
+          title: 'Status transfer tidak dapat dimuat',
+        }
+      : payoutLoad !== 'ready'
+        ? null
+        : currentPayout
+          ? {
+              label: 'Gaji TF',
+              className: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+            }
+          : myPayrollStatus === 'resign_paid'
+            ? {
+                label: 'Selesai',
+                className: 'bg-slate-100 text-slate-600 border-slate-200',
+                title: 'Pencairan akhir sudah diselesaikan',
+              }
+            : myPayrollStatus === 'resign_hold' || myPayrollStatus === 'batal_join'
+              ? null
+              : {
+                  label: 'Belum TF',
+                  className: 'bg-amber-100 text-amber-800 border-amber-200',
+                };
   const myPendingRequests =
     leaves.filter((l) => l.uid === currentUser.uid && l.status === 'Menunggu').length +
     overtimes.filter((o) => o.uid === currentUser.uid && o.status === 'Menunggu').length +
@@ -392,6 +429,14 @@ export function DashboardHome({
                 <span className="text-[11px] font-bold text-[#0B2453] leading-tight whitespace-nowrap">
                   {item.label}
                 </span>
+                {item.id === 'slip' && payoutBadge && (
+                  <span
+                    title={payoutBadge.title}
+                    className={`mt-1 rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold leading-none ${payoutBadge.className}`}
+                  >
+                    {payoutBadge.label}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -502,6 +547,7 @@ export function DashboardHome({
                       >
                         <R2Image
                           src={inPhotoSrc}
+                          variant="thumb"
                           alt={`Bukti absensi ${rec.date}`}
                           className="w-11 h-9 rounded-lg object-cover"
                         />
@@ -548,6 +594,14 @@ export function DashboardHome({
                 <span className="text-xs font-bold text-[#0B2453] leading-tight whitespace-nowrap">
                   {item.label}
                 </span>
+                {item.id === 'slip' && payoutBadge && (
+                  <span
+                    title={payoutBadge.title}
+                    className={`mt-1.5 rounded-full border px-2 py-0.5 text-[10px] font-extrabold leading-none ${payoutBadge.className}`}
+                  >
+                    {payoutBadge.label}
+                  </span>
+                )}
               </button>
             ))}
           </div>

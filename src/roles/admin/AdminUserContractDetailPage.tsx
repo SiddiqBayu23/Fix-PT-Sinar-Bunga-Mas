@@ -1,18 +1,45 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Download,
+  ExternalLink,
   FileBadge2,
-  PenTool,
+  FileText,
+  Loader2,
   Plus,
   Printer,
   RotateCcw,
   Save,
   ShieldAlert,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
+import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
+import { downloadContractPdf } from '../../utils/contractPdf';
+import { contractHeaderSubtitle } from '../../utils/contractText';
+import {
+  CONTRACT_SCAN_ACCEPT,
+  CONTRACT_SCAN_IMAGE_MAX_BYTES,
+  attachmentContentType,
+  attachmentDisplayName,
+  formatFileSize,
+  isImageAttachment,
+  validateContractScanFile,
+} from '../../utils/documentUpload';
+import { compressImage } from '../../utils/mediaCompression';
+import {
+  buildR2ObjectKey,
+  dataUrlToBlob,
+  deleteFromR2,
+  fetchR2ObjectBlobUrl,
+  isR2ObjectKey,
+  isR2StorageConfigured,
+  uploadToR2,
+} from '../../utils/r2Storage';
 import {
   ROLE_LABELS,
   type Division,
@@ -52,8 +79,6 @@ interface ContractFormState {
   joinDate: string;
   contractEnd: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
   leaveQuota: string;
   contractSigned: boolean;
   contractSignedAt: string;
@@ -77,8 +102,6 @@ function buildInitialContractForm(
     joinDate: emp.joinDate,
     contractEnd: emp.contractEnd,
     baseSalary: String(emp.baseSalary ?? 0),
-    positionAllowance: String(emp.positionAllowance ?? 0),
-    mealTransportAllowance: String(emp.mealTransportAllowance ?? 0),
     leaveQuota: String(emp.leaveQuota ?? 12),
     contractSigned: Boolean(emp.contractSigned),
     contractSignedAt: emp.contractSignedAt ?? '',
@@ -102,7 +125,7 @@ const selectClass = `${inputClass} font-semibold`;
 
 /**
  * Halaman Editor PKO / PKWT per Karyawan (Admin HRD):
- * Mengedit jenis kontrak, masa berlaku, penempatan, gaji pokok/tunjangan,
+ * Mengedit jenis kontrak, masa berlaku, penempatan, gaji pokok,
  * hak cuti tahunan, serta status tanda tangan digital + pratinjau dokumen.
  */
 export function AdminUserContractDetailPage({
@@ -117,7 +140,8 @@ export function AdminUserContractDetailPage({
     divisionShiftRules,
     employeeContracts,
     saveEmployeeContractDocument,
-    shiftTemplateFor,
+    resetContractSignature,
+    setContractSignedScan,
     updateEmployeeProfile,
     wibNow,
   } = useHris();
@@ -127,6 +151,9 @@ export function AdminUserContractDetailPage({
     buildInitialContractForm(employee, savedContractDoc)
   );
   const [saving, setSaving] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const scanInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setForm(buildInitialContractForm(employee, savedContractDoc));
@@ -148,8 +175,6 @@ export function AdminUserContractDetailPage({
   );
 
   const baseSalaryNum = parseMoney(form.baseSalary, 500_000_000);
-  const positionAllowanceNum = parseMoney(form.positionAllowance, 200_000_000);
-  const mealAllowanceNum = parseMoney(form.mealTransportAllowance, 100_000_000);
   const leaveQuotaNum = Math.min(60, Math.max(0, Math.trunc(Number(form.leaveQuota || '0')) || 0));
 
   const remainingDays = useMemo(
@@ -171,8 +196,6 @@ export function AdminUserContractDetailPage({
     form.joinDate !== employee.joinDate ||
     form.contractEnd !== employee.contractEnd ||
     baseSalaryNum !== employee.baseSalary ||
-    positionAllowanceNum !== employee.positionAllowance ||
-    mealAllowanceNum !== employee.mealTransportAllowance ||
     leaveQuotaNum !== (employee.leaveQuota ?? 12) ||
     form.contractSigned !== Boolean(employee.contractSigned) ||
     form.contractSignedAt.trim() !== (employee.contractSignedAt ?? '');
@@ -204,24 +227,113 @@ export function AdminUserContractDetailPage({
   };
 
   const handleResetSignature = () => {
-    setForm((prev) => ({
-      ...prev,
-      contractSigned: false,
-      contractSignedAt: '',
-    }));
-  };
-
-  const handleMarkSigned = () => {
-    const defaultStamp = `${wibNow.isoDate} ${wibNow.timeShort} WIB`;
-    setForm((prev) => ({
-      ...prev,
-      contractSigned: true,
-      contractSignedAt: prev.contractSignedAt.trim() || defaultStamp,
-    }));
+    if (
+      !window.confirm(
+        `Reset tanda tangan ${employee.name}? Coretan, persetujuan, dan waktu TTD akan dihapus agar karyawan menandatangani ulang.`
+      )
+    ) {
+      return;
+    }
+    void resetContractSignature(employee.uid).then((res) => {
+      onShowToast(res.ok ? `Tanda tangan ${employee.name} berhasil direset.` : (res.error ?? 'Gagal mereset tanda tangan.'));
+    });
   };
 
   const handleResetForm = () => {
     setForm(buildInitialContractForm(employee, savedContractDoc));
+  };
+
+  const handleScanUpload = async (file: File | undefined) => {
+    if (!file || scanBusy) return;
+    setScanError(null);
+    const check = validateContractScanFile(file);
+    if (!check.ok) {
+      setScanError(check.error ?? 'Berkas tidak valid.');
+      return;
+    }
+    if (!isR2StorageConfigured()) {
+      setScanError('Unggah hasil pindaian memerlukan Cloudflare R2 (VITE_R2_GATEWAY_URL).');
+      return;
+    }
+    if (!savedContractDoc) {
+      setScanError('Simpan isi perjanjian kerja dulu sebelum mengunggah hasil pindaian.');
+      return;
+    }
+    setScanBusy(true);
+    try {
+      let blob: Blob;
+      let extension: string;
+      if (isImageAttachment(file)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(new Error('Berkas gambar tidak dapat dibaca.'));
+          reader.readAsDataURL(file);
+        });
+        const compressed = await compressImage(dataUrl, {
+          maxBytes: CONTRACT_SCAN_IMAGE_MAX_BYTES,
+          maxSide: 2200,
+        });
+        blob = dataUrlToBlob(compressed);
+        extension = 'jpg';
+      } else {
+        blob = new Blob([await file.arrayBuffer()], { type: attachmentContentType(file) });
+        extension = 'pdf';
+      }
+      const key = buildR2ObjectKey(
+        'contracts',
+        employee.uid,
+        `kontrak_ttd_${Date.now()}.${extension}`
+      );
+      const storedKey = await uploadToR2(blob, key);
+      const res = await setContractSignedScan(employee.uid, storedKey);
+      if (!res.ok) {
+        void deleteFromR2(storedKey);
+        setScanError(res.error ?? 'Gagal menyimpan hasil pindaian.');
+        return;
+      }
+      onShowToast(`Kontrak bertanda tangan ${employee.name} tersimpan (${formatFileSize(blob.size)}).`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      setScanError(
+        /failed to fetch|network|load failed/i.test(message) || !message
+          ? 'Tidak dapat menghubungi penyimpanan Cloudflare R2. Periksa koneksi lalu coba lagi.'
+          : message
+      );
+    } finally {
+      setScanBusy(false);
+    }
+  };
+
+  const handleScanOpen = async () => {
+    const key = savedContractDoc?.signedScanUrl;
+    if (!key || !isR2ObjectKey(key)) return;
+    try {
+      const url = await fetchR2ObjectBlobUrl(key);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = attachmentDisplayName(key);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      onShowToast('Gagal membuka hasil pindaian kontrak.');
+    }
+  };
+
+  const handleScanDelete = async () => {
+    if (!savedContractDoc?.signedScanUrl || scanBusy) return;
+    if (!window.confirm(`Hapus hasil pindaian kontrak ${employee.name}?`)) return;
+    setScanBusy(true);
+    setScanError(null);
+    try {
+      const res = await setContractSignedScan(employee.uid, '');
+      onShowToast(
+        res.ok ? 'Hasil pindaian kontrak dihapus.' : (res.error ?? 'Gagal menghapus hasil pindaian.')
+      );
+    } finally {
+      setScanBusy(false);
+    }
   };
 
   const handleResetClausesToDefault = () => {
@@ -282,18 +394,16 @@ export function AdminUserContractDetailPage({
     if (form.joinDate !== employee.joinDate) next.joinDate = form.joinDate;
     if (form.contractEnd !== employee.contractEnd) next.contractEnd = form.contractEnd;
     if (baseSalaryNum !== employee.baseSalary) next.baseSalary = baseSalaryNum;
-    if (positionAllowanceNum !== employee.positionAllowance) {
-      next.positionAllowance = positionAllowanceNum;
-    }
-    if (mealAllowanceNum !== employee.mealTransportAllowance) {
-      next.mealTransportAllowance = mealAllowanceNum;
-    }
     if (rawQuota !== (employee.leaveQuota ?? 12)) next.leaveQuota = rawQuota;
 
     const signedAtClean = form.contractSigned
       ? form.contractSignedAt.trim() || `${wibNow.isoDate} ${wibNow.timeShort} WIB`
       : '';
-    if (form.contractSigned !== Boolean(employee.contractSigned)) {
+    if (isContractDocDirty && employee.contractSigned) {
+      // Isi kontrak berubah: tanda tangan lama tidak lagi mewakili dokumen baru.
+      next.contractSigned = false;
+      next.contractSignedAt = '';
+    } else if (form.contractSigned !== Boolean(employee.contractSigned)) {
       next.contractSigned = form.contractSigned;
       next.contractSignedAt = signedAtClean;
     } else if (signedAtClean !== (employee.contractSignedAt ?? '')) {
@@ -301,13 +411,13 @@ export function AdminUserContractDetailPage({
     }
 
     const cleanNumber = form.contractNumber.trim();
-    const cleanIntro = form.introText.trim();
+    const cleanIntro = form.contractType === 'PKO' ? '' : form.introText.trim();
     const cleanClauses = form.clauses.map((c) => c.trim()).filter((c) => c.length > 0);
     if (cleanNumber.length < 3) {
       onShowToast('Nomor surat perjanjian minimal 3 karakter.');
       return;
     }
-    if (cleanIntro.length < 5) {
+    if (form.contractType !== 'PKO' && cleanIntro.length < 5) {
       onShowToast('Kalimat pembuka perjanjian minimal 5 karakter.');
       return;
     }
@@ -322,16 +432,15 @@ export function AdminUserContractDetailPage({
     }
 
     setSaving(true);
+    let contractDocSaved = false;
     try {
-      let syncedSchedules = 0;
-      if (Object.keys(next).length > 0) {
-        const res = await updateEmployeeProfile(employee.uid, next);
-        syncedSchedules = res.syncedSchedules;
-      }
+      // Simpan teks perjanjian lebih dahulu: bila ini gagal, data kepegawaian tidak
+      // terlanjur berubah sehingga kontrak tidak pernah setengah tersimpan.
       let localOnly = false;
       if (isContractDocDirty) {
         const docRes = await saveEmployeeContractDocument(employee.uid, {
           contractNumber: cleanNumber,
+          contractType: form.contractType,
           introText: cleanIntro,
           clauses: cleanClauses,
           notes: form.notes.trim(),
@@ -340,7 +449,13 @@ export function AdminUserContractDetailPage({
           onShowToast(docRes.error ?? 'Gagal menyimpan teks perjanjian.');
           return;
         }
+        contractDocSaved = true;
         localOnly = Boolean(docRes.localOnly);
+      }
+      let syncedSchedules = 0;
+      if (Object.keys(next).length > 0) {
+        const res = await updateEmployeeProfile(employee.uid, next);
+        syncedSchedules = res.syncedSchedules;
       }
       onShowToast(
         `Perjanjian ${next.contractType ?? form.contractType} untuk ${cleanName} berhasil disimpan.${
@@ -348,13 +463,15 @@ export function AdminUserContractDetailPage({
         }${localOnly ? ' (Teks perjanjian tersimpan lokal; deploy firestore.rules untuk sinkronisasi antar perangkat.)' : ''}`
       );
     } catch {
-      onShowToast('Gagal menyimpan perubahan PKO/PKWT. Periksa koneksi atau izin Firestore.');
+      onShowToast(
+        contractDocSaved
+          ? 'Teks perjanjian sudah tersimpan, tetapi data kepegawaian gagal diperbarui. Periksa koneksi lalu simpan ulang.'
+          : 'Gagal menyimpan perubahan PKO/PKWT. Periksa koneksi atau izin Firestore.'
+      );
     } finally {
       setSaving(false);
     }
   };
-
-  const previewShift = shiftTemplateFor(form.shiftCode, form.division);
 
   return (
     <div className="space-y-5">
@@ -432,6 +549,28 @@ export function AdminUserContractDetailPage({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                void downloadContractPdf(employee, {
+                  contractNumber: form.contractNumber,
+                  introText: form.introText,
+                  clauses: form.clauses,
+                  notes: form.notes,
+                  contractType: form.contractType,
+                  signatureDataUrl: savedContractDoc?.signatureDataUrl,
+                  consentAt: savedContractDoc?.consentAt,
+                  signedAt: savedContractDoc?.signedAt || employee.contractSignedAt,
+                })
+                  .then((filename) => onShowToast(`Kontrak PDF diunduh: ${filename}`))
+                  .catch(() => onShowToast('Gagal membuat PDF kontrak. Periksa koneksi lalu coba lagi.'));
+              }}
+              className="h-10 px-3.5 rounded-xl border border-white/25 bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Unduh PDF</span>
+            </button>
 
             <button
               type="button"
@@ -675,47 +814,6 @@ export function AdminUserContractDetailPage({
                 <span className="block text-[10px] text-slate-500">0 sampai 60 hari kerja / tahun</span>
               </label>
 
-              <label className="space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Tunjangan Jabatan
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.positionAllowance)}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      positionAllowance: e.target.value.replace(/[^0-9]/g, ''),
-                    }))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-                <span className="block text-[10px] text-slate-500">
-                  {formatRupiah(positionAllowanceNum)}
-                </span>
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Uang Makan &amp; Transport
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={formatThousands(form.mealTransportAllowance)}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      mealTransportAllowance: e.target.value.replace(/[^0-9]/g, ''),
-                    }))
-                  }
-                  className={`${inputClass} font-mono font-bold`}
-                />
-                <span className="block text-[10px] text-slate-500">
-                  {formatRupiah(mealAllowanceNum)}
-                </span>
-              </label>
             </div>
           </section>
 
@@ -725,12 +823,14 @@ export function AdminUserContractDetailPage({
               Status Tanda Tangan Digital
             </h3>
 
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-2 min-w-0">
                 {form.contractSigned ? (
                   <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>Sudah TTD Digital ({form.contractSignedAt || 'Tercatat'})</span>
+                    <span>
+                      Sudah TTD Digital ({savedContractDoc?.signedAt || form.contractSignedAt || 'Tercatat'})
+                    </span>
                   </div>
                 ) : (
                   <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700">
@@ -738,12 +838,33 @@ export function AdminUserContractDetailPage({
                     <span>Belum TTD Digital (menunggu tanda tangan karyawan)</span>
                   </div>
                 )}
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Reset TTD bila kontrak diperbarui agar karyawan menandatangani ulang dokumen terbaru.
+                {savedContractDoc?.consentAt && (
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Sudah membaca &amp; setuju pada {savedContractDoc.consentAt}</span>
+                  </div>
+                )}
+                {savedContractDoc?.signatureDataUrl && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-2 inline-block">
+                    <img
+                      src={savedContractDoc.signatureDataUrl}
+                      alt={`Tanda tangan ${employee.name}`}
+                      className="h-16 w-48 object-contain"
+                    />
+                  </div>
+                )}
+                {savedContractDoc?.templateTitle && (
+                  <div className="text-[11px] text-slate-500">
+                    Template: <strong className="text-[#0B2453]">{savedContractDoc.templateTitle}</strong>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500">
+                  Tanda tangan hanya dapat dilakukan karyawan lewat coretan di aplikasi. Isi kontrak
+                  yang diubah otomatis mereset TTD agar karyawan menandatangani ulang.
                 </p>
               </div>
 
-              {form.contractSigned ? (
+              {(form.contractSigned || savedContractDoc?.signedAt) && (
                 <button
                   type="button"
                   onClick={handleResetSignature}
@@ -752,35 +873,8 @@ export function AdminUserContractDetailPage({
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset TTD</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleMarkSigned}
-                  className="h-9 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <PenTool className="w-3.5 h-3.5" />
-                  <span>Tandai Sudah TTD</span>
-                </button>
               )}
             </div>
-
-            {form.contractSigned && (
-              <label className="block space-y-1.5">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Waktu Tanda Tangan Tercatat
-                </span>
-                <input
-                  type="text"
-                  maxLength={40}
-                  value={form.contractSignedAt}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, contractSignedAt: e.target.value }))
-                  }
-                  placeholder="mis. 2026-11-27 09:30 WIB"
-                  className={`${inputClass} font-mono`}
-                />
-              </label>
-            )}
           </section>
 
           {/* Section 5: Isi Perjanjian Kerja (Nomor Surat, Pembuka, Pasal-Pasal) */}
@@ -813,26 +907,33 @@ export function AdminUserContractDetailPage({
               />
             </label>
 
-            <label className="block space-y-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Kalimat Pembuka Perjanjian
-              </span>
-              <textarea
-                rows={2}
-                required
-                maxLength={600}
-                value={form.introText}
-                onChange={(e) => setForm((prev) => ({ ...prev, introText: e.target.value }))}
-                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
-              />
-            </label>
+            {form.contractType === 'PKO' ? (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                PKO tidak memakai kalimat pembuka; PDF langsung menampilkan identitas
+                Pihak Kedua setelah judul.
+              </p>
+            ) : (
+              <label className="block space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Kalimat Pembuka Perjanjian
+                </span>
+                <textarea
+                  rows={2}
+                  required
+                  maxLength={600}
+                  value={form.introText}
+                  onChange={(e) => setForm((prev) => ({ ...prev, introText: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+            )}
 
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                  Pasal / Poin Perjanjian ({form.clauses.length}/15)
+                  Pasal / Poin Perjanjian ({form.clauses.length}/40)
                 </span>
-                {form.clauses.length < 15 && (
+                {form.clauses.length < 40 && (
                   <button
                     type="button"
                     onClick={() =>
@@ -872,8 +973,8 @@ export function AdminUserContractDetailPage({
                     )}
                   </div>
                   <textarea
-                    rows={2}
-                    maxLength={1000}
+                    rows={4}
+                    maxLength={4000}
                     value={clause}
                     onChange={(e) =>
                       setForm((prev) => ({
@@ -882,6 +983,7 @@ export function AdminUserContractDetailPage({
                       }))
                     }
                     className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs sm:text-sm text-slate-800 focus:border-[#0B2453] focus:outline-none"
+                    placeholder={'JUDUL PASAL\n1. Poin pertama...\n2. Poin kedua...'}
                   />
                 </div>
               ))}
@@ -946,56 +1048,28 @@ export function AdminUserContractDetailPage({
                 {contractTypeFullLabel(form.contractType)}
               </div>
               <div className="text-xs font-semibold text-[#9A6F0B]">
-                PT SINAR BUNGA MAS — ONE STOP BUSINESS SERVICES
+                {contractHeaderSubtitle(form.contractType)}
               </div>
             </div>
 
-            <p>{form.introText}</p>
+            <ContractDocumentBody
+              employee={employee}
+              document={{
+                introText: form.introText,
+                clauses: form.clauses,
+                notes: form.notes,
+                contractType: form.contractType,
+              }}
+            />
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white rounded-xl border border-slate-200 p-4 text-xs">
-              <div>
-                <span className="text-slate-500">Nama Lengkap:</span>{' '}
-                <strong className="text-[#0B2453]">{form.name || employee.name}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">NIK / ID Karyawan:</span>{' '}
-                <strong className="font-mono text-[#0B2453]">{employee.nik}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Email Akun:</span>{' '}
-                <strong className="text-[#0B2453]">{employee.email}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Jabatan / Divisi:</span>{' '}
-                <strong className="text-[#0B2453]">
-                  {form.position || employee.position} — {form.division}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Shift Penempatan:</span>{' '}
-                <strong className="text-[#0B2453]">{previewShift.label}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Masa Kontrak:</span>{' '}
-                <strong className="font-mono text-[#0B2453]">
-                  {form.joinDate} s/d {form.contractEnd}
-                </strong>
-              </div>
+            <div className="pt-4 border-t border-slate-200">
+              <ContractSignatureBlock
+                employee={employee}
+                signatureDataUrl={savedContractDoc?.signatureDataUrl}
+              />
             </div>
 
-            <ol className="list-decimal pl-5 space-y-1.5 text-xs sm:text-sm">
-              {form.clauses.map((clause, index) => (
-                <li key={index}>{clause}</li>
-              ))}
-            </ol>
-
-            {form.notes.trim() && (
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600">
-                <strong className="text-[#0B2453]">Ketentuan Tambahan:</strong> {form.notes}
-              </div>
-            )}
-
-            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-bold text-[#0B2453]">Status Tanda Tangan Digital</div>
                 {form.contractSigned ? (
@@ -1012,6 +1086,135 @@ export function AdminUserContractDetailPage({
                 )}
               </div>
             </div>
+          </div>
+
+          <div className="no-print rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-[#0B2453] inline-flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-[#C69214]" />
+                  <span>Kontrak Bertanda Tangan &amp; Bermaterai</span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                  Unduh PDF, bubuhkan tanda tangan basah + materai Rp10.000 pada tempat yang
+                  disediakan, lalu unggah hasil pindaiannya di sini. Karyawan juga dapat
+                  mengunggah sendiri dari menu Dokumen.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                  (savedContractDoc?.signedScanReviewStatus ??
+                    (savedContractDoc?.signedScanUrl ? 'Menunggu' : 'Belum')) === 'Valid'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : (savedContractDoc?.signedScanReviewStatus ??
+                        (savedContractDoc?.signedScanUrl ? 'Menunggu' : 'Belum')) === 'Ditolak'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : savedContractDoc?.signedScanUrl
+                        ? 'border-amber-200 bg-amber-50 text-amber-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-500'
+                }`}
+              >
+                {savedContractDoc?.signedScanReviewStatus ??
+                  (savedContractDoc?.signedScanUrl ? 'Menunggu' : 'Belum')}
+              </span>
+            </div>
+
+            {savedContractDoc?.signedScanUrl && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 space-y-0.5">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {attachmentDisplayName(savedContractDoc.signedScanUrl)}
+                  </span>
+                </div>
+                {savedContractDoc.signedScanUploadedAt && (
+                  <div className="opacity-80">
+                    Diunggah {savedContractDoc.signedScanUploadedAt}
+                    {savedContractDoc.signedScanUploadedBy
+                      ? ` oleh ${savedContractDoc.signedScanUploadedBy}`
+                      : ''}
+                  </div>
+                )}
+                {savedContractDoc.signedScanReviewNotes && (
+                  <div className="font-semibold text-rose-700">
+                    Catatan HRD: {savedContractDoc.signedScanReviewNotes}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <input
+              ref={scanInputRef}
+              type="file"
+              accept={CONTRACT_SCAN_ACCEPT}
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                void handleScanUpload(file);
+              }}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={scanBusy || !savedContractDoc}
+                onClick={() => scanInputRef.current?.click()}
+                className="h-9 px-3 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {scanBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {scanBusy
+                    ? 'Mengunggah…'
+                    : savedContractDoc?.signedScanUrl
+                      ? 'Ganti Hasil Pindaian'
+                      : 'Unggah Hasil Pindaian'}
+                </span>
+              </button>
+              {savedContractDoc?.signedScanUrl && (
+                <>
+                  <button
+                    type="button"
+                    disabled={scanBusy}
+                    onClick={() => void handleScanOpen()}
+                    className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka / Unduh</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanBusy}
+                    onClick={() => void handleScanDelete()}
+                    className="h-9 px-3 rounded-lg border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700 hover:bg-rose-100 inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              PDF maks. 8 MB, atau foto JPG/PNG/WebP (dikompres otomatis). Disimpan di Cloudflare
+              R2 dan hanya bisa dibuka Admin HRD serta karyawan bersangkutan.
+            </p>
+
+            {!savedContractDoc && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                Simpan isi perjanjian kerja dulu sebelum mengunggah hasil pindaian.
+              </p>
+            )}
+
+            {scanError && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-800">
+                {scanError}
+              </p>
+            )}
           </div>
         </section>
       </div>

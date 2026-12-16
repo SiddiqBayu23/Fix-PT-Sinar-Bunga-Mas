@@ -332,7 +332,7 @@ test('Scan KTP/KK: pemilik atau HRD dapat mengelola dokumen pada id "{uid}_{kind
   const validator = rulesText.match(/function isValidEmployeeDocument\(data\) \{([\s\S]*?)\n    \}/);
   assert.ok(validator, 'function isValidEmployeeDocument tidak ditemukan');
   assert.match(validator![1], /dataUrl\.size\(\) <= 700000/);
-  assert.match(validator![1], /dataUrl\.matches\('\^data:image\/jpeg;base64,'\)/);
+  assert.match(validator![1], /dataUrl\.matches\('\^data:image\/jpeg;base64,\.\*'\)/);
   assert.match(validator![1], /data\.kind in \['ktp', 'kk'\]/);
   assert.match(validator![1], /'validationStatus'/);
   assert.match(validator![1], /'validationNotes'/);

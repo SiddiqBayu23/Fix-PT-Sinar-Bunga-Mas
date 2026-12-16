@@ -1,0 +1,1195 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard Monitoring — Presensi & HRIS PT Sinar Bunga Mas</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #121c30;
+      --border: #1e2d4a;
+      --text: #e6edf7;
+      --muted: #93a4c3;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --fail: #ef4444;
+      --accent: #3b82f6;
+      --c1: #3b82f6;
+      --c2: #f59e0b;
+      --c3: #10b981;
+      --c4: #a855f7;
+      --c5: #ef4444;
+      --c6: #14b8a6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 16px;
+    }
+    h1 { font-size: 20px; margin: 0; }
+    .sub { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, input[type="email"], input[type="password"], input[type="text"] {
+      background: #0e1729; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 13px;
+    }
+    button { background: var(--accent); border-color: var(--accent); font-weight: 600; cursor: pointer; }
+    button.secondary { background: #182640; border-color: var(--border); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .grid-kpi {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px; margin-bottom: 18px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    }
+    .kpi-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; }
+    .badge {
+      display: inline-block; padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; letter-spacing: .03em;
+    }
+    .OK { background: rgba(16,185,129,.15); color: #34d399; border: 1px solid rgba(16,185,129,.35); }
+    .WARN { background: rgba(245,158,11,.15); color: #fbbf24; border: 1px solid rgba(245,158,11,.35); }
+    .FAIL { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.35); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tab-btn { background: #152238; border: 1px solid var(--border); color: var(--muted); }
+    .tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .hidden { display: none; }
+    .hint { color: #fbbf24; font-size: 12px; margin-top: 4px; }
+    .login-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .notice { background: #16233c; border: 1px solid #2b4270; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #cbd5e1; margin-bottom: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .chart-svg { width: 100%; height: auto; display: block; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 11px; color: var(--muted); }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .legend-dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+    .donut-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .donut { width: 150px; height: 150px; border-radius: 50%; position: relative; flex: 0 0 auto; }
+    .donut-hole {
+      position: absolute; inset: 22px; background: var(--card); border-radius: 50%;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    .donut-val { font-size: 22px; font-weight: 700; }
+    .donut-sub { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; text-align: center; }
+    .chart-empty { color: var(--muted); font-size: 12px; padding: 12px 0; }
+    .chart-axis { fill: var(--muted); font-size: 10px; }
+    .chart-label { fill: var(--text); font-size: 11px; }
+    .chart-value { fill: var(--text); font-size: 11px; font-weight: 600; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Monitoring Presensi & HRIS — PT Sinar Bunga Mas</h1>
+      <p class="sub">Lapis 1 (Probe Eksternal) + Lapis 2–4 (Telemetry & Audit DB via Login HRD)</p>
+    </div>
+    <div class="controls">
+      <button class="secondary" id="btnLoadLocal">Muat heartbeat.jsonl Lokal</button>
+      <input type="file" id="fileInput" accept=".jsonl,.json" class="hidden" />
+      <button id="btnRefresh">Muat Ulang</button>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="lapis1">Lapis 1: Status & Latensi Eksternal</button>
+    <button class="tab-btn" data-tab="hrd">Lapis 2–4: Telemetry & Audit HRD (Login)</button>
+  </div>
+
+  <section id="tab-lapis1">
+    <div id="sourceNotice" class="notice">Memuat data dari <code>data/heartbeat.jsonl</code>...</div>
+
+    <div class="grid-kpi">
+      <div class="card">
+        <div class="kpi-label">Status Keseluruhan</div>
+        <div class="kpi-val" id="kpiOverall">-</div>
+        <div class="sub" id="kpiLastCheck">-</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Cek Lolos / Peringatan / Gagal</div>
+        <div class="kpi-val" id="kpiCounts">-</div>
+        <div class="sub" id="kpiWall">Total waktu probe: -</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Uptime OK (Riwayat Tersimpan)</div>
+        <div class="kpi-val" id="kpiUptime">-</div>
+        <div class="sub" id="kpiHistoryCount">0 snapshot</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Distribusi Status Cek</div>
+        <div id="statusDonut" style="margin-top:10px;"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <h2 style="font-size:15px;margin:0 0 4px;">Ketersediaan per Cek (timeline)</h2>
+      <p class="sub" style="margin:0 0 10px;">
+        Satu kolom = satu snapshot probe. Merah = FAIL, kuning = WARN, hijau = OK, abu-abu = cek tidak ada.
+        Arahkan kursor ke sel untuk waktu &amp; detail.
+      </p>
+      <div id="availabilityTimeline"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2 style="font-size:15px;margin:0 0 10px;">Latensi Probe (time series)</h2>
+        <div id="latencyChart"></div>
+      </div>
+      <div class="card">
+        <h2 style="font-size:15px;margin:0 0 10px;">Insiden (transisi status)</h2>
+        <div style="overflow-x:auto;max-height:280px;">
+          <table>
+            <thead>
+              <tr><th>Mulai (WIB)</th><th>Selesai</th><th>Durasi</th><th>Cek</th><th>Status</th><th>Detail</th></tr>
+            </thead>
+            <tbody id="incidentsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <h2 style="font-size:15px;margin:0 0 10px;">Latensi per Cek (snapshot terakhir)</h2>
+      <div id="chartCheckLatency"></div>
+    </div>
+
+    <div class="card">
+      <h2 style="font-size:15px;margin:0 0 10px;">Detail Cek Infrastruktur Terbaru</h2>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Cek</th>
+              <th>Kategori</th>
+              <th>Status</th>
+              <th>Latensi</th>
+              <th>Detail & Saran Penanganan</th>
+            </tr>
+          </thead>
+          <tbody id="checksBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-hrd" class="hidden">
+    <div class="card" style="margin-bottom:16px;">
+      <h2 style="font-size:15px;margin:0 0 6px;">Login Admin HRD (Supabase JWT + RLS)</h2>
+      <p class="sub" style="margin:0;">
+        Data error klien, deteksi fallback base64, dan daftar karyawan yang belum absen dilindungi RLS.
+        Login memakai akun HRD resmi agar tidak membocorkan PII ke publik.
+      </p>
+      <div class="login-row">
+        <input type="email" id="hrdEmail" placeholder="Email Admin HRD" />
+        <input type="password" id="hrdPassword" placeholder="Kata sandi" />
+        <button id="btnHrdLogin">Masuk & Tarik Data</button>
+        <button class="secondary hidden" id="btnHrdLogout">Keluar</button>
+      </div>
+      <p class="sub" id="hrdAuthMsg" style="margin-top:8px;"></p>
+    </div>
+
+    <div id="hrdDataArea" class="hidden">
+      <div class="grid-kpi">
+        <div class="card">
+          <div class="kpi-label">Ukuran Database</div>
+          <div class="kpi-val" id="hrdDbSize">-</div>
+          <div class="sub" id="hrdEventsSize">app_events: -</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Audit Fallback Base64</div>
+          <div class="kpi-val" id="hrdBase64">-</div>
+          <div class="sub">Harus 0 jika R2 sehat</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Presensi Wajib Absen Hari Ini</div>
+          <div class="kpi-val" id="hrdAttRatio">-</div>
+          <div class="sub" id="hrdAttMissing">-</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Akun Tidak Bisa Login</div>
+          <div class="kpi-val" id="hrdBlocked">-</div>
+          <div class="sub" id="hrdBlockedSub">-</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Gagal Login 24 Jam</div>
+          <div class="kpi-val" id="hrdLoginFailed">-</div>
+          <div class="sub" id="hrdLoginFailedSub">-</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Penolakan 7 Hari</div>
+          <div class="kpi-val" id="hrdRejected">-</div>
+          <div class="sub" id="hrdRejectedSub">-</div>
+        </div>
+      </div>
+
+      <p class="sub" id="hrdHrMsg" style="margin-bottom:12px;"></p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Akun Tidak Bisa Login per Alasan</h2>
+          <div id="chartLoginReasons"></div>
+        </div>
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Gagal Login 24 Jam per Alasan</h2>
+          <div id="chartLoginFailed"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Penolakan per Kategori (7 Hari)</h2>
+          <div id="chartRejCategory"></div>
+        </div>
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Tren Penolakan Harian (WIB)</h2>
+          <div id="chartRejTrend"></div>
+          <div class="chart-legend" id="chartRejLegend"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Presensi Hari Ini</h2>
+          <div id="chartAttendance"></div>
+        </div>
+        <div class="card">
+          <h2 style="font-size:15px;margin:0 0 10px;">Status Akses Akun</h2>
+          <div id="chartAccess"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2 style="font-size:15px;margin:0 0 10px;">Gagal Login per Jam (24 Jam Terakhir, WIB)</h2>
+        <div id="chartLoginFailedHourly"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2 style="font-size:15px;margin:0 0 10px;">Jumlah Event Klien 24 Jam Terakhir</h2>
+        <div id="chartEvents"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2 style="font-size:15px;margin:0 0 10px;">Ringkasan Event Klien 24 Jam Terakhir</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Event</th>
+              <th>Platform</th>
+              <th>Level</th>
+              <th>Versi</th>
+              <th>Jumlah</th>
+              <th>p50 / p95 (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="eventsBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2 style="font-size:15px;margin:0 0 10px;">Karyawan Terjadwal Belum Presensi Hari Ini</h2>
+        <table>
+          <thead>
+            <tr><th>NIK</th><th>Nama</th><th>Shift</th></tr>
+          </thead>
+          <tbody id="missingBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2 style="font-size:15px;margin:0 0 10px;">Akun Tidak Bisa Login (maks. 50)</h2>
+        <table>
+          <thead>
+            <tr><th>NIK</th><th>Nama</th><th>Alasan</th><th>Banned s/d</th><th>Login terakhir</th></tr>
+          </thead>
+          <tbody id="blockedBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <h2 style="font-size:15px;margin:0 0 10px;">Penolakan per Kategori (7 Hari)</h2>
+        <table>
+          <thead>
+            <tr><th>Kategori</th><th>Jumlah</th><th>Karyawan</th></tr>
+          </thead>
+          <tbody id="rejCategoryBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2 style="font-size:15px;margin:0 0 10px;">Penolakan Terbaru (maks. 50)</h2>
+        <table>
+          <thead>
+            <tr><th>Tanggal</th><th>Kategori</th><th>NIK</th><th>Nama</th><th>Alasan</th><th>Oleh</th></tr>
+          </thead>
+          <tbody id="rejRecentBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const SB_URL = 'https://iabolqijqtqnzcvcwzlt.supabase.co';
+const SB_KEY = 'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01';
+const GITHUB_RAW_HB =
+  'https://raw.githubusercontent.com/SiddiqBayu23/Fix-PT-Sinar-Bunga-Mas/monitoring-data/monitoring/data/heartbeat.jsonl';
+
+let jwtToken = '';
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const tab = btn.dataset.tab;
+    document.getElementById('tab-lapis1').classList.toggle('hidden', tab !== 'lapis1');
+    document.getElementById('tab-hrd').classList.toggle('hidden', tab !== 'hrd');
+  });
+});
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ============================================================================
+// GRAFIK — SVG/donut murni tanpa dependensi, warna dari CSS variable
+// ============================================================================
+const SERIES_COLORS = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'];
+const CATEGORY_META = {
+  absen: { label: 'Absen', color: 'c1' },
+  izin_cuti: { label: 'Izin/Cuti', color: 'c2' },
+  lembur: { label: 'Lembur', color: 'c3' },
+  tukar_shift: { label: 'Tukar shift', color: 'c4' },
+  dokumen: { label: 'Dokumen', color: 'c5' },
+  exit_clearance: { label: 'Exit clearance', color: 'c6' },
+};
+const CHART_IDS_HRD = [
+  'chartLoginReasons',
+  'chartLoginFailed',
+  'chartRejCategory',
+  'chartRejTrend',
+  'chartAccess',
+  'chartLoginFailedHourly',
+];
+
+function emptyChart(target, text) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  if (el) el.innerHTML = `<div class="chart-empty">${esc(text)}</div>`;
+}
+
+function truncateLabel(value, max = 26) {
+  const s = String(value ?? '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+/** Diagram batang horizontal: [{ label, value, color }] */
+function renderHBars(target, items, options = {}) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!el) return;
+  const rows = (items || []).filter((r) => r && Number.isFinite(Number(r.value)));
+  if (rows.length === 0) {
+    emptyChart(el, options.emptyText || 'Belum ada data.');
+    return;
+  }
+  const W = 700;
+  const rowH = 26;
+  const labelW = 216;
+  const valueW = 56;
+  const barMaxW = W - labelW - valueW;
+  const max = Math.max(...rows.map((r) => Number(r.value)), 1);
+  const H = rows.length * rowH + 8;
+  const body = rows
+    .map((r, i) => {
+      const y = 4 + i * rowH;
+      const value = Number(r.value);
+      const w = Math.max(2, Math.round((value / max) * barMaxW));
+      const color = `var(--${r.color || SERIES_COLORS[i % SERIES_COLORS.length]})`;
+      const label = truncateLabel(r.label);
+      return `<text class="chart-label" x="0" y="${y + 13}">${esc(label)}</text>
+        <rect x="${labelW}" y="${y + 2}" width="${w}" height="14" rx="4" fill="${color}"><title>${esc(r.label)}: ${esc(value)}</title></rect>
+        <text class="chart-value" x="${W - valueW + 6}" y="${y + 13}">${esc(value)}</text>`;
+    })
+    .join('');
+  el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(options.ariaLabel || 'Diagram batang')}">${body}</svg>`;
+}
+
+/** Tanggal WIB (YYYY-MM-DD) untuk N hari ke belakang. */
+function wibDateKey(daysAgo) {
+  const d = new Date(Date.now() - daysAgo * 86400000);
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+}
+
+/** Kolom bertumpuk per hari: daily = [{ tanggal, kategori, jumlah }] */
+function renderStackedBars(target, legendTarget, daily, days) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  const legendEl = typeof legendTarget === 'string' ? document.getElementById(legendTarget) : legendTarget;
+  const span = Math.max(1, Math.min(Number(days) || 7, 30));
+  const dates = [];
+  for (let i = span - 1; i >= 0; i -= 1) dates.push(wibDateKey(i));
+
+  const buckets = new Map(dates.map((d) => [d, {}]));
+  for (const row of daily || []) {
+    const bucket = buckets.get(row.tanggal);
+    if (!bucket) continue;
+    bucket[row.kategori] = (bucket[row.kategori] || 0) + Number(row.jumlah || 0);
+  }
+
+  const categories = Object.keys(CATEGORY_META).filter((c) =>
+    dates.some((d) => (buckets.get(d)[c] || 0) > 0)
+  );
+  const totals = dates.map((d) => Object.values(buckets.get(d)).reduce((a, b) => a + b, 0));
+
+  if (legendEl) {
+    legendEl.innerHTML = categories
+      .map(
+        (c) =>
+          `<span class="legend-item"><span class="legend-dot" style="background:var(--${CATEGORY_META[c].color})"></span>${esc(CATEGORY_META[c].label)}</span>`
+      )
+      .join('');
+  }
+
+  if (categories.length === 0 || totals.every((t) => t === 0)) {
+    emptyChart(el, 'Belum ada penolakan dalam jendela waktu ini.');
+    if (legendEl) legendEl.innerHTML = '';
+    return;
+  }
+
+  const W = 380;
+  const H = 180;
+  const mL = 24;
+  const mR = 4;
+  const mT = 10;
+  const mB = 22;
+  const plotW = W - mL - mR;
+  const plotH = H - mT - mB;
+  const max = Math.max(...totals, 1);
+  const slot = plotW / dates.length;
+  const barW = Math.min(22, Math.max(6, slot * 0.6));
+
+  const bars = dates
+    .map((date, i) => {
+      const bucket = buckets.get(date);
+      const x = mL + i * slot + (slot - barW) / 2;
+      let bottom = mT + plotH;
+      const segments = categories
+        .map((c) => {
+          const value = bucket[c] || 0;
+          if (value <= 0) return '';
+          const h = (value / max) * plotH;
+          bottom -= h;
+          return `<rect x="${x}" y="${bottom.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--${CATEGORY_META[c].color})"><title>${esc(date)} · ${esc(CATEGORY_META[c].label)}: ${esc(value)}</title></rect>`;
+        })
+        .join('');
+      const label = `<text class="chart-axis" x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(date.slice(8) + '/' + date.slice(5, 7))}</text>`;
+      return segments + label;
+    })
+    .join('');
+
+  el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tren penolakan harian"><line x1="${mL}" y1="${mT + plotH}" x2="${W - mR}" y2="${mT + plotH}" stroke="var(--border)" />
+    <text class="chart-axis" x="0" y="${mT + 8}">${esc(max)}</text>
+    <text class="chart-axis" x="0" y="${mT + plotH}">0</text>${bars}</svg>`;
+}
+
+/** Donut (conic-gradient) + legenda. segments = [{ label, value, color }] */
+function renderDonut(target, segments, options = {}) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!el) return;
+  const items = (segments || []).filter((s) => Number(s.value) > 0);
+  const total = items.reduce((a, s) => a + Number(s.value), 0);
+  if (total === 0) {
+    emptyChart(el, options.emptyText || 'Belum ada data.');
+    return;
+  }
+  let acc = 0;
+  const stops = items
+    .map((s) => {
+      const start = (acc / total) * 100;
+      acc += Number(s.value);
+      return `var(--${s.color}) ${start.toFixed(2)}% ${((acc / total) * 100).toFixed(2)}%`;
+    })
+    .join(', ');
+  const legend = items
+    .map(
+      (s) =>
+        `<span class="legend-item"><span class="legend-dot" style="background:var(--${s.color})"></span>${esc(s.label)}: <strong>${esc(s.value)}</strong></span>`
+    )
+    .join('');
+  el.innerHTML = `<div class="donut-wrap">
+      <div class="donut" role="img" aria-label="${esc(options.ariaLabel || 'Diagram donat')}" style="background: conic-gradient(${stops})">
+        <div class="donut-hole">
+          <div class="donut-val">${esc(options.center ?? total)}</div>
+          <div class="donut-sub">${esc(options.sub ?? 'total')}</div>
+        </div>
+      </div>
+      <div class="chart-legend" style="flex-direction:column;gap:6px;margin:0;">${legend}</div>
+    </div>`;
+}
+
+// ============================================================================
+// TIME SERIES — sumbu waktu WIB, matriks ketersediaan, deteksi insiden
+// ============================================================================
+const MAX_TIMELINE_SNAPSHOTS = 144; // ~24 jam pada interval probe 10 menit
+const STATUS_VAR = { OK: 'ok', WARN: 'warn', FAIL: 'fail' };
+
+function wibTime(ts) {
+  return new Date(ts).toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+function wibDate(ts) {
+  return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+}
+
+/** "08/12 02:15 WIB" — cukup pendek untuk label sumbu & tooltip. */
+function wibStamp(ts, withDate = false) {
+  const t = wibTime(ts);
+  return withDate ? `${wibDate(ts).slice(8)}/${wibDate(ts).slice(5, 7)} ${t} WIB` : `${t} WIB`;
+}
+
+function fmtDuration(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes} mnt`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} j ${rest} mnt` : `${hours} j`;
+}
+
+/** Kolom generik (dipakai untuk lonjakan per jam). points = [{ label, value, color }] */
+function renderColumns(target, points, options = {}) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!el) return;
+  const rows = (points || []).filter((p) => p && Number.isFinite(Number(p.value)));
+  if (rows.length === 0) {
+    emptyChart(el, options.emptyText || 'Belum ada data.');
+    return;
+  }
+  const W = 700;
+  const H = 170;
+  const mL = 36;
+  const mR = 6;
+  const mT = 10;
+  const mB = 24;
+  const plotW = W - mL - mR;
+  const plotH = H - mT - mB;
+  const max = Math.max(...rows.map((p) => Number(p.value)), 1);
+  const slot = plotW / rows.length;
+  const barW = Math.min(26, Math.max(4, slot * 0.7));
+  const labelStep = Math.max(1, Math.ceil(rows.length / 8));
+  const bars = rows
+    .map((p, i) => {
+      const value = Number(p.value);
+      const h = value > 0 ? Math.max(2, (value / max) * plotH) : 0;
+      const x = mL + i * slot + (slot - barW) / 2;
+      const rect = h > 0
+        ? `<rect x="${x.toFixed(1)}" y="${(mT + plotH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="var(--${p.color || options.color || 'c1'})"><title>${esc(p.tooltip || `${p.label}: ${value}`)}</title></rect>`
+        : '';
+      const label = i % labelStep === 0 || i === rows.length - 1
+        ? `<text class="chart-axis" x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(p.label)}</text>`
+        : '';
+      return rect + label;
+    })
+    .join('');
+  el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(options.ariaLabel || 'Diagram kolom')}">
+    <line x1="${mL}" y1="${mT + plotH}" x2="${W - mR}" y2="${mT + plotH}" stroke="var(--border)" />
+    <text class="chart-axis" x="0" y="${mT + 8}">${esc(max)}</text>
+    <text class="chart-axis" x="0" y="${mT + plotH}">0</text>${bars}</svg>`;
+}
+
+/** Latensi probe sepanjang waktu; wilayah non-OK diberi pita merah/kuning. */
+function renderLatencySeries(target, snapshots) {
+  const all = (snapshots || []).slice(-MAX_TIMELINE_SNAPSHOTS);
+  if (all.length === 0) {
+    emptyChart(target, 'Belum ada snapshot probe.');
+    return;
+  }
+  if (all.length === 1) {
+    emptyChart(target, 'Butuh minimal 2 snapshot untuk grafik time series.');
+    return;
+  }
+  const W = 700;
+  const H = 190;
+  const mL = 46;
+  const mR = 8;
+  const mT = 10;
+  const mB = 26;
+  const plotW = W - mL - mR;
+  const plotH = H - mT - mB;
+  const times = all.map((s) => new Date(s.ts).getTime());
+  const span = times[times.length - 1] - times[0];
+  const x = (i) => (span > 1000 ? mL + ((times[i] - times[0]) / span) * plotW : mL + (i / (all.length - 1)) * plotW);
+  const values = all.map((s) => Math.max(0, Number(s.wallMs) || 0));
+  const maxMs = Math.max(...values, 1);
+  const axisMax = Math.max(100, Math.ceil(maxMs / 500) * 500);
+  const y = (v) => mT + plotH - (v / axisMax) * plotH;
+  const multiDay = span > 86400000;
+
+  const bands = all
+    .map((s, i) => {
+      if (i === 0) return '';
+      const prev = all[i - 1];
+      const bad = prev.overall !== 'OK' || s.overall !== 'OK';
+      if (!bad) return '';
+      const worst = prev.overall === 'FAIL' || s.overall === 'FAIL' ? 'fail' : 'warn';
+      const x0 = x(i - 1);
+      const width = Math.max(2, x(i) - x0);
+      return `<rect x="${x0.toFixed(1)}" y="${mT}" width="${width.toFixed(1)}" height="${plotH}" fill="var(--${worst})" fill-opacity="0.12" />`;
+    })
+    .join('');
+
+  const line = all.map((s, i) => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ');
+  const area = `M ${x(0).toFixed(1)},${(mT + plotH).toFixed(1)} L ${line.replace(/ /g, ' L ')} L ${x(all.length - 1).toFixed(1)},${(mT + plotH).toFixed(1)} Z`;
+
+  const dots = all
+    .map((s, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(values[i]).toFixed(1)}" r="2.5" fill="var(--${STATUS_VAR[s.overall] || 'accent'})"><title>${esc(`${wibStamp(s.ts, multiDay)} · ${values[i]} ms · ${s.overall}`)}</title></circle>`)
+    .join('');
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1]
+    .map((f) => {
+      const idx = Math.min(all.length - 1, Math.round(f * (all.length - 1)));
+      const anchor = f === 0 ? 'start' : f === 1 ? 'end' : 'middle';
+      return `<text class="chart-axis" x="${x(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${esc(wibStamp(all[idx].ts, multiDay))}</text>`;
+    })
+    .join('');
+
+  const grid = [0.25, 0.5, 0.75]
+    .map((f) => `<line x1="${mL}" y1="${(mT + plotH * f).toFixed(1)}" x2="${W - mR}" y2="${(mT + plotH * f).toFixed(1)}" stroke="var(--border)" stroke-opacity="0.6" />`)
+    .join('');
+
+  const node = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!node) return;
+  node.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Latensi probe sepanjang waktu">
+    ${grid}${bands}
+    <path d="${area}" fill="var(--accent)" fill-opacity="0.12" />
+    <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2" />
+    ${dots}
+    <line x1="${mL}" y1="${mT + plotH}" x2="${W - mR}" y2="${mT + plotH}" stroke="var(--border)" />
+    <text class="chart-axis" x="0" y="${mT + 8}">${axisMax}</text>
+    <text class="chart-axis" x="0" y="${mT + plotH}">0</text>
+    <text class="chart-axis" x="${mL}" y="${mT + 8}" style="display:none">ms</text>
+    ${ticks}</svg>`;
+}
+
+/** Matriks ketersediaan: baris = cek, kolom = snapshot (waktu). */
+function renderAvailabilityTimeline(target, snapshots, latest) {
+  const node = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!node) return;
+  const all = (snapshots || []).slice(-MAX_TIMELINE_SNAPSHOTS);
+  if (all.length === 0) {
+    emptyChart(node, 'Belum ada snapshot probe.');
+    return;
+  }
+  const ids = [];
+  for (const s of all) {
+    for (const c of s.checks || []) if (!ids.includes(c.id)) ids.push(c.id);
+  }
+  if (ids.length === 0) {
+    emptyChart(node, 'Snapshot tidak memuat daftar cek.');
+    return;
+  }
+  const rowH = 18;
+  const labelW = 210;
+  const W = 700;
+  const H = (ids.length + 1) * rowH + 26;
+  const cellW = Math.max(2, (W - labelW - 6) / all.length);
+  const rows = [];
+
+  const cell = (x, yPos, status, tip) => {
+    const fill = STATUS_VAR[status] ? `var(--${STATUS_VAR[status]})` : 'var(--border)';
+    return `<rect x="${x.toFixed(1)}" y="${yPos}" width="${Math.max(1, cellW - 1).toFixed(1)}" height="${rowH - 5}" rx="1" fill="${fill}" fill-opacity="${status === 'OK' ? '0.85' : '1'}"><title>${esc(tip)}</title></rect>`;
+  };
+
+  rows.push(`<text class="chart-label" x="0" y="${rowH - 6}">KESELURUHAN</text>`);
+  all.forEach((s, j) => {
+    rows.push(cell(labelW + j * cellW, 4, s.overall, `${wibStamp(s.ts, true)} · keseluruhan: ${s.overall} (${s.counts?.OK ?? '?'} OK / ${s.counts?.WARN ?? '?'} WARN / ${s.counts?.FAIL ?? '?'} FAIL)`));
+  });
+
+  ids.forEach((id, i) => {
+    const yPos = 4 + (i + 1) * rowH;
+    rows.push(`<text class="chart-label" x="0" y="${yPos + rowH - 6}">${esc(truncateLabel(id, 30))}</text>`);
+    all.forEach((s, j) => {
+      const c = (s.checks || []).find((k) => k.id === id);
+      const status = c ? c.status : 'missing';
+      const tip = c
+        ? `${wibStamp(s.ts, true)} · ${id}: ${c.status} (${c.latencyMs} ms) — ${String(c.detail || '').slice(0, 120)}`
+        : `${wibStamp(s.ts, true)} · ${id}: tidak ada di snapshot ini`;
+      rows.push(cell(labelW + j * cellW, yPos, status, tip));
+    });
+  });
+
+  const first = wibStamp(all[0].ts, true);
+  const last = wibStamp(all[all.length - 1].ts, true);
+  const footer = `<text class="chart-axis" x="${labelW}" y="${H - 8}">${esc(first)}</text>
+    <text class="chart-axis" x="${W - 6}" y="${H - 8}" text-anchor="end">${esc(last)}</text>`;
+
+  node.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Timeline ketersediaan per cek">${rows.join('')}${footer}</svg>
+    <div class="chart-legend">
+      <span class="legend-item"><span class="legend-dot" style="background:var(--ok)"></span>OK</span>
+      <span class="legend-item"><span class="legend-dot" style="background:var(--warn)"></span>WARN</span>
+      <span class="legend-item"><span class="legend-dot" style="background:var(--fail)"></span>FAIL</span>
+      <span class="legend-item"><span class="legend-dot" style="background:var(--border)"></span>tidak ada</span>
+      <span class="legend-item">${all.length} kolom = ${all.length} snapshot terakhir${latest ? ` · terakhir ${esc(wibStamp(latest.ts, true))}` : ''}</span>
+    </div>`;
+}
+
+/** Insiden = rentetan snapshot dengan status non-OK, per cek dan keseluruhan. */
+function detectIncidents(snapshots) {
+  const open = new Map();
+  const incidents = [];
+  const close = (key, endTs) => {
+    const inc = open.get(key);
+    if (!inc) return;
+    inc.end = endTs;
+    incidents.push(inc);
+    open.delete(key);
+  };
+  const openIf = (key, ts, status, detail) => {
+    const existing = open.get(key);
+    if (!existing) {
+      open.set(key, { id: key, start: ts, status, detail });
+      return;
+    }
+    existing.status = status === 'FAIL' ? 'FAIL' : existing.status;
+    existing.detail = detail;
+    existing.last = ts;
+  };
+
+  for (const s of snapshots || []) {
+    for (const c of s.checks || []) {
+      if (c.status === 'OK') close(c.id, s.ts);
+      else openIf(c.id, s.ts, c.status, c.detail);
+    }
+    if (s.overall === 'OK') close('__overall__', s.ts);
+    else openIf('__overall__', s.ts, s.overall, `Status keseluruhan: ${s.overall}`);
+  }
+  for (const inc of open.values()) {
+    inc.ongoing = true;
+    incidents.push(inc);
+  }
+  return incidents.sort((a, b) => new Date(b.start) - new Date(a.start));
+}
+
+function renderIncidents(target, incidents) {
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!el) return;
+  const list = (incidents || []).slice(0, 20);
+  if (list.length === 0) {
+    el.innerHTML = '<tr><td colspan="6">Tidak ada transisi WARN/FAIL pada riwayat yang dimuat.</td></tr>';
+    return;
+  }
+  el.innerHTML = list
+    .map((inc) => {
+      const start = new Date(inc.start).getTime();
+      const end = inc.end ? new Date(inc.end).getTime() : new Date(inc.last || inc.start).getTime();
+      const duration = fmtDuration(end - start);
+      const label = inc.id === '__overall__' ? 'KESELURUHAN' : inc.id;
+      return `<tr>
+        <td class="mono">${esc(wibStamp(inc.start, true))}</td>
+        <td class="mono">${inc.end ? esc(wibStamp(inc.end, true)) : '<span class="badge WARN">masih berlangsung</span>'}</td>
+        <td class="mono">${esc(duration)}</td>
+        <td class="mono">${esc(label)}</td>
+        <td>${badge(inc.status, inc.status === 'FAIL' ? 'FAIL' : 'WARN')}</td>
+        <td>${esc(String(inc.detail || '').slice(0, 120))}</td>
+      </tr>`;
+    })
+    .join('');
+}
+
+/** 24 slot jam terakhir (WIB) dari series hourly SQL: [{ jam_wib, attempts }] */
+function buildHourlySlots(hourly) {
+  const map = new Map((hourly || []).map((h) => [String(h.jam_wib), Number(h.attempts) || 0]));
+  const out = [];
+  for (let i = 23; i >= 0; i -= 1) {
+    const d = new Date(Date.now() - i * 3600000);
+    const day = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+    const hour = d
+      .toLocaleString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', hour12: false })
+      .padStart(2, '0');
+    const key = `${day}T${hour}:00`;
+    out.push({ key, label: `${hour}:00`, value: map.get(key) || 0 });
+  }
+  return out;
+}
+
+function renderSnapshots(lines, sourceLabel) {
+  const snapshots = lines
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter(Boolean);
+
+  if (snapshots.length === 0) {
+    document.getElementById('sourceNotice').textContent = 'Belum ada data heartbeat. Jalankan: node monitoring/scripts/probe.mjs --append';
+    return;
+  }
+  const latest = snapshots[snapshots.length - 1];
+  document.getElementById('sourceNotice').innerHTML = `Sumber data: <code>${esc(sourceLabel)}</code> (${snapshots.length} snapshot).`;
+  document.getElementById('kpiOverall').innerHTML = `<span class="badge ${esc(latest.overall)}">${esc(latest.overall)}</span>`;
+  document.getElementById('kpiLastCheck').textContent = new Date(latest.ts).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB';
+  document.getElementById('kpiCounts').textContent = `${latest.counts.OK} / ${latest.counts.WARN} / ${latest.counts.FAIL}`;
+  document.getElementById('kpiWall').textContent = `Total waktu probe: ${latest.wallMs} ms`;
+
+  const okCount = snapshots.filter((s) => s.overall === 'OK').length;
+  document.getElementById('kpiUptime').textContent = `${((okCount / snapshots.length) * 100).toFixed(1)}%`;
+  document.getElementById('kpiHistoryCount').textContent = `${snapshots.length} snapshot (${okCount} OK)`;
+
+  renderLatencySeries('latencyChart', snapshots);
+  renderAvailabilityTimeline('availabilityTimeline', snapshots, latest);
+  renderIncidents('incidentsBody', detectIncidents(snapshots));
+
+  const counts = latest.counts || {};
+  renderDonut('statusDonut', [
+    { label: 'OK', value: counts.OK ?? 0, color: 'ok' },
+    { label: 'WARN', value: counts.WARN ?? 0, color: 'warn' },
+    { label: 'FAIL', value: counts.FAIL ?? 0, color: 'fail' },
+  ], {
+    center: latest.checks?.length ?? 0,
+    sub: 'cek',
+    ariaLabel: 'Distribusi status cek',
+    emptyText: 'Belum ada cek.',
+  });
+
+  renderHBars('chartCheckLatency', (latest.checks || []).map((c) => ({
+    label: c.id,
+    value: c.latencyMs,
+    color: c.status === 'FAIL' ? 'fail' : c.status === 'WARN' ? 'warn' : 'c1',
+  })), { ariaLabel: 'Latensi per cek', emptyText: 'Belum ada cek pada snapshot ini.' });
+
+  document.getElementById('checksBody').innerHTML = (latest.checks || [])
+    .map((c) => `
+      <tr>
+        <td class="mono">${esc(c.id)}</td>
+        <td>${esc(c.category)}</td>
+        <td><span class="badge ${esc(c.status)}">${esc(c.status)}</span></td>
+        <td class="mono">${esc(c.latencyMs)} ms</td>
+        <td>
+          <div>${esc(c.detail)}</div>
+          ${c.hint && c.status !== 'OK' ? `<div class="hint">Saran: ${esc(c.hint)}</div>` : ''}
+        </td>
+      </tr>
+    `)
+    .join('');
+}
+
+async function loadHeartbeat() {
+  for (const url of ['data/heartbeat.jsonl?t=' + Date.now(), GITHUB_RAW_HB]) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) {
+        const txt = await r.text();
+        if (txt.trim()) {
+          renderSnapshots(txt.split(/\r?\n/), url.split('?')[0]);
+          return;
+        }
+      }
+    } catch {
+      // lanjut ke fallback berikutnya (file:// memblokir fetch lokal di Chrome)
+    }
+  }
+  document.getElementById('sourceNotice').textContent =
+    'Tidak bisa membaca data/heartbeat.jsonl otomatis (kemungkinan dibuka lewat file://). Klik "Muat heartbeat.jsonl Lokal" atau jalankan server statis.';
+}
+
+document.getElementById('btnRefresh').addEventListener('click', loadHeartbeat);
+document.getElementById('btnLoadLocal').addEventListener('click', () => document.getElementById('fileInput').click());
+document.getElementById('fileInput').addEventListener('change', async (ev) => {
+  const f = ev.target.files?.[0];
+  if (!f) return;
+  const txt = await f.text();
+  renderSnapshots(txt.split(/\r?\n/), f.name);
+});
+
+async function loadHrdMetrics() {
+  const headers = { apikey: SB_KEY, Authorization: `Bearer ${jwtToken}`, 'Content-Type': 'application/json' };
+  const [summaryRes, rpcRes, hrRes] = await Promise.all([
+    fetch(`${SB_URL}/rest/v1/v_monitoring_admin_summary?select=*`, { headers }),
+    fetch(`${SB_URL}/rest/v1/rpc/run_monitoring_maintenance`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ p_keep_days: 7 }),
+    }),
+    fetch(`${SB_URL}/rest/v1/rpc/monitoring_hr_summary`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ p_days: 7, p_limit: 50 }),
+    }),
+  ]);
+
+  if (!summaryRes.ok || !rpcRes.ok) {
+    const errTxt = (!summaryRes.ok ? await summaryRes.text() : await rpcRes.text()).slice(0, 200);
+    document.getElementById('hrdAuthMsg').textContent =
+      'Gagal memuat metrik HRD (jalankan monitoring/sql/01_monitoring_schema_and_rls.sql lalu pastikan akun Anda HRD): ' + errTxt;
+    return;
+  }
+
+  const events = await summaryRes.json();
+  const maint = await rpcRes.json();
+  document.getElementById('hrdDataArea').classList.remove('hidden');
+
+  document.getElementById('hrdDbSize').textContent = `${maint.db_size_mb} / 500 MB`;
+  document.getElementById('hrdEventsSize').textContent = `app_events: ${maint.app_events_size_mb} MB`;
+  const b64 = maint.base64_fallback?.total ?? 0;
+  document.getElementById('hrdBase64').innerHTML =
+    b64 > 0 ? `<span class="badge FAIL">${b64} baris!</span>` : `<span class="badge OK">0 (Bersih)</span>`;
+
+  const att = maint.attendance_today || {};
+  document.getElementById('hrdAttRatio').textContent = `${att.clocked_in ?? 0} / ${att.scheduled_required ?? 0}`;
+  document.getElementById('hrdAttMissing').textContent = `${att.missing_count ?? 0} belum masuk`;
+
+  document.getElementById('eventsBody').innerHTML = events.length
+    ? events.map((e) => `
+        <tr>
+          <td class="mono">${esc(e.event)}</td>
+          <td>${esc(e.platform)}</td>
+          <td><span class="badge ${e.level === 'error' ? 'FAIL' : e.level === 'warn' ? 'WARN' : 'OK'}">${esc(e.level)}</span></td>
+          <td class="mono">${esc(e.app_version || '-')}</td>
+          <td>${esc(e.total_count)}</td>
+          <td class="mono">${esc(e.p50_ms ?? '-')} / ${esc(e.p95_ms ?? '-')}</td>
+        </tr>
+      `).join('')
+    : '<tr><td colspan="6">Belum ada event telemetry dalam 24 jam terakhir.</td></tr>';
+
+  renderHBars('chartEvents', events.map((e) => ({
+    label: e.event,
+    value: e.total_count,
+    color: e.level === 'error' ? 'fail' : e.level === 'warn' ? 'warn' : 'c1',
+  })), { ariaLabel: 'Jumlah event klien 24 jam', emptyText: 'Belum ada event telemetry dalam 24 jam terakhir.' });
+
+  const missing = att.missing_sample || [];
+  document.getElementById('missingBody').innerHTML = missing.length
+    ? missing.map((m) => `<tr><td class="mono">${esc(m.nik)}</td><td>${esc(m.name)}</td><td>${esc(m.shift)}</td></tr>`).join('')
+    : '<tr><td colspan="3">Semua karyawan wajib absen hari ini sudah tercatat.</td></tr>';
+
+  renderAttendanceChart(maint);
+  await renderHrSummary(hrRes);
+}
+
+/** Presensi hari ini dari RPC maintenance (tidak bergantung pada SQL 02). */
+function renderAttendanceChart(maint) {
+  const att = (maint && maint.attendance_today) || null;
+  if (!att) {
+    emptyChart('chartAttendance', 'Data presensi belum tersedia (jalankan SQL 01).');
+    return;
+  }
+  const clocked = Number(att.clocked_in ?? 0);
+  const missing = Number(att.missing_count ?? 0);
+  renderDonut('chartAttendance', [
+    { label: 'Sudah absen', value: clocked, color: 'ok' },
+    { label: 'Belum absen', value: missing, color: 'warn' },
+  ], {
+    center: `${clocked}/${att.scheduled_required ?? 0}`,
+    sub: 'sudah absen',
+    ariaLabel: 'Presensi hari ini',
+    emptyText: 'Belum ada karyawan terjadwal hari ini.',
+  });
+}
+
+const LOGIN_ISSUE_LABELS = {
+  missing_auth_user: 'Tidak punya akun login',
+  unregistered: 'Tidak terdaftar di HRD',
+  auth_deleted: 'Akun auth dihapus',
+  deactivated: 'Dinonaktifkan HRD',
+  banned: 'Dibanned',
+  unverified: 'Email belum diverifikasi',
+  email_mismatch: 'Email tidak cocok',
+  never_logged_in: 'Belum pernah login',
+};
+
+function fmtDateTime(value) {
+  if (!value) return '-';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB';
+}
+
+function badge(value, tone) {
+  return `<span class="badge ${tone}">${esc(value)}</span>`;
+}
+
+async function renderHrSummary(res) {
+  const msg = document.getElementById('hrdHrMsg');
+  if (!res.ok) {
+    const errTxt = (await res.text()).slice(0, 200);
+    msg.textContent = 'Metrik login & penolakan belum tersedia. Jalankan monitoring/sql/02_monitoring_hr_metrics.sql lalu refresh: ' + errTxt;
+    document.getElementById('hrdBlocked').textContent = '-';
+    document.getElementById('hrdLoginFailed').textContent = '-';
+    document.getElementById('hrdRejected').textContent = '-';
+    for (const id of CHART_IDS_HRD) emptyChart(id, 'Metrik belum tersedia.');
+    const rejLegend = document.getElementById('chartRejLegend');
+    if (rejLegend) rejLegend.innerHTML = '';
+    return;
+  }
+  msg.textContent = '';
+  const s = await res.json();
+  const la = s.login_access || {};
+  const rej = s.rejections || {};
+  const fail = s.login_failed_24h || {};
+
+  const blocked = Number(la.blocked_total ?? 0);
+  document.getElementById('hrdBlocked').innerHTML = badge(blocked, blocked > 0 ? 'WARN' : 'OK');
+  const reasonParts = Object.entries(la.by_reason || {})
+    .filter(([k]) => k !== 'never_logged_in')
+    .map(([k, v]) => `${LOGIN_ISSUE_LABELS[k] || k}: ${v}`);
+  const drift = la.drift || {};
+  const driftTotal = Number(drift.active_but_banned ?? 0) + Number(drift.inactive_but_not_banned ?? 0);
+  document.getElementById('hrdBlockedSub').textContent =
+    `${la.employees_active ?? 0}/${la.employees_total ?? 0} akun aktif` +
+    (reasonParts.length ? ' — ' + reasonParts.join(', ') : ' — semua akun aktif bisa login') +
+    (driftTotal > 0 ? ` | drift: ${driftTotal}` : '');
+
+  if (fail.available === true) {
+    const attempts = Number(fail.attempts ?? 0);
+    document.getElementById('hrdLoginFailed').innerHTML = badge(attempts, attempts > 0 ? 'WARN' : 'OK');
+    const failParts = Object.entries(fail.by_reason || {}).map(([k, v]) => `${k}: ${v}`);
+    document.getElementById('hrdLoginFailedSub').textContent =
+      `${fail.accounts ?? 0} akun unik, 24 jam` + (failParts.length ? ' — ' + failParts.join(', ') : '');
+  } else {
+    document.getElementById('hrdLoginFailed').innerHTML = '<span class="sub">telemetry belum aktif</span>';
+    document.getElementById('hrdLoginFailedSub').textContent =
+      'Jalankan SQL 01 + deploy Edge Function telemetry untuk mengisi metrik ini.';
+  }
+
+  const total = Number(rej.total ?? 0);
+  document.getElementById('hrdRejected').innerHTML = badge(total, total > 0 ? 'WARN' : 'OK');
+  const pending = rej.pending || {};
+  const pendingTotal = Object.values(pending).reduce((a, b) => a + (Number(b) || 0), 0);
+  document.getElementById('hrdRejectedSub').textContent =
+    `${rej.employees_affected ?? 0} karyawan · ${pendingTotal} pengajuan menunggu`;
+
+  const detail = la.detail || [];
+  document.getElementById('blockedBody').innerHTML = detail.length
+    ? detail.map((d) => `
+        <tr>
+          <td class="mono">${esc(d.nik)}</td>
+          <td>${esc(d.name)}</td>
+          <td>${badge(LOGIN_ISSUE_LABELS[d.issue] || d.issue, d.issue === 'never_logged_in' ? 'OK' : 'WARN')}</td>
+          <td class="mono">${esc(d.banned_until && d.banned_until > new Date().toISOString() ? fmtDateTime(d.banned_until) : '-')}</td>
+          <td class="mono">${esc(d.last_sign_in_at ? fmtDateTime(d.last_sign_in_at) : 'Belum pernah')}</td>
+        </tr>
+      `).join('')
+    : '<tr><td colspan="5">Tidak ada akun yang terhalang login.</td></tr>';
+
+  const byCategory = rej.by_category || [];
+  document.getElementById('rejCategoryBody').innerHTML = byCategory.length
+    ? byCategory.map((c) => `<tr><td>${esc(c.kategori)}</td><td class="mono">${esc(c.jumlah)}</td><td class="mono">${esc(c.karyawan)}</td></tr>`).join('')
+    : '<tr><td colspan="3">Belum ada penolakan dalam 7 hari terakhir.</td></tr>';
+
+  const recent = rej.detail || [];
+  document.getElementById('rejRecentBody').innerHTML = recent.length
+    ? recent.map((r) => `
+        <tr>
+          <td class="mono">${esc(r.tanggal || '-')}</td>
+          <td>${esc(r.kategori)}</td>
+          <td class="mono">${esc(r.nik)}</td>
+          <td>${esc(r.name)}</td>
+          <td>${esc(r.alasan || '-')}</td>
+          <td>${esc(r.oleh || '-')}</td>
+        </tr>
+      `).join('')
+    : '<tr><td colspan="6">Belum ada penolakan dalam 7 hari terakhir.</td></tr>';
+
+  // ---- Grafik ----
+  renderHBars('chartLoginReasons',
+    Object.entries(la.by_reason || {})
+      .filter(([k]) => k !== 'never_logged_in')
+      .map(([k, v], i) => ({
+        label: LOGIN_ISSUE_LABELS[k] || k,
+        value: v,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+      })),
+    { ariaLabel: 'Akun tidak bisa login per alasan', emptyText: 'Tidak ada akun yang terhalang login.' });
+
+  if (fail.available === true) {
+    renderHBars('chartLoginFailed',
+      Object.entries(fail.by_reason || {}).map(([k, v], i) => ({
+        label: k,
+        value: v,
+        color: SERIES_COLORS[i % SERIES_COLORS.length],
+      })),
+      { ariaLabel: 'Percobaan login gagal per alasan', emptyText: 'Tidak ada percobaan login gagal dalam 24 jam.' });
+  } else {
+    emptyChart('chartLoginFailed', 'Telemetry belum aktif — jalankan SQL 01 + deploy Edge Function telemetry.');
+  }
+
+  if (fail.available === true) {
+    renderColumns('chartLoginFailedHourly',
+      buildHourlySlots(fail.hourly).map((slot) => ({
+        label: slot.label,
+        value: slot.value,
+        color: 'warn',
+        tooltip: `${slot.label} WIB: ${slot.value} percobaan gagal`,
+      })),
+      { ariaLabel: 'Percobaan gagal login per jam', emptyText: 'Tidak ada percobaan gagal login dalam 24 jam.' });
+  } else {
+    emptyChart('chartLoginFailedHourly', 'Telemetry belum aktif.');
+  }
+
+  renderHBars('chartRejCategory',
+    (rej.by_category || []).map((c) => ({
+      label: (CATEGORY_META[c.kategori] || {}).label || c.kategori,
+      value: c.jumlah,
+      color: (CATEGORY_META[c.kategori] || {}).color || 'c1',
+    })),
+    { ariaLabel: 'Penolakan per kategori', emptyText: 'Belum ada penolakan dalam jendela waktu ini.' });
+
+  renderStackedBars('chartRejTrend', 'chartRejLegend', rej.daily || [], rej.window_days || 7);
+
+  const canLogin = Number(la.can_login ?? Math.max(0, Number(la.employees_active ?? 0) - blocked));
+  renderDonut('chartAccess', [
+    { label: 'Bisa login', value: canLogin, color: 'ok' },
+    { label: 'Terhalang', value: blocked, color: 'fail' },
+  ], {
+    center: canLogin,
+    sub: 'akun bisa login',
+    ariaLabel: 'Status akses akun',
+    emptyText: 'Belum ada data akun.',
+  });
+}
+
+document.getElementById('btnHrdLogin').addEventListener('click', async () => {
+  const email = document.getElementById('hrdEmail').value.trim();
+  const password = document.getElementById('hrdPassword').value;
+  document.getElementById('hrdAuthMsg').textContent = 'Mengautentikasi...';
+  try {
+    const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.access_token) {
+      document.getElementById('hrdAuthMsg').textContent = 'Login gagal: ' + (j.msg || j.error_description || r.status);
+      return;
+    }
+    jwtToken = j.access_token;
+    document.getElementById('hrdAuthMsg').textContent = 'Login berhasil sebagai ' + (j.user?.email || email);
+    document.getElementById('btnHrdLogout').classList.remove('hidden');
+    await loadHrdMetrics();
+  } catch (e) {
+    document.getElementById('hrdAuthMsg').textContent = 'Error jaringan: ' + e;
+  }
+});
+
+document.getElementById('btnHrdLogout').addEventListener('click', () => {
+  jwtToken = '';
+  document.getElementById('hrdDataArea').classList.add('hidden');
+  document.getElementById('btnHrdLogout').classList.add('hidden');
+  document.getElementById('hrdAuthMsg').textContent = 'Keluar.';
+});
+
+loadHeartbeat();
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import {
   DoorOpen,
   FileText,
   ImagePlus,
+  Package,
   Paperclip,
   Square,
   Timer,
@@ -13,9 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
-import { compressImageForFirestore } from '../../utils/mediaCompression';
+import { MEDIA_MAX_BYTES, MEDIA_MAX_LABEL, compressImageForFirestore } from '../../utils/mediaCompression';
 import { R2Image } from '../../shared/R2Image';
 import { ShiftSwapCalendar } from '../../shared/ShiftSwapCalendar';
+import { ExitAssetChecklist } from '../../shared/ExitAssetChecklist';
 import type { LeaveRequest, ShiftCode, SubmissionSubTab } from '../../types/hris';
 import {
   calculateInclusiveDays,
@@ -37,6 +39,7 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
     overtimes,
     shiftSwaps,
     exitClearances,
+    employeeInventory,
     wibNow,
     submitLeave,
     submitOvertime,
@@ -80,6 +83,9 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
   const myOvertimes = overtimes.filter((o) => o.uid === currentUser.uid);
   const myShiftSwaps = shiftSwaps.filter((s) => s.uid === currentUser.uid);
   const myExits = exitClearances.filter((e) => e.uid === currentUser.uid);
+  const myHeldInventory = employeeInventory.filter(
+    (entry) => entry.uid === currentUser.uid && entry.status === 'Dipegang'
+  );
 
   // Rekan satu divisi yang bisa diajak bertukar jadwal
   const divisionColleagues = useMemo(() => {
@@ -139,8 +145,8 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
         reader.readAsDataURL(file);
       });
       const compressed = await compressImageForFirestore(raw, {
-        maxChars: 140000,
-        maxSide: 960,
+        maxBytes: MEDIA_MAX_BYTES,
+        maxSide: 1280,
       });
       setLeaveAttachment(compressed);
     } catch (err) {
@@ -414,7 +420,8 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                       Lampiran Gambar (Opsional)
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Mis. surat keterangan dokter untuk Izin Sakit atau bukti pendukung lainnya.
+                      Mis. surat keterangan dokter untuk Izin Sakit atau bukti pendukung lainnya. Gambar
+                      otomatis dikompres (maks. {MEDIA_MAX_LABEL}).
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1042,6 +1049,53 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
               </h2>
             </div>
 
+            <div className="mb-4 rounded-2xl border border-[#0B2453]/10 bg-[#F4F7FC] p-3.5">
+              <div className="mb-2 flex items-center gap-2 text-xs font-extrabold text-[#0B2453]">
+                <Package className="w-4 h-4 text-[#C69214]" />
+                Barang Inventaris yang Masih Anda Pegang
+              </div>
+              {myHeldInventory.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Tidak ada barang inventaris yang tercatat atas nama Anda.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {myHeldInventory.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#0B2453]">
+                          {entry.itemName}{' '}
+                          <span className="font-semibold text-slate-500">
+                            × {entry.quantity} {entry.unit}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {entry.category || 'Lainnya'} · diserahkan {entry.issuedDate || '-'} ·
+                          kondisi {entry.condition}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-extrabold ${
+                          entry.requiresReturn
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        {entry.requiresReturn ? 'Wajib kembali' : 'Tidak wajib'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-2 text-[10px] text-slate-500">
+                Serahkan barang ini ke HRD saat proses keluar. HRD akan mencentang status
+                pengembaliannya.
+              </p>
+            </div>
+
             {myExits.length === 0 ? (
               <p className="text-sm text-slate-500">
                 Tidak ada proses Exit Clearance yang sedang berjalan.
@@ -1071,6 +1125,12 @@ export function SubmissionsView({ activeSubTab, onChangeSubTab }: SubmissionsVie
                           Checklist serah-terima diisi oleh Admin HRD.
                         </p>
                       )}
+                      <ExitAssetChecklist
+                        assets={ex.assets ?? []}
+                        readOnly
+                        emptyText="Tidak ada barang inventaris pada pengajuan ini."
+                      />
+
                       {ex.checklist.map((chk) => (
                         <button
                           key={chk.department}

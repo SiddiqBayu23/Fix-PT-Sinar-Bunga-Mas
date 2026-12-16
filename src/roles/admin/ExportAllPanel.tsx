@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
-  FileJson,
   FileSpreadsheet,
   FileText,
   Printer,
@@ -15,11 +14,11 @@ import {
 import { useHris } from '../../context/HrisContext';
 import {
   EXCEL_MIME,
+  FULL_WORKBOOK_SHEET_COUNT,
   buildAttendanceExcel,
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
-  buildFullJsonExport,
   buildLeavesExcel,
   buildOvertimesExcel,
   buildPayrollRecapExcel,
@@ -28,10 +27,11 @@ import {
   downloadTextFile,
   type FullExportDataset,
 } from '../../utils/exportUtils';
-import { buildRecentPayslipPeriods, calculatePayslip, formatRupiah } from '../../utils/hrisLogic';
+import { buildRecentPayslipPeriods, calculatePayslip, formatRupiah, PAYOUT_STATUS_LABELS } from '../../utils/hrisLogic';
 import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
-import type { EmployeePeriodIncome } from '../../types/hris';
-import { isDriveStorageConfigured } from '../../utils/driveStorage';
+import { loadPayrollPayouts } from '../../utils/payrollPayoutStore';
+import type { EmployeePeriodIncome, PayrollPayout } from '../../types/hris';
+import { usePayrollPayouts } from '../../shared/usePayrollPayout';
 import { isR2StorageConfigured } from '../../utils/r2Storage';
 
 interface ExportAllPanelProps {
@@ -54,8 +54,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     payrollSettings,
     userPayrollConfigs,
     wibNow,
-    migrateExistingMediaToDrive,
-    syncAllDataToGoogleSheets,
+    migrateExistingMediaToStorage,
   } = useHris();
   const exportPeriods = useMemo(
     () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 6),
@@ -63,6 +62,12 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
   );
   const [period, setPeriod] = useState(() => exportPeriods[0]);
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  const {
+    payouts: payrollPayouts,
+    state: payrollPayoutLoad,
+    error: payrollPayoutError,
+    retry: retryPayrollPayouts,
+  } = usePayrollPayouts(period.key);
   useEffect(() => {
     let active = true;
     loadPeriodIncomes(period.key)
@@ -77,9 +82,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     };
   }, [period.key]);
   const [lastExport, setLastExport] = useState<string | null>(null);
-  const [migratingDrive, setMigratingDrive] = useState(false);
-  const [syncingSheets, setSyncingSheets] = useState(false);
-  const [driveProgress, setDriveProgress] = useState<string | null>(null);
+  const [migratingMedia, setMigratingMedia] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<string | null>(null);
 
   const dataset = useMemo<FullExportDataset>(() => {
     const isSelf = scope === 'self' && currentUser;
@@ -119,6 +123,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       payrollSettings,
       userPayrollConfigs,
       periodIncomes,
+      payrollPayouts,
     };
   }, [
     attendance,
@@ -126,6 +131,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     payrollSettings,
     userPayrollConfigs,
     periodIncomes,
+    payrollPayouts,
     currentUser,
     employees,
     exitClearances,
@@ -153,11 +159,16 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           payslipComponents,
           payrollSettings,
           userPayrollConfigs[emp.uid],
-          periodIncomes
+          periodIncomes,
+          dataset.leaves
         ),
       })),
     [dataset, payslipComponents, payrollSettings, userPayrollConfigs, periodIncomes]
   );
+
+  // Jumlah karyawan yang benar-benar dibayar periode ini + progres presensi periode berjalan.
+  const paidPreviewCount = payrollPreview.filter(({ slip }) => slip.netPay > 0).length;
+  const presenceSample = payrollPreview.find(({ emp }) => !emp.attendanceExempt)?.slip;
 
   const notify = (msg: string) => {
     setLastExport(msg);
@@ -167,18 +178,30 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
   const prefix =
     scope === 'self' && currentUser ? `sbum-${currentUser.nik.toLowerCase()}` : 'sbum-semua';
 
-  const handleExportAllExcel = () => {
-    const xml = buildExcelWorkbookXml(dataset);
-    const filename = `${prefix}-laporan-lengkap-${wibNow.isoDate}.xls`;
-    downloadTextFile(filename, xml, EXCEL_MIME);
-    notify(`Berhasil export semua hasil ke Excel (${filename} • 7 sheet).`);
+  const freshFullExportDataset = async (): Promise<FullExportDataset | null> => {
+    let freshPayouts: PayrollPayout[];
+    try {
+      freshPayouts = await loadPayrollPayouts(period.key, { fresh: true });
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat ulang status transfer sebelum ekspor.'
+      );
+      return null;
+    }
+    return { ...dataset, payrollPayouts: freshPayouts };
   };
 
-  const handleExportAllJson = () => {
-    const json = buildFullJsonExport(dataset);
-    const filename = `${prefix}-backup-lengkap-${wibNow.isoDate}.json`;
-    downloadTextFile(filename, json, 'application/json;charset=utf-8;');
-    notify(`Berhasil export arsip lengkap JSON (${filename}).`);
+  const handleExportAllExcel = async () => {
+    const exportData = await freshFullExportDataset();
+    if (!exportData) return;
+    const xml = buildExcelWorkbookXml(exportData);
+    const filename = `${prefix}-laporan-lengkap-${wibNow.isoDate}.xls`;
+    downloadTextFile(filename, xml, EXCEL_MIME);
+    notify(
+      `Berhasil export semua hasil ke Excel (${filename} • ${FULL_WORKBOOK_SHEET_COUNT} sheet).`
+    );
   };
 
   const handlePrintPdf = () => {
@@ -197,7 +220,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     {
       id: 'absensi',
       title: 'Rekap Absensi',
-      countLabel: `${dataset.attendance.length} catatan`,
+      countLabel: `${dataset.attendance.length} catatan (seluruh periode)`,
       description: 'Jam masuk/pulang, GPS, verifikasi kamera live, dan status keterlambatan',
       icon: <ClipboardCheck className="w-4 h-4 text-[#0B2453]" />,
       onExport: () => {
@@ -210,9 +233,21 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       id: 'payroll',
       title: `Rekap Gaji (${period.label})`,
       countLabel: `${dataset.employees.length} karyawan`,
-      description: 'Gaji pokok, tunjangan, lembur disetujui, BPJS, potongan, Take Home Pay',
+      description:
+        'Gaji pokok, tunjangan, lembur disetujui, BPJS, potongan, Take Home Pay, status & nominal transfer',
       icon: <Banknote className="w-4 h-4 text-emerald-700" />,
-      onExport: () => {
+      onExport: async () => {
+        let freshPayouts: PayrollPayout[];
+        try {
+          freshPayouts = await loadPayrollPayouts(period.key, { fresh: true });
+        } catch (err) {
+          notify(
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat ulang status transfer sebelum ekspor.'
+          );
+          return;
+        }
         const file = `${prefix}-payroll-${period.key}.xls`;
         downloadTextFile(
           file,
@@ -225,7 +260,9 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             payslipComponents,
             payrollSettings,
             userPayrollConfigs,
-            periodIncomes
+            periodIncomes,
+            freshPayouts,
+            dataset.leaves
           ),
           EXCEL_MIME
         );
@@ -247,7 +284,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     {
       id: 'izin',
       title: 'Pengajuan Izin & Cuti',
-      countLabel: `${dataset.leaves.length} pengajuan`,
+      countLabel: `${dataset.leaves.length} pengajuan (seluruh periode)`,
       description: 'Cuti tahunan, izin sakit, rentang tanggal, alasan, dan status approval',
       icon: <FileText className="w-4 h-4 text-sky-700" />,
       onExport: () => {
@@ -259,7 +296,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     {
       id: 'lembur',
       title: 'Pengajuan Lembur (SPL)',
-      countLabel: `${dataset.overtimes.length} pengajuan`,
+      countLabel: `${dataset.overtimes.length} pengajuan (seluruh periode)`,
       description: 'Tanggal, jam lembur, durasi, estimasi insentif Rp, dan status',
       icon: <Timer className="w-4 h-4 text-indigo-700" />,
       onExport: () => {
@@ -271,7 +308,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     {
       id: 'shift',
       title: 'Tukar Shift & Jadwal',
-      countLabel: `${dataset.shiftSwaps.length} tukar · ${dataset.schedules.length} jadwal`,
+      countLabel: `${dataset.shiftSwaps.length} tukar · ${dataset.schedules.length} jadwal (seluruh periode)`,
       description: 'Riwayat pengajuan tukar shift dan jadwal penugasan harian',
       icon: <CalendarDays className="w-4 h-4 text-amber-700" />,
       onExport: () => {
@@ -285,7 +322,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     {
       id: 'exit',
       title: 'Exit Clearance',
-      countLabel: `${dataset.exitClearances.length} dokumen`,
+      countLabel: `${dataset.exitClearances.length} dokumen (seluruh periode)`,
       description: 'Tanggal kerja terakhir, progres checklist departemen, dan status final',
       icon: <FileText className="w-4 h-4 text-rose-700" />,
       onExport: () => {
@@ -301,7 +338,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       {/* All-in-One Master Export Card */}
       <section
         aria-labelledby="export-all-heading"
-        className="rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/80 space-y-4"
+        className="no-print rounded-3xl bg-white p-5 sm:p-6 shadow-[0_6px_24px_rgba(11,36,83,0.06)] border border-slate-200/80 space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -318,7 +355,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             </div>
             <p className="mt-1 text-xs text-slate-600">
               Cakupan: <strong className="text-[#0B2453]">{dataset.scopeLabel}</strong> &bull;
-              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF/JSON.
+              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF.
             </p>
           </div>
 
@@ -344,24 +381,18 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           </div>
         </div>
 
-        {/* 3 Primary All-in-One Export Actions */}
-        <div className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* 2 Primary All-in-One Export Actions */}
+        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={handleExportAllExcel}
+            onClick={() => void handleExportAllExcel()}
+            title="Unduh laporan lengkap semua modul"
             className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#0B2453] to-[#163A7A] hover:brightness-110 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
           >
             <FileSpreadsheet className="w-4 h-4 text-[#F3CA62] shrink-0" />
-            <span className="whitespace-nowrap">Export Semua (Excel 7 Sheet)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportAllJson}
-            className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#D4A424] to-[#A6760B] hover:brightness-105 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
-          >
-            <FileJson className="w-4 h-4 shrink-0" />
-            <span className="whitespace-nowrap">Export Semua (JSON Backup)</span>
+            <span className="whitespace-nowrap">
+              Export Semua (Excel {FULL_WORKBOOK_SHEET_COUNT} Sheet)
+            </span>
           </button>
 
           <button
@@ -373,6 +404,25 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             <span className="whitespace-nowrap">Cetak / Simpan PDF</span>
           </button>
         </div>
+        {payrollPayoutLoad !== 'ready' && (
+          <div className="space-y-1">
+            <p className="text-[11px] font-semibold text-slate-500">
+              {payrollPayoutLoad === 'error'
+                ? 'Status transfer gaji gagal dimuat. Ekspor akan mencoba memuat ulang status transfer saat ditekan.'
+                : 'Menunggu status transfer gaji. Ekspor tetap bisa ditekan dan akan memuat ulang saat berjalan.'}
+            </p>
+            {payrollPayoutLoad === 'error' && payrollPayoutError && (
+              <p className="text-[11px] font-mono text-rose-700 break-words">
+                {payrollPayoutError}
+              </p>
+            )}
+          </div>
+        )}
+        {payrollPayoutLoad === 'ready' && (
+          <p className="text-[11px] text-slate-500">
+            Laporan lengkap memuat status, nominal, tanggal, referensi, dan pencatat transfer.
+          </p>
+        )}
 
         {lastExport && (
           <div
@@ -397,6 +447,34 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           </h3>
           <span className="text-xs text-slate-500">SpreadsheetML &bull; .xls</span>
         </div>
+
+        {payrollPayoutLoad !== 'ready' && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-[11px] font-semibold ${
+              payrollPayoutLoad === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-slate-300 bg-slate-50 text-slate-700'
+            }`}
+          >
+            {payrollPayoutLoad === 'error'
+              ? 'Status transfer gaji gagal dimuat. Ekspor Rekap Gaji akan mencoba memuat ulang status transfer saat ditekan.'
+              : 'Memuat status transfer gaji. Ekspor tetap bisa ditekan dan akan memuat ulang saat berjalan.'}
+            {payrollPayoutLoad === 'error' && (
+              <button
+                type="button"
+                onClick={retryPayrollPayouts}
+                className="ml-2 h-7 px-2.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-100 text-rose-800 text-[10px] font-extrabold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            )}
+            {payrollPayoutLoad === 'error' && payrollPayoutError && (
+              <p className="mt-1.5 font-mono text-[10px] font-normal break-words">
+                {payrollPayoutError}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {individualModules.map((mod) => (
@@ -443,6 +521,21 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             <p className="text-[11px] text-slate-500 font-mono tabular-nums">
               PT Sinar Bunga Mas &bull; Dicetak {dataset.exportedAtWib}
             </p>
+            <p className="mt-1 text-[11px] text-slate-600">
+              Dibayar <strong>{paidPreviewCount}</strong> dari {payrollPreview.length} karyawan
+              {' • '}
+              {presenceSample ? (
+                <>
+                  presensi tercatat <strong>{presenceSample.attendanceDays}</strong> dari{' '}
+                  {presenceSample.workDaysTarget} hari kerja
+                  {presenceSample.attendanceDays < presenceSample.workDaysTarget && (
+                    <span className="ml-1 font-bold text-amber-700">(periode berjalan — angka masih parsial)</span>
+                  )}
+                </>
+              ) : (
+                'presensi periode ini belum ada'
+              )}
+            </p>
           </div>
           <div className="text-xs font-extrabold text-[#0B2453] font-mono tabular-nums">
             Total Take Home Pay:{' '}
@@ -458,7 +551,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
               <tr className="border-b border-slate-200 text-slate-500">
                 <th className="py-2 pr-3 whitespace-nowrap">NIK</th>
                 <th className="py-2 pr-3 whitespace-nowrap">Nama &amp; Divisi</th>
-                <th className="py-2 pr-3 text-right whitespace-nowrap">Hadir</th>
+                <th className="py-2 pr-3 text-right whitespace-nowrap">Hari Dibayar</th>
                 <th className="py-2 pr-3 text-right whitespace-nowrap">Lembur</th>
                 <th className="py-2 pr-3 text-right whitespace-nowrap">Potongan</th>
                 <th className="py-2 text-right whitespace-nowrap">Take Home Pay</th>
@@ -473,9 +566,21 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
                   <td className="py-2.5 pr-3">
                     <span className="font-bold text-slate-900">{emp.name}</span>
                     <span className="text-slate-500"> &bull; {emp.division}</span>
+                    {((slip.payoutStatus && slip.payoutStatus !== 'active') || emp.active === false) && (
+                      <span className="ml-2 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 ring-1 ring-rose-200">
+                        {slip.payoutStatus && slip.payoutStatus !== 'active'
+                          ? PAYOUT_STATUS_LABELS[slip.payoutStatus]
+                          : 'Nonaktif'}
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 pr-3 text-right font-mono tabular-nums whitespace-nowrap">
-                    {slip.attendanceDays} hr
+                    {slip.attendanceDays}/{slip.workDaysTarget} hr
+                    {emp.attendanceExempt && (
+                      <span className="ml-1 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-sky-200">
+                        bebas absen
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
                     {formatRupiah(slip.overtimePay)}
@@ -493,78 +598,47 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
         </div>
       </section>
 
-      {scope === 'all' && (isR2StorageConfigured() || isDriveStorageConfigured()) && (
-        <section className="rounded-3xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-white p-5 sm:p-6 shadow-xs">
+      {scope === 'all' && isR2StorageConfigured() && (
+        <section className="no-print rounded-3xl border border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-white to-white p-5 sm:p-6 shadow-xs">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-sm sm:text-base font-extrabold text-[#0B2453]">
-                {isR2StorageConfigured()
-                  ? 'Migrasi Media Lama ke Cloudflare R2'
-                  : 'Sinkronisasi & Migrasi Media Lama ke Google Drive'}
+                Migrasi Media Lama ke Cloudflare R2
               </h3>
               <p className="mt-1 text-xs text-slate-600">
-                {isR2StorageConfigured()
-                  ? 'Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih berbentuk Base64 ke bucket privat Cloudflare R2.'
-                  : 'Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih tersimpan di database lama (Base64) ke folder Google Drive PT Sinar Bunga Emas.'}
+                Memindahkan foto profil, scan KTP/KK, foto presensi, dan lampiran tugas yang masih
+                berbentuk Base64 ke bucket privat Cloudflare R2.
               </p>
-              {driveProgress && (
-                <p className="mt-2 text-xs font-semibold text-[#0B2453]">{driveProgress}</p>
+              {migrationProgress && (
+                <p className="mt-2 text-xs font-semibold text-[#0B2453]">{migrationProgress}</p>
               )}
             </div>
             <div className="flex flex-wrap gap-2 shrink-0">
               <button
                 type="button"
-                disabled={migratingDrive || syncingSheets}
+                disabled={migratingMedia}
                 onClick={async () => {
-                  setMigratingDrive(true);
-                  setDriveProgress('Memeriksa data foto & dokumen...');
+                  setMigratingMedia(true);
+                  setMigrationProgress('Memeriksa data foto & dokumen...');
                   try {
-                    const res = await migrateExistingMediaToDrive((msg) => setDriveProgress(msg));
+                    const res = await migrateExistingMediaToStorage((msg) =>
+                      setMigrationProgress(msg)
+                    );
                     if (!res.ok) {
-                      setDriveProgress(res.error || 'Migrasi gagal.');
+                      setMigrationProgress(res.error || 'Migrasi gagal.');
                     } else {
-                      const targetLabel = isR2StorageConfigured() ? 'Cloudflare R2' : 'Google Drive';
-                      const summary = `Selesai: ${res.migrated} file dipindah ke ${targetLabel}, ${res.skipped} sudah dimigrasi, ${res.failed} gagal.`;
-                      setDriveProgress(summary);
+                      const summary = `Selesai: ${res.migrated} file dipindah ke Cloudflare R2, ${res.skipped} sudah dimigrasi, ${res.failed} gagal.`;
+                      setMigrationProgress(summary);
                       onExportDone?.(summary);
                     }
                   } finally {
-                    setMigratingDrive(false);
+                    setMigratingMedia(false);
                   }
                 }}
                 className="rounded-xl bg-[#0B2453] px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#133470] disabled:opacity-60"
               >
-                {migratingDrive
-                  ? 'Memindahkan Media...'
-                  : isR2StorageConfigured()
-                    ? 'Pindahkan Media Lama ke R2'
-                    : 'Pindahkan Data Lama ke Google Drive'}
+                {migratingMedia ? 'Memindahkan Media...' : 'Pindahkan Media Lama ke R2'}
               </button>
-              {isDriveStorageConfigured() && (
-                <button
-                  type="button"
-                  disabled={migratingDrive || syncingSheets}
-                  onClick={async () => {
-                    setSyncingSheets(true);
-                    setDriveProgress('Menyiapkan sinkronisasi data ke Google Sheets...');
-                    try {
-                      const res = await syncAllDataToGoogleSheets((msg) => setDriveProgress(msg));
-                      if (!res.ok) {
-                        setDriveProgress(res.error || 'Sinkronisasi Google Sheets gagal.');
-                      } else {
-                        const summary = `Sinkronisasi berhasil: ${res.totalRows} baris data tersimpan ke ${res.tabCount} tab Google Sheets.`;
-                        setDriveProgress(summary);
-                        onExportDone?.(summary);
-                      }
-                    } finally {
-                      setSyncingSheets(false);
-                    }
-                  }}
-                  className="rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-60"
-                >
-                  {syncingSheets ? 'Menyinkronkan Sheets...' : 'Sinkronkan Data ke Google Sheets'}
-                </button>
-              )}
             </div>
           </div>
         </section>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_DIVISION_SHIFT_RULES,
   DEFAULT_ATTENDANCE_LOCATION,
+  DEFAULT_INVOICE_SETTINGS,
   DEFAULT_PAYROLL_SETTINGS,
   FALLBACK_DIVISION_SHIFT_CODES,
   NO_SCHEDULE_ATTENDANCE_NOTICE,
@@ -12,6 +13,7 @@ import {
   buildOutsourcingPayrollPreset,
   buildShiftTemplate,
   calculateClientInvoice,
+  calculateEmployeeThr,
   calculateDistanceMeters,
   calculateInclusiveDays,
   calculateLateMinutes,
@@ -24,14 +26,18 @@ import {
   evaluateAttendanceAvailability,
   evaluateEmployeeDocumentVerification,
   findScheduleConflict,
+  findShiftTemplate,
   formatReportTypesLabel,
   formatNominal,
   formatRupiah,
   formatThousands,
-  generateEmployeeNik,
+  buildEmployeeNik,
+  nextEmployeeNikSequence,
   getDivisionCompensationDefaults,
   getWibComponents,
+  hiddenShiftTemplates,
   isAllowedTodoAttachmentFile,
+  isShiftTemplateHidden,
   safeTodoMediaUrl,
   isValidEmailAddress,
   isValidNpwpDigits,
@@ -82,7 +88,9 @@ import type {
   AttendanceRecord,
   Division,
   Employee,
+  LeaveRequest,
   OvertimeRequest,
+  PayslipComponent,
   ShiftCode,
   ShiftSwapRequest,
 } from '../types/hris';
@@ -104,24 +112,31 @@ const sampleEmployee: Employee = {
   contractSigned: true,
   contractSignedAt: '2026-01-10 08:00 WIB',
   baseSalary: 8500000,
-  positionAllowance: 1500000,
-  mealTransportAllowance: 1000000,
   leaveQuota: 12,
   active: true,
+  npwpNumber: '09.254.294.3-407.000',
 };
 
-test('sanitizeString, isValidEmailAddress, generateEmployeeNik, and division defaults', () => {
+test('sanitizeString, isValidEmailAddress, buildEmployeeNik, and division defaults', () => {
   assert.equal(sanitizeString('  Halo Dunia  ', 4), 'Halo');
   assert.equal(isValidEmailAddress('karyawan@sinarbungamas.co.id'), true);
   assert.equal(isValidEmailAddress('bukan-email'), false);
   assert.equal(isValidEmailAddress('a@b'), false);
 
-  const secNik = generateEmployeeNik('Security', 'firebaseUid98ab');
-  assert.equal(secNik, 'SEC-98AB');
-  assert.match(secNik, /^[A-Z0-9-]+$/);
+  assert.equal(buildEmployeeNik('supervisor', '2026-12-01', 12344), 'SPV20261212344');
+  assert.equal(buildEmployeeNik('hrd', '2026-01-01', 1), 'HRD20260100001');
+  assert.equal(buildEmployeeNik('employee', '2026-01-01', 40), 'KRY20260100040');
+  assert.match(buildEmployeeNik('supervisor', '2026-12-01', 12344), /^[A-Z]{3}\d{11}$/);
 
-  const clnNik = generateEmployeeNik('Cleaning Service', 'uid_1234');
-  assert.equal(clnNik, 'CLN-1234');
+  assert.equal(
+    nextEmployeeNikSequence(
+      ['SPV20261200001', 'SPV20261200007', 'KRY20261200009', 'SPV20260100100'],
+      'supervisor',
+      '2026-12-31'
+    ),
+    8
+  );
+  assert.equal(nextEmployeeNikSequence([], 'employee', '2026-12-01'), 1);
 
   const secComp = getDivisionCompensationDefaults('Security');
   assert.equal(secComp.contractType, 'PKO');
@@ -300,7 +315,8 @@ test('calculatePayslip sums allowances, approved overtime, and deductions by UID
 
   const slip = calculatePayslip(sampleEmployee, '2026-11', 'November 2026', attendance, overtime);
   assert.equal(slip.overtimeHours, 2);
-  assert.equal(slip.overtimePay, 147399);
+  // 2 jam lembur: jam-1 x1,5 + jam-2 x2 dari upah sejam (8.500.000/173).
+  assert.equal(slip.overtimePay, 171965);
   assert.equal(slip.lateDeduction, 20000);
   assert.equal(slip.bpjsKesehatan, 85000);
   // JHT 2% + JP 1% dari dasar BPJS (8.500.000)
@@ -322,8 +338,6 @@ test('calculatePayslip membayar gaji berdasar jumlah absen hadir (contoh 26 hari
     ...sampleEmployee,
     uid: 'uid_staff_5jt',
     baseSalary: 5_000_000,
-    positionAllowance: 0,
-    mealTransportAllowance: 0,
   };
 
   // 0 hari hadir -> gaji hadir Rp 0 dan tidak ada potongan BPJS negatif
@@ -461,6 +475,78 @@ test('toleransi pulang shift tersimpan di katalog dan jadi default divisi', () =
   registerHiddenShiftTemplates([]);
 });
 
+test('shift buatan HRD yang dihapus hilang dari katalog & pilihan divisi, lalu bisa dipulihkan', () => {
+  registerShiftTemplates([]);
+  registerHiddenShiftTemplates([]);
+  const built = buildShiftTemplate(
+    { name: 'Shift Sore', startTime: '13:00', endTime: '21:00', toleranceMinutes: 10 },
+    []
+  );
+  assert.equal(built.ok, true);
+  if (!built.ok) return;
+  const code = built.template.code;
+  registerShiftTemplates([built.template]);
+  assert.equal(allShiftTemplates().some((tpl) => tpl.code === code), true);
+  assert.equal(isShiftTemplateHidden(code), false);
+
+  // "Hapus" menyembunyikan barisnya, bukan membuangnya (FK absensi/jadwal memakai RESTRICT).
+  registerShiftTemplates([{ ...built.template, hidden: true }]);
+  assert.equal(allShiftTemplates().some((tpl) => tpl.code === code), false);
+  assert.deepEqual(
+    hiddenShiftTemplates().map((tpl) => tpl.code),
+    [code]
+  );
+  assert.equal(isShiftTemplateHidden(code), true);
+  // Shift tersembunyi berhenti ditawarkan ke divisi...
+  assert.equal(
+    resolveDivisionShiftRule('Operasional', [
+      { division: 'Operasional', allowedShiftCodes: [code], defaultShiftCode: code },
+    ]).allowedShiftCodes.includes(code),
+    false
+  );
+  // ...tetapi template-nya tetap ada supaya absensi lama tidak kehilangan jam kerja.
+  assert.equal(findShiftTemplate(code)?.startTime, '13:00');
+
+  // Pulihkan: kembali muncul di katalog.
+  registerShiftTemplates([{ ...built.template, hidden: false }]);
+  assert.equal(allShiftTemplates().some((tpl) => tpl.code === code), true);
+  assert.deepEqual(hiddenShiftTemplates(), []);
+
+  registerShiftTemplates([]);
+  registerHiddenShiftTemplates([]);
+});
+
+test('normalizeShiftConfigSetting mempertahankan status hapus shift buatan HRD', () => {
+  const normalized = normalizeShiftConfigSetting({
+    customShiftTemplates: [
+      {
+        code: 'SHIFT_SORE',
+        name: 'Shift Sore',
+        label: 'SHIFT SORE (13:00-21:00)',
+        startTime: '13:00',
+        endTime: '21:00',
+        toleranceMinutes: 10,
+        earlyOutMinutes: 15,
+        lateOutMinutes: 15,
+        hidden: true,
+      },
+      {
+        code: 'SHIFT_MALAM_2',
+        name: 'Shift Malam 2',
+        label: 'SHIFT MALAM 2 (23:00-07:00)',
+        startTime: '23:00',
+        endTime: '07:00',
+        toleranceMinutes: 10,
+        earlyOutMinutes: 15,
+        lateOutMinutes: 15,
+      },
+    ],
+    hiddenShiftCodes: [],
+  });
+  assert.equal(normalized.customShiftTemplates[0].hidden, true);
+  assert.equal('hidden' in normalized.customShiftTemplates[1], false);
+});
+
 test('validateShiftSwap rejects overlaps, disallowed shifts, leave, and duplicates', () => {
   const base: ShiftSwapValidationInput = {
     uid: 'uid_sec_01',
@@ -590,7 +676,8 @@ test('overtime pay modes and payroll component basis compute per employee', () =
     overtimeRateMode: 'perJam',
     overtimeHourlyMultiplier: 1.5,
   });
-  assert.equal(perJam, Math.round(2 * (3460000 / 173) * 1.5));
+  // Jam pertama x1,5 dan jam berikutnya x2 (UU 13/2003 Pasal 78 ayat 2).
+  assert.equal(perJam, Math.round((3460000 / 173) * (1.5 + 2)));
 
   const perSesi = calculateOvertimePayForRequest({ hours: 5 }, 3460000, {
     ...DEFAULT_PAYROLL_SETTINGS,
@@ -863,7 +950,7 @@ test('checkScheduleGaps detects dates with missing schedule or missing backup', 
 });
 
 test('contract helpers format labels, add calendar months safely, and compute remaining days', () => {
-  assert.equal(contractTypeFullLabel('PKO'), 'PERJANJIAN KERJA OPERASIONAL (PKO)');
+  assert.equal(contractTypeFullLabel('PKO'), 'PERJANJIAN KEMITRAAN OPERASIONAL (PKO)');
   assert.equal(contractTypeFullLabel('PKWT'), 'PERJANJIAN KERJA WAKTU TERTENTU (PKWT)');
   assert.equal(contractTypeFullLabel('PKWTT'), 'PERJANJIAN KERJA WAKTU TIDAK TERTENTU (PKWTT)');
 
@@ -884,6 +971,15 @@ test('contract helpers format labels, add calendar months safely, and compute re
   assert.equal(def.clauses.length, 3);
   assert.match(def.clauses[1], /5\.000\.000/);
   assert.match(def.clauses[2], /12 hari kerja/);
+
+  const pko = buildDefaultContractDocument(
+    { nik: 'OPR-02', contractType: 'PKO', baseSalary: 5_000_000, leaveQuota: 12 },
+    2026
+  );
+  assert.equal(pko.contractNumber, 'No. SBM/HRD/PKO/OPR-02/2026');
+  assert.equal(pko.clauses.length, 18);
+  assert.match(pko.clauses[0], /BENTUK KEMITRAAN/);
+  assert.match(pko.clauses[4], /4A\. TARGET DAN PRODUKTIVITAS/);
 });
 test('isValidNpwpDigits and sanitizeNpwpDigits accept 15 or 16 digits and strip separators', () => {
   assert.equal(isValidNpwpDigits('123456789012345'), true);
@@ -1298,9 +1394,29 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     division: 'Sales',
     role: 'supervisor',
     baseSalary: 3254827,
-    mealTransportAllowance: 500000,
-    positionAllowance: 100173,
   };
+  const spvComponents: PayslipComponent[] = [
+    {
+      id: 'comp_jabatan_spv',
+      name: 'Tunjangan Jabatan',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 100173,
+      scope: 'employee',
+      employeeUid: spvSalatiga.uid,
+      active: true,
+    },
+    {
+      id: 'comp_makan_spv',
+      name: 'Tunjangan Makan & Transport',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 500000,
+      scope: 'employee',
+      employeeUid: spvSalatiga.uid,
+      active: true,
+    },
+  ];
   const dseSemarang: Employee = {
     ...sampleEmployee,
     uid: 'uid_dse_anindha',
@@ -1310,8 +1426,6 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     division: 'Sales',
     role: 'employee',
     baseSalary: 2400000,
-    mealTransportAllowance: 0,
-    positionAllowance: 0,
   };
   const holdEmployee: Employee = {
     ...dseSemarang,
@@ -1395,15 +1509,15 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     'September 2026',
     allAttendance,
     [],
-    [],
+    spvComponents,
     nexaSettings,
     userConfigs[spvSalatiga.uid]
   );
   assert.equal(spvSlip.attendanceDays, 29);
   assert.equal(spvSlip.workDaysTarget, 27);
   assert.equal(spvSlip.earnedBasePay, 3254827);
-  assert.equal(spvSlip.earnedMealAllowance, 500000);
-  assert.equal(spvSlip.earnedPositionAllowance, 100173);
+  // Tunjangan kini komponen gaji: dibayar penuh, tidak diprorata kehadiran.
+  assert.equal(spvSlip.allowanceTotal, 600173);
   assert.equal(spvSlip.grossPay, 3855000);
   assert.equal(spvSlip.bpjsKesehatan, 32548);
   assert.equal(spvSlip.bpjsKetenagakerjaan, 97645);
@@ -1481,8 +1595,6 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
     ...sampleEmployee,
     uid: 'uid_mgr_pph',
     baseSalary: 20_000_000,
-    positionAllowance: 0,
-    mealTransportAllowance: 0,
     maritalStatus: 'Menikah',
     childrenCount: 2,
     ptkpStatus: 'K/2',
@@ -1511,6 +1623,122 @@ test('outsourcing cutoff 18-17, 6-day work week, MIN cap, rejected filter, and N
   assert.equal(inv.ppnAmount, Math.round(inv.dppNilaiLain * 0.12));
   assert.equal(inv.pph23Amount, Math.round(inv.managementFee * 0.02));
   assert.equal(inv.grandTotal, inv.subtotalTagihan + inv.ppnAmount - inv.pph23Amount);
+});
+
+test('nota tambahan invoice (mis. peminjaman seragam) menambah Subtotal & PPN dan hanya berlaku pada periodenya', () => {
+  const baseSettings = mergePayrollSettings({
+    ...DEFAULT_PAYROLL_SETTINGS,
+    ...buildOutsourcingPayrollPreset(),
+  });
+  const withExtras = mergePayrollSettings({
+    ...baseSettings,
+    invoiceSettings: {
+      ...DEFAULT_INVOICE_SETTINGS,
+      ...baseSettings.invoiceSettings,
+      periodExtras: {
+        '2026-09': {
+          charges: [
+            {
+              id: 'chg_seragam',
+              description: 'Peminjaman Seragam (Sewa)',
+              qty: 12,
+              unit: 'pcs',
+              unitPrice: 150_000,
+            },
+            // Baris kosong (tanpa deskripsi/qty/harga) harus diabaikan, bukan ditagihkan Rp 0
+            { id: 'chg_kosong', description: '', qty: 0, unit: 'pcs', unitPrice: 0 },
+          ],
+          note: 'Seragam dikembalikan paling lambat 30 September 2026.',
+        },
+      },
+    },
+  });
+
+  const employee: Employee = { ...sampleEmployee, uid: 'uid_nota_seragam', nik: 'NOTA-01' };
+  const attendance: AttendanceRecord[] = [
+    {
+      id: `att_${employee.uid}_20260910`,
+      uid: employee.uid,
+      nik: employee.nik,
+      employeeName: employee.name,
+      division: employee.division,
+      date: '2026-09-10',
+      shiftCode: 'REGULER',
+      clockInTime: '08:00:00',
+      clockInPhotoVerified: true,
+      clockInLat: 0,
+      clockInLng: 0,
+      clockInAddress: 'Kantor',
+      clockInDistanceMeters: 0,
+      lateMinutes: 0,
+      clockOutTime: '17:00:00',
+      clockOutPhotoVerified: true,
+      clockOutLat: 0,
+      clockOutLng: 0,
+      clockOutAddress: 'Kantor',
+      workMinutes: 540,
+      status: 'Selesai',
+      adminValidationStatus: 'Valid',
+    },
+  ];
+  const userPayrollConfigs = { [employee.uid]: { workDaysTarget: 0 } };
+
+  const inv = calculateClientInvoice({
+    employees: [employee],
+    periodKey: '2026-09',
+    periodLabel: 'September 2026',
+    attendance,
+    overtimes: [],
+    payrollSettings: withExtras,
+    userPayrollConfigs,
+  });
+
+  assert.equal(inv.additionalCharges.length, 1);
+  assert.equal(inv.additionalCharges[0].amount, 1_800_000);
+  assert.equal(inv.totalAdditionalCharges, 1_800_000);
+  assert.equal(inv.additionalNote, 'Seragam dikembalikan paling lambat 30 September 2026.');
+
+  // Nota tambahan tanpa Management Fee: masuk Subtotal Tagihan + DPP/PPN, grand total tetap konsisten
+  assert.equal(inv.subtotalBiayaTenagaKerja, inv.totalBiayaTenagaKerja + inv.managementFee);
+  assert.equal(inv.subtotalTagihan, inv.subtotalBiayaTenagaKerja + 1_800_000);
+  assert.equal(inv.dppAdditionalCharges, Math.round((1_800_000 * 11) / 12));
+  assert.equal(inv.ppnAmount, Math.round((inv.dppNilaiLain + inv.dppAdditionalCharges) * 0.12));
+  assert.equal(inv.grandTotal, inv.subtotalTagihan + inv.ppnAmount - inv.pph23Amount);
+
+  // Periode berikutnya tidak ikut menagih seragam bulan September
+  const nextInv = calculateClientInvoice({
+    employees: [employee],
+    periodKey: '2026-10',
+    periodLabel: 'Oktober 2026',
+    attendance,
+    overtimes: [],
+    payrollSettings: withExtras,
+    userPayrollConfigs,
+  });
+  assert.equal(nextInv.additionalCharges.length, 0);
+  assert.equal(nextInv.totalAdditionalCharges, 0);
+  assert.equal(nextInv.subtotalTagihan, nextInv.subtotalBiayaTenagaKerja);
+
+  // Basis PPh 23 = Subtotal: nota tambahan ikut dasar pengenaan pajak
+  const subtotalBasisSettings = mergePayrollSettings({
+    ...withExtras,
+    invoiceSettings: {
+      ...DEFAULT_INVOICE_SETTINGS,
+      ...withExtras.invoiceSettings,
+      pph23Basis: 'subtotal',
+    },
+  });
+  const invSubtotalBasis = calculateClientInvoice({
+    employees: [employee],
+    periodKey: '2026-09',
+    periodLabel: 'September 2026',
+    attendance,
+    overtimes: [],
+    payrollSettings: subtotalBasisSettings,
+    userPayrollConfigs,
+  });
+  assert.equal(invSubtotalBasis.pph23Amount, Math.round(invSubtotalBasis.subtotalTagihan * 0.02));
+  assert.ok(invSubtotalBasis.pph23Amount > inv.pph23Amount);
 });
 
 test('evaluateEmployeeDocumentVerification and evaluateAttendanceAvailability block presensi until KTP and KK are uploaded and validated', () => {
@@ -1609,7 +1837,7 @@ test('isAllowedTodoAttachmentFile and safeTodoMediaUrl reject HTML/SVG/script pa
   assert.equal(safeTodoMediaUrl('data:image/svg+xml;base64,PHN2Zz4=', 'image'), null);
   assert.equal(
     safeTodoMediaUrl('https://drive.google.com/file/d/abc123/view', 'document'),
-    'https://drive.google.com/file/d/abc123/view'
+    null
   );
   assert.equal(
     safeTodoMediaUrl('data:image/jpeg;base64,/9j/4AAQ', 'image'),
@@ -1637,26 +1865,46 @@ test('karyawan bebas presensi: absen diblokir dengan pesan jelas dan gaji dibaya
   assert.equal(availability.clockInBlockReason, ATTENDANCE_EXEMPT_NOTICE);
   assert.equal(availability.clockOutBlockReason, ATTENDANCE_EXEMPT_NOTICE);
 
+  const exemptComponents: PayslipComponent[] = [
+    {
+      id: 'comp_jabatan_hrd',
+      name: 'Tunjangan Jabatan',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 1_500_000,
+      scope: 'employee',
+      employeeUid: 'hrd-1',
+      active: true,
+    },
+    {
+      id: 'comp_makan_hrd',
+      name: 'Tunjangan Makan & Transport',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 1_000_000,
+      scope: 'employee',
+      employeeUid: 'hrd-1',
+      active: true,
+    },
+  ];
   const slip = calculatePayslip(
     {
       uid: 'hrd-1',
       baseSalary: 8_500_000,
-      positionAllowance: 1_500_000,
-      mealTransportAllowance: 1_000_000,
       attendanceExempt: true,
     } as Employee,
     '2026-09',
     'September 2026',
     [],
     [],
-    [],
+    exemptComponents,
     DEFAULT_PAYROLL_SETTINGS
   );
   // Tanpa catatan absensi pun gaji pokok & tunjangan dibayar penuh.
   assert.equal(slip.attendanceDays, slip.workDaysTarget);
   assert.equal(slip.earnedBasePay, 8_500_000);
-  assert.equal(slip.earnedPositionAllowance, 1_500_000);
-  assert.equal(slip.earnedMealAllowance, 1_000_000);
+  assert.equal(slip.allowanceTotal, 2_500_000);
+  assert.equal(slip.grossPay, 11_000_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -1681,8 +1929,6 @@ function makeTaxEmployee(overrides: Partial<Employee> = {}): Employee {
     contractSigned: true,
     contractSignedAt: '2025-01-01 08:00 WIB',
     baseSalary: 12_000_000,
-    positionAllowance: 0,
-    mealTransportAllowance: 0,
     leaveQuota: 12,
     active: true,
     ktpNumber: '3175010101900001',
@@ -1753,7 +1999,19 @@ test('premi JKK/JKM/Kes perusahaan menambah dasar PPh 21 (pajak dipotong dari ga
   const emp = makeTaxEmployee();
   const attendance = makeTaxAttendance(emp.uid, 26);
 
-  const tanpaPremi = calculatePayslip(emp, '2026-12', 'Desember 2026', attendance, []);
+  const tanpaPremi = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    undefined,
+    undefined,
+    undefined,
+    { decemberReconciliation: false }
+  );
   const denganPremi = calculatePayslip(
     emp,
     '2026-12',
@@ -1762,20 +2020,27 @@ test('premi JKK/JKM/Kes perusahaan menambah dasar PPh 21 (pajak dipotong dari ga
     [],
     [],
     DEFAULT_PAYROLL_SETTINGS,
-    { workDaysTarget: 0, employerBpjsActive: true }
+    { workDaysTarget: 0, employerBpjsActive: true },
+    undefined,
+    undefined,
+    { decemberReconciliation: false }
   );
 
   // 4% Kes + 6,24% TK dari 12.000.000
   assert.equal(denganPremi.employerBpjsKes, 480_000);
   assert.equal(denganPremi.employerBpjsTk, 748_800);
-  assert.equal(denganPremi.employerPremiums, 1_228_800);
+  // Dasar pajak hanya premi JKK + JKM + Kesehatan; iuran JHT/JP pemberi kerja
+  // baru menjadi penghasilan saat manfaatnya dibayarkan.
+  assert.equal(denganPremi.employerBpjsJkk, 28_800);
+  assert.equal(denganPremi.employerBpjsJkm, 36_000);
+  assert.equal(denganPremi.employerPremiums, 544_800);
   assert.equal(
     denganPremi.pph21TaxableGross,
     denganPremi.grossPay + denganPremi.employerPremiums
   );
   assert.equal(
     denganPremi.pph21,
-    Math.round(computeMonthlyPph21('K/2', denganPremi.pph21TaxableGross).amount)
+    Math.round(computeEmployeeMonthlyPph21(emp, denganPremi.pph21TaxableGross).amount)
   );
   assert.ok(denganPremi.pph21 > tanpaPremi.pph21);
   // Premi bukan uang diterima karyawan: bruto tunai tetap, sehingga take home hanya
@@ -1794,7 +2059,10 @@ test('premi JKK/JKM/Kes perusahaan menambah dasar PPh 21 (pajak dipotong dari ga
     [],
     [],
     { ...DEFAULT_PAYROLL_SETTINGS, pph21IncludeEmployerPremiums: false },
-    { workDaysTarget: 0, employerBpjsActive: true }
+    { workDaysTarget: 0, employerBpjsActive: true },
+    undefined,
+    undefined,
+    { decemberReconciliation: false }
   );
   assert.equal(switchOff.employerPremiums, 0);
   assert.equal(switchOff.pph21, tanpaPremi.pph21);
@@ -1822,10 +2090,9 @@ test('THR/bonus periode menambah bruto bulan berjalan dan proyeksi setahun', () 
   assert.equal(slip.periodIncomeTotal, 5_000_000);
   assert.equal(slip.grossPay, 17_000_000);
   assert.ok(slip.earnings.some((line) => line.code === 'PERIOD_THR'));
-  assert.equal(
-    slip.pph21,
-    Math.round(computeMonthlyPph21('K/2', 17_000_000).amount)
-  );
+  // Desember adalah masa pajak terakhir: PPh slip = PPh setahun - yang sudah dipotong Jan-Nov.
+  assert.equal(slip.pph21DecemberReconciliation, true);
+  assert.equal(slip.pph21, (slip.pph21SetahunTerutang ?? 0) - (slip.pph21WithheldBefore ?? 0));
 
   const rows = buildKertasKerjaPph21Rows({
     employees: [emp],
@@ -1872,9 +2139,341 @@ test('PTKP: tanggungan digabung (maks 3), skema MT, dan pegawai tidak tetap mema
 
   // Pasal 17 progresif: 66.000.000 = 60jt x 5% + 6jt x 15%.
   assert.equal(computeAnnualPph21Pasal17(66_000_000), 3_900_000);
+  // Pegawai tidak tetap yang dibayar bulanan memakai TER bulanan (PMK 168/2023).
   const tidakTetap = makeTaxEmployee({ taxEmploymentStatus: 'tidak_tetap', ptkpStatus: 'TK/0' });
   const pph = computeEmployeeMonthlyPph21(tidakTetap, 10_000_000);
-  assert.equal(pph.method, 'pasal17');
+  assert.equal(pph.method, 'ter');
   assert.equal(pph.ptkp, 'TK/0');
-  assert.equal(pph.amount, 325_000); // 3.900.000 / 12
+  // Belum punya NPWP -> PPh 21 dipotong 20% lebih tinggi: 2% x 10.000.000 x 1,2.
+  assert.equal(pph.amount, 240_000);
+
+  // Bukan pegawai: dasar pengenaan 50% bruto, tarif Pasal 17 per masa pajak.
+  const bukanPegawai = makeTaxEmployee({
+    taxEmploymentStatus: 'bukan_pegawai',
+    ptkpStatus: 'TK/0',
+    npwpNumber: '09.254.294.3-407.000',
+  });
+  const pphBukanPegawai = computeEmployeeMonthlyPph21(bukanPegawai, 10_000_000);
+  assert.equal(pphBukanPegawai.method, 'pasal17');
+  assert.equal(pphBukanPegawai.amount, 250_000); // 5% x (50% x 10.000.000)
+});
+
+test('PPh 21 bulanan menambah 20% untuk karyawan tanpa NPWP (TER & Pasal 17)', () => {
+  const withNpwp = makeTaxEmployee({ npwpNumber: '09.254.294.3-407.000', ptkpStatus: 'TK/0' });
+  const withoutNpwp = makeTaxEmployee({ npwpNumber: '', ptkpStatus: 'TK/0' });
+
+  const terWith = computeEmployeeMonthlyPph21(withNpwp, 10_000_000);
+  const terWithout = computeEmployeeMonthlyPph21(withoutNpwp, 10_000_000);
+  assert.equal(Math.round(terWith.amount), 200_000);
+  assert.equal(Math.round(terWithout.amount), 240_000);
+
+  const pasal17With = computeEmployeeMonthlyPph21(
+    { ...withNpwp, taxEmploymentStatus: 'bukan_pegawai' },
+    10_000_000
+  );
+  const pasal17Without = computeEmployeeMonthlyPph21(
+    { ...withoutNpwp, taxEmploymentStatus: 'bukan_pegawai' },
+    10_000_000
+  );
+  assert.equal(Math.round(pasal17Without.amount), Math.round(pasal17With.amount * 1.2));
+});
+
+test('slip periode setelah tanggal resign tidak membayar gaji, tunjangan, atau potongan apa pun', () => {
+  const emp = makeTaxEmployee({
+    npwpNumber: '09.254.294.3-407.000',
+    baseSalary: 5_000_000,
+    attendanceExempt: true,
+    ptkpStatus: 'TK/0',
+  });
+  const components: PayslipComponent[] = [
+    {
+      id: 'comp_after_resign',
+      name: 'Tunjangan Komunikasi',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 450_000,
+      scope: 'employee',
+      employeeUid: emp.uid,
+      active: true,
+    },
+    {
+      id: 'comp_potongan_global',
+      name: 'Potongan Koperasi',
+      kind: 'deduction',
+      basis: 'nominal',
+      amount: 100_000,
+      scope: 'global',
+      active: true,
+    },
+  ];
+  const config = {
+    workDaysTarget: 0,
+    payoutStatus: 'resign_paid' as const,
+    resignDate: '2026-11-11',
+  };
+  const novAttendance: AttendanceRecord[] = [
+    { ...makeTaxAttendance(emp.uid, 1)[0], date: '2026-11-02' },
+  ];
+
+  const finalSlip = calculatePayslip(
+    emp,
+    '2026-11',
+    'November 2026',
+    novAttendance,
+    [],
+    components,
+    DEFAULT_PAYROLL_SETTINGS,
+    config
+  );
+  assert.equal(finalSlip.earnedBasePay, 5_000_000);
+  assert.equal(finalSlip.allowanceTotal, 450_000);
+  assert.ok(finalSlip.pph21 > 0);
+
+  const afterSlip = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    [],
+    [],
+    components,
+    DEFAULT_PAYROLL_SETTINGS,
+    config
+  );
+  assert.equal(afterSlip.earnedBasePay, 0);
+  assert.equal(afterSlip.allowanceTotal, 0);
+  assert.equal(afterSlip.grossPay, 0);
+  assert.equal(afterSlip.pph21, 0);
+  assert.equal(afterSlip.totalDeductions, 0);
+  assert.equal(afterSlip.netPay, 0);
+});
+
+test('tunjangan tetap yang dibayar tanpa kehadiran tetap menjadi dasar PPh 21', () => {
+  const emp = makeTaxEmployee({ npwpNumber: '09.254.294.3-407.000', ptkpStatus: 'TK/0' });
+  const components: PayslipComponent[] = [
+    {
+      id: 'comp_tetap',
+      name: 'Tunjangan Tetap',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 6_000_000,
+      scope: 'employee',
+      employeeUid: emp.uid,
+      active: true,
+    },
+  ];
+  const slip = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    [],
+    [],
+    components,
+    DEFAULT_PAYROLL_SETTINGS
+  );
+  assert.equal(slip.earnedBasePay, 0);
+  assert.equal(slip.grossPay, 6_000_000);
+  assert.ok(slip.pph21 > 0);
+  assert.equal(slip.deductions.some((line) => line.code === 'PPH21'), true);
+});
+
+test('calculateEmployeeThr menghitung THR berdasarkan masa kerja sejak joinDate', () => {
+  const baseEmp = {
+    joinDate: '2026-01-01',
+    baseSalary: 4_800_000,
+    active: true,
+  };
+  const monthlyAllowance = 1_200_000;
+
+  // Kurang dari 1 bulan -> belum berhak THR (Rp 0)
+  const underMonth = calculateEmployeeThr(baseEmp, '2026-01-20', undefined, monthlyAllowance);
+  assert.equal(underMonth.eligible, false);
+  assert.equal(underMonth.tenureMonths, 0);
+  assert.equal(underMonth.amount, 0);
+
+  // 3 bulan (Januari-Maret 2026) -> 3/12 x (4.800.000 + 1.200.000) = 1.500.000
+  const threeMonths = calculateEmployeeThr(baseEmp, '2026-03-31', undefined, monthlyAllowance);
+  assert.equal(threeMonths.eligible, true);
+  assert.equal(threeMonths.tenureMonths, 3);
+  assert.equal(threeMonths.monthlyWage, 6_000_000);
+  assert.equal(threeMonths.amount, 1_500_000);
+
+  // 12 bulan penuh (1 Jan - 31 Des 2026) -> 100% upah bulanan
+  const twelveMonths = calculateEmployeeThr(baseEmp, '2026-12-31', undefined, monthlyAllowance);
+  assert.equal(twelveMonths.eligible, true);
+  assert.equal(twelveMonths.tenureMonths, 12);
+  assert.equal(twelveMonths.ratio, 1);
+  assert.equal(twelveMonths.amount, 6_000_000);
+
+  // Karyawan keluar kerja di bulan Maret -> tidak menerima THR (Rp 0)
+  const resigned = calculateEmployeeThr(
+    { ...baseEmp, active: false },
+    '2026-03-31',
+    { payoutStatus: 'resign_paid', resignDate: '2026-03-15' },
+    monthlyAllowance
+  );
+  assert.equal(resigned.eligible, false);
+  assert.equal(resigned.amount, 0);
+  assert.equal(resigned.tenureMonths, 2);
+});
+
+
+// ---------------------------------------------------------------------------
+// Regresi audit 12 Des 2026: tarif TER, tunjangan lama, cuti dibayar, lembur,
+// dan rekonsiliasi PPh 21 masa pajak terakhir.
+// ---------------------------------------------------------------------------
+
+test('TER C: lapisan 5% berakhir di Rp15.550.000 sesuai PMK 168/2023', () => {
+  // Sebelum diperbaiki batasnya Rp15.500.000 sehingga bruto ini kena 6%.
+  assert.equal(Math.round(computeMonthlyPph21('K/3', 15_520_000).amount), 776_000);
+  assert.equal(Math.round(computeMonthlyPph21('K/3', 15_550_000).amount), 777_500);
+  assert.equal(Math.round(computeMonthlyPph21('K/3', 15_550_001).amount), 933_000);
+});
+
+test('tunjangan lama (jabatan & makan) tetap masuk slip, tidak dobel setelah migrasi komponen', () => {
+  const emp = makeTaxEmployee({
+    baseSalary: 4_500_000,
+    positionAllowance: 250_000,
+    mealTransportAllowance: 300_000,
+  });
+  const attendance = makeTaxAttendance(emp.uid, 26);
+
+  const slip = calculatePayslip(emp, '2026-11', 'November 2026', attendance, [], [], DEFAULT_PAYROLL_SETTINGS);
+  assert.equal(slip.allowanceTotal, 550_000);
+  assert.ok(slip.earnings.some((line) => line.code === 'LEGACY_JABATAN'));
+  assert.ok(slip.earnings.some((line) => line.code === 'LEGACY_MAKAN'));
+
+  // Setelah migrasi 06, tunjangan yang sama sudah menjadi komponen gaji.
+  const migrated: PayslipComponent[] = [
+    {
+      id: `comp-jabatan-${emp.uid}`,
+      name: 'Tunjangan Jabatan',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 250_000,
+      scope: 'employee',
+      employeeUid: emp.uid,
+      active: true,
+    },
+    {
+      id: `comp-makan-${emp.uid}`,
+      name: 'Tunjangan Makan & Transport',
+      kind: 'earning',
+      basis: 'nominal',
+      amount: 300_000,
+      scope: 'employee',
+      employeeUid: emp.uid,
+      active: true,
+    },
+  ];
+  const migratedSlip = calculatePayslip(
+    emp,
+    '2026-11',
+    'November 2026',
+    attendance,
+    [],
+    migrated,
+    DEFAULT_PAYROLL_SETTINGS
+  );
+  assert.equal(migratedSlip.allowanceTotal, 550_000);
+  assert.ok(!migratedSlip.earnings.some((line) => line.code.startsWith('LEGACY')));
+});
+
+test('cuti tahunan disetujui menambah hari dibayar; izin pribadi tidak dibayar', () => {
+  const emp = makeTaxEmployee({ baseSalary: 4_500_000 });
+  const attendance = makeTaxAttendance(emp.uid, 22);
+  const cuti = (type: LeaveRequest['type']): LeaveRequest[] => [
+    {
+      id: 'lv_1',
+      uid: emp.uid,
+      nik: emp.nik,
+      employeeName: emp.name,
+      division: 'Operasional',
+      type,
+      startDate: '2026-12-23',
+      endDate: '2026-12-26',
+      days: 4,
+      reason: 'Keperluan keluarga',
+      status: 'Disetujui',
+      createdLabel: '2026-12-10 08:00 WIB',
+      reviewedBy: 'HRD',
+    },
+  ];
+
+  const berbayar = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    undefined,
+    undefined,
+    cuti('Cuti Tahunan'),
+    { decemberReconciliation: false }
+  );
+  // Presensi 1-22 Des + 4 hari cuti (23-26 Des) = 26 dari 26 hari target -> gaji penuh.
+  assert.equal(berbayar.paidLeaveDays, 4);
+  assert.equal(berbayar.attendanceDays, 26);
+  assert.equal(berbayar.earnedBasePay, 4_500_000);
+
+  const tidakBerbayar = calculatePayslip(
+    emp,
+    '2026-12',
+    'Desember 2026',
+    attendance,
+    [],
+    [],
+    DEFAULT_PAYROLL_SETTINGS,
+    undefined,
+    undefined,
+    cuti('Izin Pribadi'),
+    { decemberReconciliation: false }
+  );
+  assert.equal(tidakBerbayar.paidLeaveDays, 0);
+  assert.equal(tidakBerbayar.attendanceDays, 22);
+  assert.ok(tidakBerbayar.earnedBasePay < 4_500_000);
+});
+
+test('lembur hari kerja memakai 1,5x jam pertama lalu 2x; hari Minggu 2x/3x/4x', () => {
+  const weekday = calculateOvertimePayForRequest(
+    { hours: 4, date: '2026-12-02' },
+    8_650_000,
+    { ...DEFAULT_PAYROLL_SETTINGS, overtimeRateMode: 'perJam', overtimeHourlyMultiplier: 1.5 }
+  );
+  // 1 jam x1,5 + 3 jam x2 = 7,5 jam upah
+  assert.equal(weekday, Math.round((8_650_000 / 173) * 7.5));
+
+  const sunday = calculateOvertimePayForRequest(
+    { hours: 8, date: '2026-12-27' },
+    8_650_000,
+    { ...DEFAULT_PAYROLL_SETTINGS, overtimeRateMode: 'perJam' }
+  );
+  // 7 jam x2 + 1 jam x3 = 17 jam upah
+  assert.equal(sunday, Math.round((8_650_000 / 173) * 17));
+});
+
+test('PPh 21 Desember = PPh setahun - Jan..Nov, dan total setahun sama dengan kewajiban', () => {
+  const emp = makeTaxEmployee({
+    npwpNumber: '09.254.294.3-407.000',
+    ptkpStatus: 'K/1',
+    baseSalary: 8_000_000,
+    attendanceExempt: true,
+  });
+  const attendance: AttendanceRecord[] = [];
+  const perMonth: number[] = [];
+  for (let month = 1; month <= 12; month += 1) {
+    const key = `2026-${String(month).padStart(2, '0')}`;
+    const slip = calculatePayslip(emp, key, `Bulan ${month}`, attendance, []);
+    perMonth.push(slip.pph21);
+    if (month === 12) {
+      assert.equal(slip.pph21DecemberReconciliation, true);
+      assert.equal(slip.pph21, (slip.pph21SetahunTerutang ?? 0) - (slip.pph21WithheldBefore ?? 0));
+    } else {
+      assert.equal(slip.pph21DecemberReconciliation, false);
+    }
+  }
+  const total = perMonth.reduce((sum, value) => sum + value, 0);
+  const december = calculatePayslip(emp, '2026-12', 'Desember 2026', attendance, []);
+  assert.equal(total, december.pph21SetahunTerutang);
 });

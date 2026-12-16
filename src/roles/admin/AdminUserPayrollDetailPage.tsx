@@ -1,42 +1,73 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  BadgeCheck,
   Banknote,
   Calculator,
   CalendarCheck2,
   Clock3,
+  Image as ImageIcon,
   Plus,
   Printer,
   RotateCcw,
   Save,
   ShieldAlert,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ImageZoomModal } from '../../shared/ImageZoomModal';
+import { PayoutStatusGuide } from '../../shared/PayoutStatusGuide';
+import { R2Image } from '../../shared/R2Image';
 import { SbumBadgeIcon } from '../../shared/SbumLogo';
+import { usePayrollPayout } from '../../shared/usePayrollPayout';
 import type {
   Employee,
   EmployeePeriodIncome,
   EmployeePayoutStatus,
   OvertimeRateMode,
+  PayrollPayoutAudit,
   PayslipComponent,
   UserPayrollConfig,
 } from '../../types/hris';
 import {
-  DEFAULT_ACUAN_GAJI_TEMPLATES,
   addDaysToIsoDate,
   buildRecentPayslipPeriods,
   calculateOvertimePayForRequest,
   calculatePayslip,
+  formatIndonesianDateFromIso,
   formatPayslipComponentBasis,
   formatRupiah,
   formatThousands,
   mergePayrollSettings,
+  PAYOUT_STATUS_LABELS,
   resolveEffectivePayrollSettings,
   resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
 import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
+import {
+  formatPayrollPayoutBank,
+  payrollPayoutAmountDiffers,
+  resolvePayrollPayoutSnapshot,
+  resolvePayrollPayoutState,
+  validatePayrollPayoutDate,
+  validatePayrollPayoutProofFile,
+} from '../../utils/payrollPayout';
+import {
+  loadPayrollPayoutAudit,
+  removePayrollPayout,
+  savePayrollPayout,
+} from '../../utils/payrollPayoutStore';
+import { compressImage } from '../../utils/mediaCompression';
+import {
+  buildR2ObjectKey,
+  dataUrlToBlob,
+  deleteFromR2,
+  isR2ObjectKey,
+  isR2StorageConfigured,
+  uploadToR2,
+} from '../../utils/r2Storage';
 
 interface AdminUserPayrollDetailPageProps {
   employee: Employee;
@@ -56,6 +87,17 @@ function parseDecimal(raw: string, min: number, max: number, fallback: number): 
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+/** Baca berkas gambar menjadi Data URL untuk dikompres sebelum diunggah ke R2. */
+function readImageDataUrl(file: File): Promise<string> {
+  // Target TypeScript proyek ini belum memuat `Promise.withResolvers` (ES2024).
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('Berkas bukti tidak dapat dibaca.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 /**
@@ -81,13 +123,14 @@ export function AdminUserPayrollDetailPage({
     updateEmployeeProfile,
     updateUserPayrollConfig,
     wibNow,
+    currentUser,
+    leaves,
   } = useHris();
 
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
-  const salaryTemplates = mergedSettings.salaryTemplates ?? DEFAULT_ACUAN_GAJI_TEMPLATES;
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [periodKey, setPeriodKey] = useState(initialPeriodKey);
@@ -103,19 +146,86 @@ export function AdminUserPayrollDetailPage({
   );
 
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  const [incomeLoad, setIncomeLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const {
+    payout,
+    state: payoutLoad,
+    setPayout,
+    retry: retryPayout,
+  } = usePayrollPayout(employee.uid, selectedPeriod.key);
+  const [payoutFormOpen, setPayoutFormOpen] = useState(false);
+  const [payoutAmountInput, setPayoutAmountInput] = useState('');
+  const [payoutDateInput, setPayoutDateInput] = useState('');
+  const [payoutRefInput, setPayoutRefInput] = useState('');
+  const [payoutNoteInput, setPayoutNoteInput] = useState('');
+  const [payoutProofUrl, setPayoutProofUrl] = useState('');
+  const [payoutProofBusy, setPayoutProofBusy] = useState(false);
+  const [savingPayout, setSavingPayout] = useState(false);
+  const [payoutError, setPayoutError] = useState<string | null>(null);
+  const [proofPreviewOpen, setProofPreviewOpen] = useState(false);
+  const [payoutAudit, setPayoutAudit] = useState<PayrollPayoutAudit[]>([]);
+  const [payoutAuditError, setPayoutAuditError] = useState(false);
+  const [auditReload, setAuditReload] = useState(0);
   useEffect(() => {
     let active = true;
+    setIncomeLoad('loading');
     loadPeriodIncomes(selectedPeriod.key)
       .then((rows) => {
-        if (active) setPeriodIncomes(rows);
+        if (active) {
+          setPeriodIncomes(rows);
+          setIncomeLoad('ready');
+        }
       })
       .catch(() => {
-        if (active) setPeriodIncomes([]);
+        if (active) {
+          setPeriodIncomes([]);
+          setIncomeLoad('error');
+        }
       });
     return () => {
       active = false;
     };
   }, [selectedPeriod.key]);
+
+  useEffect(() => {
+    setPayoutFormOpen(false);
+    setPayoutError(null);
+    setProofPreviewOpen(false);
+    setPayoutProofUrl('');
+    setPayout(null);
+  }, [employee.uid, selectedPeriod.key, setPayout]);
+
+  useEffect(() => {
+    if (payoutLoad !== 'ready') {
+      setPayoutFormOpen(false);
+      setProofPreviewOpen(false);
+    }
+  }, [payoutLoad]);
+
+  useEffect(() => {
+    let active = true;
+    setPayoutAudit([]);
+    setPayoutAuditError(false);
+    loadPayrollPayoutAudit(employee.uid, selectedPeriod.key, { fresh: true })
+      .then((rows) => {
+        if (active) setPayoutAudit(rows);
+      })
+      .catch(() => {
+        if (active) {
+          setPayoutAudit([]);
+          setPayoutAuditError(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    employee.uid,
+    selectedPeriod.key,
+    auditReload,
+    payout?.id,
+    payout?.updatedAt,
+  ]);
 
   const savedConfig = userPayrollConfigs[employee.uid];
   const { settings: savedEffectiveSettings, workDaysTarget: savedWorkDays } = useMemo(
@@ -123,13 +233,14 @@ export function AdminUserPayrollDetailPage({
     [mergedSettings, savedConfig, periodRange]
   );
 
+  /**
+   * Status pencairan bawaan bila konfigurasi payroll user belum ada. Karyawan
+   * non-aktif dianggap ditahan, sama dengan aturan `calculateClientInvoice`,
+   * supaya akun yang sudah keluar tidak langsung dianggap dibayar.
+   */
+  const defaultPayoutStatus: EmployeePayoutStatus = employee.active ? 'active' : 'resign_hold';
+
   const [baseSalaryInput, setBaseSalaryInput] = useState(String(employee.baseSalary ?? 0));
-  const [positionAllowanceInput, setPositionAllowanceInput] = useState(
-    String(employee.positionAllowance ?? 0)
-  );
-  const [mealAllowanceInput, setMealAllowanceInput] = useState(
-    String(employee.mealTransportAllowance ?? 0)
-  );
   const [workDaysInput, setWorkDaysInput] = useState(String(savedConfig?.workDaysTarget ?? 0));
   const [bpjsKesPercent, setBpjsKesPercent] = useState(
     String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100)
@@ -153,7 +264,7 @@ export function AdminUserPayrollDetailPage({
     String(savedEffectiveSettings.overtimeSessionRate)
   );
   const [payoutStatus, setPayoutStatus] = useState<EmployeePayoutStatus>(
-    savedConfig?.payoutStatus ?? 'active'
+    savedConfig?.payoutStatus ?? defaultPayoutStatus
   );
   const [resignDate, setResignDate] = useState(savedConfig?.resignDate ?? '');
   const [workBranch, setWorkBranch] = useState(
@@ -182,8 +293,6 @@ export function AdminUserPayrollDetailPage({
   // Sinkron ulang bila berpindah user lain
   useEffect(() => {
     setBaseSalaryInput(String(employee.baseSalary ?? 0));
-    setPositionAllowanceInput(String(employee.positionAllowance ?? 0));
-    setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
     setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
     setBpjsJhtPercent(
@@ -196,7 +305,7 @@ export function AdminUserPayrollDetailPage({
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
     setOvertimeSessionRateInput(String(savedEffectiveSettings.overtimeSessionRate));
-    setPayoutStatus(savedConfig?.payoutStatus ?? 'active');
+    setPayoutStatus(savedConfig?.payoutStatus ?? defaultPayoutStatus);
     setResignDate(savedConfig?.resignDate ?? '');
     setWorkBranch(savedConfig?.workBranch ?? employee.workRegion ?? '');
     setPoNumber(savedConfig?.poNumber ?? '');
@@ -220,8 +329,6 @@ export function AdminUserPayrollDetailPage({
   const [addingExtra, setAddingExtra] = useState(false);
 
   const draftBaseSalary = parseDigits(baseSalaryInput, 500_000_000);
-  const draftPositionAllowance = parseDigits(positionAllowanceInput, 200_000_000);
-  const draftMealAllowance = parseDigits(mealAllowanceInput, 100_000_000);
   const rawWorkDaysOverride = Math.min(31, Math.max(0, parseDigits(workDaysInput, 31)));
 
   const draftBpjsCustomBase = parseDigits(bpjsCustomBaseInput, 500_000_000);
@@ -262,8 +369,6 @@ export function AdminUserPayrollDetailPage({
   const draftEmployee: Employee = {
     ...employee,
     baseSalary: draftBaseSalary,
-    positionAllowance: draftPositionAllowance,
-    mealTransportAllowance: draftMealAllowance,
   };
 
   const slip = useMemo(
@@ -277,15 +382,14 @@ export function AdminUserPayrollDetailPage({
         payslipComponents,
         mergedSettings,
         draftUserConfig,
-        periodIncomes
+        periodIncomes,
+        leaves
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       employee.uid,
       employee.division,
       draftBaseSalary,
-      draftPositionAllowance,
-      draftMealAllowance,
       rawWorkDaysOverride,
       bpjsKesPercent,
       bpjsJhtPercent,
@@ -311,9 +415,6 @@ export function AdminUserPayrollDetailPage({
   );
 
   const dailyRateInputVal = Math.round(draftBaseSalary / Math.max(1, draftWorkDays));
-  const dailyAllowanceRate = Math.round(
-    (draftPositionAllowance + draftMealAllowance) / Math.max(1, draftWorkDays)
-  );
   const hourlyOvertimePay = useMemo(() => {
     const { settings } = resolveEffectivePayrollSettings(mergedSettings, draftUserConfig, periodRange);
     return calculateOvertimePayForRequest({ hours: 1 }, draftBaseSalary, settings);
@@ -329,8 +430,6 @@ export function AdminUserPayrollDetailPage({
 
   const isDirty =
     draftBaseSalary !== employee.baseSalary ||
-    draftPositionAllowance !== employee.positionAllowance ||
-    draftMealAllowance !== employee.mealTransportAllowance ||
     rawWorkDaysOverride !== (savedConfig?.workDaysTarget ?? 0) ||
     Math.abs(
       (draftUserConfig.bpjsKesehatanRate ?? 0) - savedEffectiveSettings.bpjsKesehatanRate
@@ -348,7 +447,7 @@ export function AdminUserPayrollDetailPage({
         savedEffectiveSettings.overtimeHourlyMultiplier
     ) > 0.001 ||
     draftUserConfig.overtimeSessionRate !== savedEffectiveSettings.overtimeSessionRate ||
-    payoutStatus !== (savedConfig?.payoutStatus ?? 'active') ||
+    payoutStatus !== (savedConfig?.payoutStatus ?? defaultPayoutStatus) ||
     resignDate !== (savedConfig?.resignDate ?? '') ||
     workBranch.trim() !== (savedConfig?.workBranch ?? employee.workRegion ?? '') ||
     poNumber.trim() !== (savedConfig?.poNumber ?? '') ||
@@ -360,24 +459,6 @@ export function AdminUserPayrollDetailPage({
     bpjsBaseMode !== (savedConfig?.bpjsBaseMode ?? 'baseSalary') ||
     (draftUserConfig.bpjsCustomBase ?? 0) !== (savedConfig?.bpjsCustomBase ?? 0) ||
     (draftUserConfig.bpjsBpuAmount ?? 0) !== (savedConfig?.bpjsBpuAmount ?? 0);
-
-  const handleApplyAcuanTemplate = (tplId: string) => {
-    const tpl = salaryTemplates.find((t) => t.id === tplId);
-    if (!tpl) return;
-    setBaseSalaryInput(String(tpl.baseSalary));
-    setMealAllowanceInput(String(tpl.mealAllowance));
-    setPositionAllowanceInput(String(tpl.positionAllowance));
-    setWorkBranch(tpl.branch);
-    setBpjsKesPercent(String(Number((tpl.employeeBpjsKesRate * 100).toFixed(2))));
-    const tplTkPercent = Number((tpl.employeeBpjsTkRate * 100).toFixed(2));
-    setBpjsJhtPercent(String(Number((tplTkPercent * (2 / 3)).toFixed(2))));
-    setBpjsJpPercent(String(Number((tplTkPercent * (1 / 3)).toFixed(2))));
-    setEmployerBpjsActive(tpl.employerBpjsActive);
-    setBpjsBaseMode(tpl.employerBpjsActive && tpl.bpjsBaseAmount > 0 ? 'custom' : 'baseSalary');
-    setBpjsCustomBaseInput(String(tpl.bpjsBaseAmount));
-    setBpjsBpuInput(String(tpl.bpjsBpuAmount));
-    onShowToast(`Template "${tpl.name}" diterapkan ke pratinjau. Klik Simpan untuk menerapkan.`);
-  };
 
   // Simulasi cepat kehadiran & lembur
   const [simDaysInput, setSimDaysInput] = useState(String(draftWorkDays));
@@ -440,15 +521,14 @@ export function AdminUserPayrollDetailPage({
       payslipComponents,
       mergedSettings,
       draftUserConfig,
-      periodIncomes
+      periodIncomes,
+      leaves
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     simDays,
     simOvertimeHours,
     draftBaseSalary,
-    draftPositionAllowance,
-    draftMealAllowance,
     rawWorkDaysOverride,
     bpjsKesPercent,
     bpjsJhtPercent,
@@ -494,13 +574,23 @@ export function AdminUserPayrollDetailPage({
     [overtimes, employee.uid, periodRange.startDate, periodRange.endDate]
   );
 
-  const userSpecificComponents = useMemo(
+  /** Komponen gaji yang berlaku untuk karyawan ini: global, se-divisi, atau khusus dirinya. */
+  const applicableComponents = useMemo(
     () =>
       payslipComponents.filter(
-        (c) => c.scope === 'employee' && c.employeeUid === employee.uid
+        (c) =>
+          c.scope === 'global' ||
+          (c.scope === 'division' && c.division === employee.division) ||
+          (c.scope === 'employee' && c.employeeUid === employee.uid)
       ),
-    [payslipComponents, employee.uid]
+    [payslipComponents, employee.uid, employee.division]
   );
+
+  const componentScopeLabel = (comp: PayslipComponent): string => {
+    if (comp.scope === 'global') return 'Semua karyawan';
+    if (comp.scope === 'division') return `Divisi ${comp.division ?? '-'}`;
+    return 'Karyawan ini';
+  };
 
   const handleDailyRateEdit = (raw: string) => {
     const perDay = parseDigits(raw, 50_000_000);
@@ -510,8 +600,6 @@ export function AdminUserPayrollDetailPage({
 
   const handleResetDraft = () => {
     setBaseSalaryInput(String(employee.baseSalary ?? 0));
-    setPositionAllowanceInput(String(employee.positionAllowance ?? 0));
-    setMealAllowanceInput(String(employee.mealTransportAllowance ?? 0));
     setWorkDaysInput(String(savedConfig?.workDaysTarget ?? 0));
     setBpjsKesPercent(String(Math.round(savedEffectiveSettings.bpjsKesehatanRate * 10000) / 100));
     setBpjsJhtPercent(
@@ -524,7 +612,7 @@ export function AdminUserPayrollDetailPage({
     setOvertimeMode(savedEffectiveSettings.overtimeRateMode);
     setOvertimeMultiplierInput(String(savedEffectiveSettings.overtimeHourlyMultiplier));
     setOvertimeSessionRateInput(String(savedEffectiveSettings.overtimeSessionRate));
-    setPayoutStatus(savedConfig?.payoutStatus ?? 'active');
+    setPayoutStatus(savedConfig?.payoutStatus ?? defaultPayoutStatus);
     setResignDate(savedConfig?.resignDate ?? '');
     setWorkBranch(savedConfig?.workBranch ?? employee.workRegion ?? '');
     setPoNumber(savedConfig?.poNumber ?? '');
@@ -540,15 +628,27 @@ export function AdminUserPayrollDetailPage({
 
   const handleSave = async () => {
     if (saving) return;
+    const resign = draftUserConfig.resignDate?.trim() ?? '';
+    if (resign && employee.joinDate && resign < employee.joinDate) {
+      onShowToast('Tanggal resign tidak boleh lebih awal dari tanggal masuk karyawan.');
+      return;
+    }
+    if (resign && resign > wibNow.isoDate) {
+      onShowToast('Tanggal resign tidak boleh di masa depan.');
+      return;
+    }
     setSaving(true);
+    const previousBaseSalary = employee.baseSalary;
     try {
       await updateEmployeeProfile(employee.uid, {
         baseSalary: draftBaseSalary,
-        positionAllowance: draftPositionAllowance,
-        mealTransportAllowance: draftMealAllowance,
       });
       const cfgRes = await updateUserPayrollConfig(employee.uid, draftUserConfig);
       if (!cfgRes.ok) {
+        // Jangan tinggalkan gaji baru dengan aturan payroll lama.
+        await updateEmployeeProfile(employee.uid, { baseSalary: previousBaseSalary }).catch(
+          () => undefined
+        );
         onShowToast(cfgRes.error ?? 'Gagal menyimpan pengaturan hari kerja/potongan.');
         return;
       }
@@ -561,6 +661,151 @@ export function AdminUserPayrollDetailPage({
       onShowToast(`Gagal menyimpan gaji ${employee.name}. Periksa koneksi lalu coba lagi.`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openPayoutForm = () => {
+    if (payoutLoad !== 'ready') return;
+    if (incomeLoad === 'error') {
+      onShowToast(
+        'THR/bonus periode ini gagal dimuat. Muat ulang halaman sebelum menyimpan bukti transfer.'
+      );
+      return;
+    }
+    setPayoutAmountInput(String(Math.round(payout?.amount ?? slip.netPay)));
+    setPayoutDateInput(payout?.paidDate || wibNow.isoDate);
+    setPayoutRefInput(payout?.transferRef ?? '');
+    setPayoutNoteInput(payout?.note ?? '');
+    setPayoutProofUrl(payout?.proofUrl ?? '');
+    setPayoutError(null);
+    setPayoutFormOpen(true);
+  };
+
+  const handlePayoutProofUpload = async (file: File | undefined) => {
+    if (!file) return;
+    const fileError = validatePayrollPayoutProofFile(file);
+    if (fileError) {
+      setPayoutError(fileError);
+      return;
+    }
+    if (!isR2StorageConfigured()) {
+      setPayoutError(
+        'Penyimpanan bukti (Cloudflare R2) belum dikonfigurasi. Bukti transfer tetap bisa dicatat tanpa gambar.'
+      );
+      return;
+    }
+    setPayoutProofBusy(true);
+    setPayoutError(null);
+    try {
+      const dataUrl = await readImageDataUrl(file);
+      const compressed = await compressImage(dataUrl, {
+        maxBytes: 400 * 1024,
+        maxSide: 1600,
+      });
+      const objectKey = buildR2ObjectKey(
+        'payroll',
+        employee.uid,
+        `transfer-${selectedPeriod.key}-${Date.now()}.jpg`
+      );
+      const uploaded = await uploadToR2(dataUrlToBlob(compressed), objectKey);
+      setPayoutProofUrl(uploaded);
+    } catch (err) {
+      setPayoutError(
+        err instanceof Error ? err.message : 'Gagal mengunggah bukti transfer.'
+      );
+    } finally {
+      setPayoutProofBusy(false);
+    }
+  };
+
+  const handleSavePayout = async () => {
+    if (savingPayout || payoutProofBusy) return;
+    const amount = parseDigits(payoutAmountInput, 500_000_000);
+    if (amount <= 0) {
+      setPayoutError('Nominal transfer harus lebih dari Rp 0.');
+      return;
+    }
+    const dateError = validatePayrollPayoutDate(payoutDateInput, wibNow.isoDate);
+    if (dateError) {
+      setPayoutError(dateError);
+      return;
+    }
+    if (amount !== slip.netPay && !window.confirm(
+      `Nominal transfer (${formatRupiah(amount)}) berbeda dari THP slip (${formatRupiah(
+        slip.netPay
+      )}). Simpan tetap?`
+    )) {
+      return;
+    }
+    setSavingPayout(true);
+    setPayoutError(null);
+    try {
+      const saved = await savePayrollPayout({
+        id: payout?.id,
+        uid: employee.uid,
+        periodKey: selectedPeriod.key,
+        amount,
+        ...resolvePayrollPayoutSnapshot(payout, employee, currentUser?.name),
+        paidDate: payoutDateInput,
+        transferRef: payoutRefInput,
+        proofUrl: payoutProofUrl,
+        note: payoutNoteInput,
+      });
+      const previousProof = payout?.proofUrl ?? '';
+      setPayout(saved);
+      setPayoutFormOpen(false);
+      setAuditReload((value) => value + 1);
+      if (
+        previousProof &&
+        previousProof !== saved.proofUrl &&
+        isR2ObjectKey(previousProof)
+      ) {
+        void deleteFromR2(previousProof).catch(() => undefined);
+      }
+      onShowToast(
+        `Bukti transfer ${selectedPeriod.label} untuk ${employee.name} disimpan (${formatRupiah(
+          saved.amount
+        )}).`
+      );
+    } catch (err) {
+      setPayoutError(
+        err instanceof Error ? err.message : 'Gagal menyimpan bukti transfer.'
+      );
+    } finally {
+      setSavingPayout(false);
+    }
+  };
+
+  const handleRemovePayout = async () => {
+    if (!payout || savingPayout) return;
+    const stateAfterCancel = resolvePayrollPayoutState({
+      netPay: slip.netPay,
+      payoutStatus: slip.payoutStatus,
+    });
+    const statusAfterCancel =
+      stateAfterCancel === 'unpaid' ? 'Belum ditransfer' : 'Tidak ada transfer';
+    const confirmed = window.confirm(
+      `Batalkan status transfer ${selectedPeriod.label} untuk ${employee.name}? Karyawan akan kembali melihat status "${statusAfterCancel}"${payout.proofUrl ? ' dan bukti gambar akan dihapus' : ''}.`
+    );
+    if (!confirmed) return;
+    setSavingPayout(true);
+    setPayoutError(null);
+    try {
+      const proofToDelete = payout.proofUrl;
+      await removePayrollPayout(payout.id);
+      setPayout(null);
+      setPayoutFormOpen(false);
+      setAuditReload((value) => value + 1);
+      if (proofToDelete && isR2ObjectKey(proofToDelete)) {
+        void deleteFromR2(proofToDelete).catch(() => undefined);
+      }
+      onShowToast(`Status transfer ${selectedPeriod.label} ${employee.name} dibatalkan.`);
+    } catch (err) {
+      setPayoutError(
+        err instanceof Error ? err.message : 'Gagal membatalkan status transfer.'
+      );
+    } finally {
+      setSavingPayout(false);
     }
   };
 
@@ -587,6 +832,51 @@ export function AdminUserPayrollDetailPage({
     setExtraName('');
     setExtraAmount('');
   };
+
+  /**
+   * Efek status pencairan pada periode yang sedang dibuka, memakai aturan yang
+   * sama dengan `calculatePayslip`: hold/batal = seluruh slip Rp 0, dan periode
+   * setelah tanggal resign tidak dibayar lagi.
+   */
+  const payoutEffect = (() => {
+    if (payoutStatus === 'resign_hold') {
+      return `Resign — Hold: slip ${selectedPeriod.label} (gaji, tunjangan, BPJS, PPh 21) dikosongkan jadi Rp 0, dan karyawan tidak masuk tagihan invoice sampai statusnya dicairkan.`;
+    }
+    if (payoutStatus === 'batal_join') {
+      return 'Batal Join: karyawan dianggap tidak pernah bekerja — slip Rp 0 dan dikeluarkan dari tagihan invoice.';
+    }
+    if (resignDate && periodRange.startDate > resignDate) {
+      return `Periode ${selectedPeriod.label} sudah lewat dari tanggal resign ${resignDate} → slip Rp 0. Pilih periode yang memuat tanggal resign untuk melihat gaji terakhirnya.`;
+    }
+    if (resignDate) {
+      return `Resign — Dicairkan: dibayar prorata kehadiran sampai periode yang memuat tanggal resign ${resignDate}; periode sesudahnya otomatis Rp 0.`;
+    }
+    return 'Aktif (Dibayarkan): slip dibayar normal sesuai kehadiran, tunjangan, dan potongan periode ini.';
+  })();
+
+  const payoutDiffers = payout ? payrollPayoutAmountDiffers(payout, slip.netPay) : false;
+  const payoutTransferState =
+    payoutLoad === 'ready'
+      ? resolvePayrollPayoutState({
+          netPay: slip.netPay,
+          payoutStatus: slip.payoutStatus,
+          payout,
+        })
+      : null;
+  const payoutBankPreview = formatPayrollPayoutBank(
+    payoutLoad === 'ready' && payout
+      ? payout
+      : {
+          bankName: employee.bankName ?? '',
+          bankAccountNumber: employee.bankAccountNumber ?? '',
+        }
+  );
+  const payoutBlockedReason =
+    !payout && isDirty
+      ? 'Simpan perubahan pengaturan gaji dulu supaya nominal yang ditandai adalah slip tersimpan.'
+      : !payout && slip.netPay <= 0
+        ? 'Take Home Pay periode ini Rp 0, jadi tidak ada transfer yang perlu dicatat.'
+        : null;
 
   return (
     <div className="space-y-5">
@@ -700,6 +990,551 @@ export function AdminUserPayrollDetailPage({
         </div>
       </section>
 
+      {incomeLoad === 'error' && (
+        <section className="rounded-3xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+          THR/bonus/insentif periode ini gagal dimuat. Slip dan nominal transfer belum memuat
+          penghasilan tersebut — muat ulang halaman sebelum menyimpan bukti transfer.
+        </section>
+      )}
+
+      {/* Bukti Transfer Gaji Bulanan */}
+      <section className="no-print rounded-3xl bg-white p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-extrabold text-[#0B2453] flex items-center gap-2">
+              <BadgeCheck className="h-4 w-4 text-[#C69214]" />
+              Bukti Transfer Gaji — {selectedPeriod.label}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Catat gaji yang sudah masuk rekening karyawan. Nominal, rekening, tanggal, dan
+              referensi disimpan sebagai bukti dan tampil di slip karyawan.
+            </p>
+          </div>
+          <span
+            className={`shrink-0 text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${
+              payoutLoad === 'error'
+                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                : payoutLoad === 'loading'
+                  ? 'bg-slate-50 text-slate-600 border-slate-200'
+                  : payout
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : payoutTransferState === 'unpaid'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            {payoutLoad === 'error'
+              ? 'Status Gagal Dimuat'
+              : payoutLoad === 'loading'
+                ? 'Memuat Status...'
+                : payout
+                  ? 'Sudah Ditransfer'
+                  : payoutTransferState === 'unpaid'
+                    ? 'Belum Ditransfer'
+                    : 'Tidak Ada Transfer'}
+          </span>
+        </div>
+
+        {payoutError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+            {payoutError}
+          </div>
+        )}
+
+        {payoutLoad !== 'ready' && (
+          <div
+            className={`rounded-2xl border px-4 py-3.5 text-xs ${
+              payoutLoad === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-950'
+                : 'border-slate-300 bg-slate-50 text-slate-700'
+            }`}
+          >
+            <p className="font-extrabold">
+              {payoutLoad === 'error'
+                ? 'Status transfer tidak dapat dimuat.'
+                : 'Memuat status transfer periode ini...'}
+            </p>
+            <p className="mt-1">
+              {payoutLoad === 'error'
+                ? 'Jangan menandai ulang sebelum status berhasil dimuat. Data yang gagal dimuat tidak sama dengan belum ditransfer.'
+                : 'Tombol tandai/ubah/batalkan transfer dinonaktifkan sampai status selesai dimuat.'}
+            </p>
+            {payoutLoad === 'error' && (
+              <button
+                type="button"
+                onClick={retryPayout}
+                className="mt-2 h-8 px-3 rounded-lg border border-rose-300 bg-white hover:bg-rose-100 text-rose-800 text-[11px] font-extrabold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            )}
+          </div>
+        )}
+
+        {payoutLoad === 'ready' && !payoutFormOpen && payout && (
+          <div className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4 text-xs">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">
+                  Nominal Ditransfer
+                </div>
+                <div className="font-mono font-extrabold text-emerald-900 mt-0.5">
+                  {formatRupiah(payout.amount)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#F8FAFD] border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Tanggal Transfer
+                </div>
+                <div className="font-bold text-[#0B2453] mt-0.5">
+                  {formatIndonesianDateFromIso(payout.paidDate)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#F8FAFD] border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Rekening Tujuan
+                </div>
+                <div className="font-bold text-[#0B2453] mt-0.5">
+                  {formatPayrollPayoutBank(payout)}
+                </div>
+                {payout.bankAccountName && (
+                  <div className="text-[10px] text-slate-500 truncate">
+                    a.n. {payout.bankAccountName}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-xl bg-[#F8FAFD] border border-slate-200 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  Referensi Transfer
+                </div>
+                <div className="font-mono font-bold text-[#0B2453] mt-0.5 truncate">
+                  {payout.transferRef || '—'}
+                </div>
+              </div>
+            </div>
+
+            {payout.note && (
+              <p className="text-xs text-slate-600">
+                <strong className="text-[#0B2453]">Catatan:</strong> {payout.note}
+              </p>
+            )}
+
+            {payoutDiffers && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[11px] font-semibold text-amber-900">
+                Nominal slip sekarang {formatRupiah(slip.netPay)} berbeda dari nominal yang
+                ditransfer {formatRupiah(payout.amount)}. Bukti transfer tetap memakai nominal
+                saat transfer; ubah bukti hanya bila memang ada transfer susulan.
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500">
+              Dicatat oleh <strong className="text-[#0B2453]">{payout.recordedBy || '—'}</strong>
+              {payout.createdAt ? ` • ${payout.createdAt}` : ''}
+              {payout.updatedAt && payout.updatedAt !== payout.createdAt
+                ? ` • Diperbarui ${payout.updatedAt}`
+                : ''}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {payout.proofUrl && (
+                <button
+                  type="button"
+                  onClick={() => setProofPreviewOpen(true)}
+                  className="h-9 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Lihat Bukti Gambar</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingPayout}
+                onClick={openPayoutForm}
+                className="h-9 px-3.5 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <BadgeCheck className="w-3.5 h-3.5 text-[#F4CE6A]" />
+                <span>Ubah Bukti Transfer</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingPayout}
+                onClick={() => void handleRemovePayout()}
+                className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Batalkan Transfer</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {payoutLoad === 'ready' && !payoutFormOpen && !payout && payoutTransferState === 'not_applicable' && (
+          <div className="rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3.5 text-xs text-slate-700">
+            <p className="font-extrabold">Tidak ada transfer untuk periode ini.</p>
+            <p className="mt-1">
+              Slip {selectedPeriod.label} bernilai Rp 0
+              {slip.payoutStatus === 'resign_hold' || slip.payoutStatus === 'batal_join'
+                ? ` (status ${PAYOUT_STATUS_LABELS[slip.payoutStatus]})`
+                : ''}
+              , jadi tidak ada Take Home Pay yang perlu ditransfer. Tombol tandai transfer tidak
+              ditampilkan.
+            </p>
+          </div>
+        )}
+
+        {payoutLoad === 'ready' && !payoutFormOpen && !payout && payoutTransferState === 'unpaid' && (
+          <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-xs text-amber-950">
+            <p className="font-extrabold">Belum ada catatan transfer untuk periode ini.</p>
+            <p className="mt-1">
+              Karyawan saat ini melihat status <strong>Belum ditransfer</strong> di slip gaji.
+              Tandai setelah dana benar-benar masuk ke rekening karyawan.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(payoutBlockedReason) || savingPayout}
+                onClick={openPayoutForm}
+                className="h-9 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <BadgeCheck className="w-3.5 h-3.5 text-[#F4CE6A]" />
+                <span>Tandai Sudah Transfer</span>
+              </button>
+              <span className="text-[11px] font-semibold text-amber-900">
+                Rekening: {payoutBankPreview}
+              </span>
+            </div>
+            {payoutBlockedReason && (
+              <p className="mt-2 text-[11px] font-bold text-amber-900">{payoutBlockedReason}</p>
+            )}
+            {!employee.bankAccountNumber && (
+              <p className="mt-1 text-[11px] text-amber-900">
+                Nomor rekening belum diisi di Detail Karyawan. Bukti tetap bisa disimpan, tetapi
+                rekening tujuan akan kosong.
+              </p>
+            )}
+          </div>
+        )}
+
+        {payoutLoad === 'ready' && payoutFormOpen && (
+          <div className="space-y-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">
+                  Nominal Ditransfer (Rp)
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={formatThousands(payoutAmountInput)}
+                  onChange={(e) =>
+                    setPayoutAmountInput(e.target.value.replace(/[^0-9]/g, ''))
+                  }
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
+                />
+                <span className="block text-[10px] text-slate-500">
+                  Default Take Home Pay slip: {formatRupiah(slip.netPay)}
+                </span>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">Tanggal Transfer</span>
+                <input
+                  type="date"
+                  max={wibNow.isoDate}
+                  value={payoutDateInput}
+                  onChange={(e) => setPayoutDateInput(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">
+                  No. Referensi / Berita Transfer
+                </span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={payoutRefInput}
+                  onChange={(e) => setPayoutRefInput(e.target.value)}
+                  placeholder="mis. TRX-8891 atau nomor mutasi bank"
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold text-slate-600">Catatan (opsional)</span>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={payoutNoteInput}
+                  onChange={(e) => setPayoutNoteInput(e.target.value)}
+                  placeholder="mis. transfer susulan / koreksi rekening"
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0B2453] focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFD] px-3.5 py-3">
+                <div className="text-[11px] font-bold text-slate-600">
+                  {payout
+                    ? 'Rekening tujuan (snapshot saat transfer)'
+                    : 'Rekening tujuan (otomatis dari profil)'}
+                </div>
+                <div className="mt-1 text-sm font-extrabold text-[#0B2453]">
+                  {payoutBankPreview}
+                </div>
+                {(payout?.bankAccountName || employee.bankAccountName) && (
+                  <div className="text-[11px] text-slate-500">
+                    a.n. {payout?.bankAccountName || employee.bankAccountName}
+                  </div>
+                )}
+                <label className="mt-3 inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-extrabold text-[#0B2453] cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>
+                    {payoutProofBusy
+                      ? 'Mengunggah...'
+                      : payoutProofUrl
+                        ? 'Ganti Bukti Gambar'
+                        : 'Pilih Bukti Gambar'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={payoutProofBusy}
+                    onChange={(e) => {
+                      void handlePayoutProofUpload(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <p className="mt-1.5 text-[10px] text-slate-500">
+                  Gambar dikompres maks. 400 KB. Opsional; status tetap tersimpan tanpa gambar.
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-2 grid place-items-center min-h-[120px]">
+                {payoutProofUrl ? (
+                  <div className="text-center space-y-1.5">
+                    <R2Image
+                      src={payoutProofUrl}
+                      variant="thumb"
+                      alt={`Pratinjau bukti transfer ${employee.name}`}
+                      className="mx-auto max-h-20 rounded-lg border border-slate-200 object-contain"
+                    />
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setProofPreviewOpen(true)}
+                        className="text-[11px] font-extrabold text-[#0B2453] underline cursor-pointer"
+                      >
+                        Perbesar bukti
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!window.confirm('Hapus gambar bukti transfer ini?')) return;
+                          setPayoutProofUrl('');
+                        }}
+                        className="text-[11px] font-extrabold text-rose-700 underline cursor-pointer"
+                      >
+                        Hapus bukti
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-400">Belum ada gambar bukti.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={savingPayout}
+                onClick={() => {
+                  setPayoutFormOpen(false);
+                  setPayoutError(null);
+                }}
+                className="h-9 px-3.5 rounded-xl border border-slate-300 text-[11px] font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={savingPayout || payoutProofBusy}
+                onClick={() => void handleSavePayout()}
+                className="h-9 px-4 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5 text-[#F4CE6A]" />
+                <span>{savingPayout ? 'Menyimpan...' : 'Simpan Bukti Transfer'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(payoutAudit.length > 0 || payoutAuditError) && (
+          <div className="rounded-2xl border border-slate-200 bg-[#F8FAFD] px-3.5 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#0B2453]">
+                Riwayat Transfer
+              </div>
+              <span className="text-[10px] text-slate-500">
+                {payoutAudit.length > 0 ? `${payoutAudit.length} terakhir` : 'HRD saja'}
+              </span>
+            </div>
+            {payoutAuditError ? (
+              <p className="text-[11px] text-rose-700">
+                Riwayat audit tidak dapat dimuat.{' '}
+                <button
+                  type="button"
+                  onClick={() => setAuditReload((value) => value + 1)}
+                  className="underline font-extrabold cursor-pointer"
+                >
+                  Coba Lagi
+                </button>
+              </p>
+            ) : (
+              <ul className="space-y-1.5 text-[11px]">
+                {payoutAudit.slice(0, 6).map((event) => (
+                  <li
+                    key={event.id}
+                    className="flex items-start justify-between gap-3 border-b border-slate-100 pb-1.5 last:border-0 last:pb-0"
+                  >
+                    <span className="text-slate-700">
+                      <strong className="text-[#0B2453]">
+                        {event.action === 'INSERT'
+                          ? 'Dicatat'
+                          : event.action === 'UPDATE'
+                            ? 'Diubah'
+                            : 'Dibatalkan'}
+                      </strong>{' '}
+                      • {event.actorName || event.actorUid || 'Tidak diketahui'}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                      {event.createdAt ?? '—'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {proofPreviewOpen && payoutProofUrl && (
+          <ImageZoomModal
+            src={payoutProofUrl}
+            title={`Bukti Transfer — ${employee.name} (${selectedPeriod.label})`}
+            alt={`Bukti transfer ${employee.name} ${selectedPeriod.label}`}
+            onClose={() => setProofPreviewOpen(false)}
+          />
+        )}
+      </section>
+
+      {/* Status Pencairan & Tanggal Resign */}
+      <section className="no-print rounded-3xl bg-white p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-extrabold text-[#0B2453] flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-[#C69214]" />
+              Status Pencairan &amp; Tanggal Resign
+            </h3>
+            <p className="text-xs text-slate-500">
+              Menentukan slip periode ini dibayar atau tidak, dan sampai bulan apa. Pratinjau slip
+              di kanan langsung berubah; simpan dengan tombol{' '}
+              <strong>Simpan Pengaturan Gaji User</strong>.
+            </p>
+          </div>
+          <span
+            className={`shrink-0 text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${
+              payoutStatus === 'active'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : payoutStatus === 'resign_paid'
+                  ? 'bg-sky-50 text-sky-700 border-sky-200'
+                  : payoutStatus === 'resign_hold'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+            }`}
+          >
+            {PAYOUT_STATUS_LABELS[payoutStatus]}
+            {isDirty ? ' • belum disimpan' : ''}
+          </span>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              { id: 'active', hint: 'Dibayar normal setiap periode.' },
+              { id: 'resign_paid', hint: 'Dibayar sampai bulan resign, lalu stop.' },
+              { id: 'resign_hold', hint: 'Slip & PPh 21 Rp 0, tidak ditagihkan.' },
+              { id: 'batal_join', hint: 'Tidak pernah bekerja, slip Rp 0.' },
+            ] as Array<{ id: EmployeePayoutStatus; hint: string }>
+          ).map((option) => {
+            const active = payoutStatus === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setPayoutStatus(option.id)}
+                className={`cursor-pointer rounded-2xl border px-3 py-2 text-left transition-colors ${
+                  active
+                    ? 'border-[#0B2453] bg-[#EAF2FD] text-[#0B2453]'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <span className="block text-[11px] font-extrabold">
+                  {PAYOUT_STATUS_LABELS[option.id]}
+                </span>
+                <span className="block text-[10px] leading-tight opacity-80">{option.hint}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-bold text-slate-600 block">Tanggal Resign</span>
+            <input
+              type="date"
+              aria-label="Tanggal resign"
+              value={resignDate}
+              onChange={(e) => setResignDate(e.target.value)}
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
+            />
+            <span className="block text-[10px] text-slate-500">
+              Kosongkan bila masih aktif. Periode setelah tanggal ini otomatis Rp 0.
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2 self-start rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600">
+            <input
+              type="checkbox"
+              checked={includeInInvoice}
+              onChange={(e) => setIncludeInInvoice(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-[#0B2453]"
+            />
+            <span>
+              <span className="font-extrabold text-[#0B2453]">Masukkan ke tagihan invoice klien</span>
+              <span className="block text-[10px] leading-tight">
+                Matikan bila biaya karyawan ini tidak ditagihkan ke klien (tetap muncul di daftar
+                dikecualikan pada Invoice Klien).
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <p
+          role="status"
+          className="rounded-xl border border-[#F3D88B] bg-[#FFF8E6] px-3 py-2 text-[11px] leading-relaxed text-[#7A5A08]"
+        >
+          {payoutEffect}
+        </p>
+        <PayoutStatusGuide />
+        <p className="text-[10.5px] text-slate-500">
+          Status ini tersimpan di konfigurasi payroll user (kolom{' '}
+          <span className="font-mono">payout_status</span>) — sama dengan dropdown di Invoice Klien.
+          Tanggal resign tersimpan di <span className="font-mono">resign_date</span> dan dipakai
+          perhitungan slip, tagihan, serta Kertas Kerja PPh 21.
+        </p>
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Kolom Kiri (7/12): Editor Gaji, BPJS, Lembur, & Potongan Khusus User */}
         <div className="xl:col-span-7 space-y-5 no-print">
@@ -716,22 +1551,6 @@ export function AdminUserPayrollDetailPage({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <select
-                  aria-label="Terapkan template acuan gaji"
-                  defaultValue=""
-                  onChange={(e) => {
-                    if (e.target.value) handleApplyAcuanTemplate(e.target.value);
-                    e.target.value = '';
-                  }}
-                  className="h-9 rounded-xl border border-[#C69214] bg-[#FFFBEB] px-2.5 text-[11px] font-bold text-[#0B2453]"
-                >
-                  <option value="">-- Terapkan Acuan Gaji --</option>
-                  {salaryTemplates.map((tpl) => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {tpl.name} ({formatRupiah(tpl.baseSalary)})
-                    </option>
-                  ))}
-                </select>
                 {isDirty && (
                   <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-[#FFF8E6] text-[#9B710D] border border-[#F3D88B]">
                     Ada Perubahan
@@ -802,52 +1621,158 @@ export function AdminUserPayrollDetailPage({
                 Target <strong>{draftWorkDays} hari kerja</strong> ={' '}
                 <strong className="font-mono">{formatRupiah(draftBaseSalary)}</strong> &rarr;
                 setiap absen hadir mendapat{' '}
-                <strong className="font-mono">{formatRupiah(dailyRateInputVal)}</strong>
-                {dailyAllowanceRate > 0 && (
-                  <>
-                    {' '}
-                    (+ tunjangan <strong className="font-mono">{formatRupiah(dailyAllowanceRate)}</strong>/hadir,
-                    total <strong className="font-mono">{formatRupiah(slip.dailyTotalRate)}</strong>/hadir)
-                  </>
-                )}
-                .
+                <strong className="font-mono">{formatRupiah(dailyRateInputVal)}</strong>.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>Tunjangan Jabatan / Bulan (Rp)</span>
-                  <span className="font-mono text-[#0B2453]">
-                    {formatRupiah(Math.round(draftPositionAllowance / draftWorkDays))}/hadir
-                  </span>
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Tunjangan jabatan"
-                  value={formatThousands(positionAllowanceInput)}
-                  onChange={(e) => setPositionAllowanceInput(e.target.value.replace(/[^0-9]/g, ''))}
-                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
-                />
-              </label>
+            <div className="border-t border-slate-100 pt-4 space-y-3">
+              <div>
+                <h4 className="text-sm font-extrabold text-[#0B2453]">
+                  Tunjangan &amp; Potongan Tambahan (Khusus {employee.name})
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Semua tunjangan (jabatan, makan &amp; transport, dsb.) serta potongan khusus
+                  (mis. BPJS Pensiun, Kasbon, Iuran) dikelola di sini — dibayar penuh setiap bulan
+                  tanpa diprorata kehadiran.
+                </p>
+              </div>
 
-              <label className="block space-y-1">
-                <span className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>Tunjangan Makan &amp; Transport / Bulan (Rp)</span>
-                  <span className="font-mono text-[#0B2453]">
-                    {formatRupiah(Math.round(draftMealAllowance / draftWorkDays))}/hadir
-                  </span>
-                </span>
+              <form
+                onSubmit={handleAddExtraComponent}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+              >
                 <input
                   type="text"
-                  inputMode="numeric"
-                  aria-label="Tunjangan makan dan transport"
-                  value={formatThousands(mealAllowanceInput)}
-                  onChange={(e) => setMealAllowanceInput(e.target.value.replace(/[^0-9]/g, ''))}
-                  className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm font-mono font-bold text-slate-900 focus:border-[#0B2453] focus:outline-none"
+                  required
+                  placeholder="Nama item (mis. BPJS Pensiun / Kasbon)"
+                  value={extraName}
+                  onChange={(e) => setExtraName(e.target.value)}
+                  className="h-10 rounded-xl border border-slate-300 px-3 text-xs sm:col-span-4 focus:border-[#0B2453] focus:outline-none"
                 />
-              </label>
+                <select
+                  aria-label="Jenis item tambahan"
+                  value={extraKind}
+                  onChange={(e) => setExtraKind(e.target.value as PayslipComponent['kind'])}
+                  className="h-10 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold sm:col-span-3"
+                >
+                  <option value="deduction">Potongan (−)</option>
+                  <option value="earning">Penerimaan (+)</option>
+                </select>
+                <select
+                  aria-label="Dasar perhitungan item"
+                  value={extraBasis}
+                  onChange={(e) => {
+                    const nextBasis = e.target.value as PayslipComponent['basis'];
+                    setExtraBasis(nextBasis);
+                    if (nextBasis === 'nominal') {
+                      setExtraAmount((prev) => prev.replace(/[^0-9]/g, ''));
+                    }
+                  }}
+                  className="h-10 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold sm:col-span-2"
+                >
+                  <option value="nominal">Nominal Rp</option>
+                  <option value="persenGajiPokok">% Gaji</option>
+                </select>
+                {extraBasis === 'nominal' ? (
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    placeholder="Rp"
+                    value={formatThousands(extraAmount)}
+                    onChange={(e) => setExtraAmount(e.target.value.replace(/[^0-9]/g, ''))}
+                    className="h-10 rounded-xl border border-slate-300 px-3 text-xs font-mono font-bold sm:col-span-2 focus:border-[#0B2453] focus:outline-none"
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={100}
+                    step={0.1}
+                    placeholder="%"
+                    value={extraAmount}
+                    onChange={(e) => setExtraAmount(e.target.value)}
+                    className="h-10 rounded-xl border border-slate-300 px-3 text-xs font-mono font-bold sm:col-span-2 focus:border-[#0B2453] focus:outline-none"
+                  />
+                )}
+                <button
+                  type="submit"
+                  disabled={addingExtra}
+                  aria-label="Tambah item gaji khusus user"
+                  className="h-10 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer sm:col-span-1 disabled:opacity-60"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </form>
+
+              {applicableComponents.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Belum ada tunjangan/potongan komponen yang berlaku untuk {employee.name}.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {applicableComponents.map((comp) => (
+                    <div
+                      key={comp.id}
+                      className="rounded-2xl border border-slate-200/80 bg-[#F9FBFE] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                            comp.kind === 'earning'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {comp.kind === 'earning' ? 'Tambah (+)' : 'Potong (−)'}
+                        </span>
+                        <span className="font-bold text-[#0B2453] truncate">{comp.name}</span>
+                        <span className="font-mono font-bold text-slate-600">
+                          {formatPayslipComponentBasis(comp)}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500">
+                          {componentScopeLabel(comp)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updatePayslipComponent(comp.id, { active: !comp.active })
+                          }
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border cursor-pointer ${
+                            comp.active
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          {comp.active ? 'Aktif' : 'Non-Aktif'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Hapus ${comp.name}`}
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                `Hapus komponen "${comp.name}"? Slip dan PPh 21 periode ini langsung berubah.`
+                              )
+                            ) {
+                              return;
+                            }
+                            void deletePayslipComponent(comp.id).then(() =>
+                              onShowToast(`Item "${comp.name}" dihapus.`)
+                            );
+                          }}
+                          className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
 
@@ -961,8 +1886,10 @@ export function AdminUserPayrollDetailPage({
                   {slip.pph21Ter ?? '-'} &bull; PTKP {slip.pph21Ptkp ?? '-'}
                 </span>
                 <span className="block text-[10px] text-slate-500">
-                  Bruto {formatRupiah(slip.grossPay)} &times; tarif efektif. PTKP diambil dari
-                  Data Karyawan &rarr; Detail Karyawan.
+                  Bruto {formatRupiah(slip.pph21TaxableGross ?? slip.grossPay)} &times; tarif
+                  efektif
+                  {employee.npwpNumber?.trim() ? '' : ' + 20% (belum punya NPWP)'}. PTKP diambil
+                  dari Data Karyawan &rarr; Detail Karyawan.
                 </span>
               </div>
 
@@ -1061,145 +1988,6 @@ export function AdminUserPayrollDetailPage({
             </div>
           </section>
 
-          {/* 3. Potongan / Bonus Tambahan Khusus User Ini */}
-          <section className="rounded-3xl bg-white p-5 sm:p-6 border border-slate-200/80 shadow-xs space-y-4">
-            <div className="border-b border-slate-100 pb-3">
-              <h3 className="text-base font-extrabold text-[#0B2453]">
-                3. Potongan &amp; Tunjangan Tambahan Khusus {employee.name}
-              </h3>
-              <p className="text-xs text-slate-500">
-                Tambahkan potongan khusus (mis. BPJS Pensiun, Kasbon, Iuran) atau bonus tambahan
-                yang hanya berlaku untuk karyawan ini.
-              </p>
-            </div>
-
-            <form
-              onSubmit={handleAddExtraComponent}
-              className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
-            >
-              <input
-                type="text"
-                required
-                placeholder="Nama item (mis. BPJS Pensiun / Kasbon)"
-                value={extraName}
-                onChange={(e) => setExtraName(e.target.value)}
-                className="h-10 rounded-xl border border-slate-300 px-3 text-xs sm:col-span-4 focus:border-[#0B2453] focus:outline-none"
-              />
-              <select
-                aria-label="Jenis item tambahan"
-                value={extraKind}
-                onChange={(e) => setExtraKind(e.target.value as PayslipComponent['kind'])}
-                className="h-10 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold sm:col-span-3"
-              >
-                <option value="deduction">Potongan (−)</option>
-                <option value="earning">Penerimaan (+)</option>
-              </select>
-              <select
-                aria-label="Dasar perhitungan item"
-                value={extraBasis}
-                onChange={(e) => {
-                  const nextBasis = e.target.value as PayslipComponent['basis'];
-                  setExtraBasis(nextBasis);
-                  if (nextBasis === 'nominal') {
-                    setExtraAmount((prev) => prev.replace(/[^0-9]/g, ''));
-                  }
-                }}
-                className="h-10 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold sm:col-span-2"
-              >
-                <option value="nominal">Nominal Rp</option>
-                <option value="persenGajiPokok">% Gaji</option>
-              </select>
-              {extraBasis === 'nominal' ? (
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  placeholder="Rp"
-                  value={formatThousands(extraAmount)}
-                  onChange={(e) => setExtraAmount(e.target.value.replace(/[^0-9]/g, ''))}
-                  className="h-10 rounded-xl border border-slate-300 px-3 text-xs font-mono font-bold sm:col-span-2 focus:border-[#0B2453] focus:outline-none"
-                />
-              ) : (
-                <input
-                  type="number"
-                  required
-                  min={0}
-                  max={100}
-                  step={0.1}
-                  placeholder="%"
-                  value={extraAmount}
-                  onChange={(e) => setExtraAmount(e.target.value)}
-                  className="h-10 rounded-xl border border-slate-300 px-3 text-xs font-mono font-bold sm:col-span-2 focus:border-[#0B2453] focus:outline-none"
-                />
-              )}
-              <button
-                type="submit"
-                disabled={addingExtra}
-                aria-label="Tambah item gaji khusus user"
-                className="h-10 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer sm:col-span-1 disabled:opacity-60"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </form>
-
-            {userSpecificComponents.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                Belum ada potongan/tunjangan tambahan khusus untuk {employee.name}.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {userSpecificComponents.map((comp) => (
-                  <div
-                    key={comp.id}
-                    className="rounded-2xl border border-slate-200/80 bg-[#F9FBFE] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
-                          comp.kind === 'earning'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                        }`}
-                      >
-                        {comp.kind === 'earning' ? 'Tambah (+)' : 'Potong (−)'}
-                      </span>
-                      <span className="font-bold text-[#0B2453] truncate">{comp.name}</span>
-                      <span className="font-mono font-bold text-slate-600">
-                        {formatPayslipComponentBasis(comp)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void updatePayslipComponent(comp.id, { active: !comp.active })
-                        }
-                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border cursor-pointer ${
-                          comp.active
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-500 border-slate-200'
-                        }`}
-                      >
-                        {comp.active ? 'Aktif' : 'Non-Aktif'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Hapus ${comp.name}`}
-                        onClick={() =>
-                          void deletePayslipComponent(comp.id).then(() =>
-                            onShowToast(`Item "${comp.name}" dihapus.`)
-                          )
-                        }
-                        className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
 
         {/* Kolom Kanan (5/12): Slip Gaji Periode + Kalkulator Simulasi + Log Hadir/Lembur */}
@@ -1279,6 +2067,30 @@ export function AdminUserPayrollDetailPage({
                 </div>
               </div>
 
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                  payoutLoad === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-900'
+                    : payoutLoad === 'loading'
+                      ? 'border-slate-200 bg-slate-50 text-slate-700'
+                      : payout
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : payoutTransferState === 'unpaid'
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                {payoutLoad === 'loading'
+                  ? 'Memuat status transfer...'
+                  : payoutLoad === 'error'
+                    ? 'Status transfer tidak dapat dimuat — jangan anggap belum ditransfer.'
+                    : payout
+                      ? `Sudah ditransfer ${formatIndonesianDateFromIso(payout.paidDate)} • ${formatPayrollPayoutBank(payout)}${payout.transferRef ? ` • Ref ${payout.transferRef}` : ''}`
+                      : payoutTransferState === 'unpaid'
+                        ? 'Belum ditransfer — belum ada bukti transfer untuk periode ini.'
+                        : `Tidak ada transfer — slip ${selectedPeriod.label} Rp 0${slip.payoutStatus === 'resign_hold' || slip.payoutStatus === 'batal_join' ? ` (${PAYOUT_STATUS_LABELS[slip.payoutStatus]})` : ''}.`}
+              </div>
+
               <div className="rounded-2xl bg-gradient-to-r from-[#0B2453] to-[#163A7A] p-4 text-white flex items-center justify-between gap-3 border-b-4 border-[#C69214]">
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-wider text-amber-200">
@@ -1354,13 +2166,11 @@ export function AdminUserPayrollDetailPage({
                   {formatRupiah(simPreview.earnedBasePay)}
                 </span>
               </div>
-              {simPreview.earnedPositionAllowance + simPreview.earnedMealAllowance > 0 && (
+              {simPreview.allowanceTotal > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-slate-600">Tunjangan Proporsional</span>
+                  <span className="text-slate-600">Tunjangan</span>
                   <span className="font-mono font-bold text-[#0B2453]">
-                    {formatRupiah(
-                      simPreview.earnedPositionAllowance + simPreview.earnedMealAllowance
-                    )}
+                    {formatRupiah(simPreview.allowanceTotal)}
                   </span>
                 </div>
               )}

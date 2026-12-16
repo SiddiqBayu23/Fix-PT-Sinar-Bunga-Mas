@@ -19,6 +19,7 @@ import {
   renderWatermarkedPhoto,
   shiftTemplateName,
 } from '../utils/hrisLogic';
+import { MEDIA_MAX_BYTES, MEDIA_MAX_LABEL, estimateDataUrlBytes } from '../utils/mediaCompression';
 import { EmployeeAvatar } from './EmployeeAvatar';
 import { R2Image } from './R2Image';
 
@@ -30,7 +31,7 @@ interface AssistedAttendancePanelProps {
 
 /**
  * Mengompres file foto kiriman staf menjadi JPEG <= 720px dengan strip watermark
- * info presensi agar ringan disimpan ke Firestore / Google Drive.
+ * info presensi agar ringan disimpan ke Cloudflare R2 / database.
  */
 function compressAndStampUploadedPhoto(
   file: File,
@@ -64,7 +65,14 @@ function compressAndStampUploadedPhoto(
         ctx.font = 'bold 12px sans-serif';
         ctx.fillText(caption.slice(0, 72), 10, height - 15);
 
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
+        for (let quality = 0.72; quality >= 0.3; quality -= 0.06) {
+          const encoded = canvas.toDataURL('image/jpeg', quality);
+          if (estimateDataUrlBytes(encoded) <= MEDIA_MAX_BYTES) {
+            resolve(encoded);
+            return;
+          }
+        }
+        resolve(canvas.toDataURL('image/jpeg', 0.3));
       };
       img.src = String(reader.result);
     };
@@ -300,6 +308,10 @@ export function AssistedAttendancePanel({
       onShowToast?.(
         `Presensi ${mode === 'in' ? 'Masuk' : 'Pulang'} ${selectedEmployee.name} (${date}) berhasil dicatat.`
       );
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Presensi gagal disimpan. Periksa koneksi lalu coba lagi.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -458,6 +470,7 @@ export function AssistedAttendancePanel({
                   <input
                     type="date"
                     value={date}
+                    max={wibNow.isoDate}
                     onChange={(e) => setDate(e.target.value)}
                     className="w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold text-[#0B2453]"
                   />
@@ -550,6 +563,10 @@ export function AssistedAttendancePanel({
                   {cameraError}
                 </div>
               )}
+
+              <p className="text-[11px] text-slate-500">
+                Foto bukti (kamera atau unggahan) otomatis dikompres ke maks. {MEDIA_MAX_LABEL}.
+              </p>
 
               {cameraOpen ? (
                 <div className="rounded-2xl overflow-hidden border border-slate-300 bg-slate-900 space-y-2 p-2">

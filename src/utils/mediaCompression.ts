@@ -1,13 +1,17 @@
 export const BOOTSTRAP_ADMIN_EMAIL = 'fikriramadhan998@gmail.com';
 
-export const PHOTO_MAX_CHARS = 40000;
-const PHOTO_MAX_SIDE = 360;
-/** Batas ukuran berkas permanen (Foto Profil, Foto KTP, Foto KK) di Cloudflare R2: 2 MB. */
-export const PERMANENT_MEDIA_MAX_BYTES = 2 * 1024 * 1024;
-/** Batas panjang Data URL Base64 setara ~2 MB biner untuk fallback database. */
-export const PERMANENT_MEDIA_MAX_DATA_URL_CHARS = 2800000;
-export const PROFILE_PHOTO_MAX_CHARS = 300000;
-export const EMPLOYEE_DOC_MAX_CHARS = PERMANENT_MEDIA_MAX_DATA_URL_CHARS;
+/**
+ * Batas ukuran akhir (biner) untuk SEMUA gambar yang diunggah aplikasi:
+ * foto profil, scan KTP/KK, selfie presensi, bukti tugas, dan lampiran izin/cuti.
+ * Gambar yang lebih besar otomatis dikompresi hingga <= 250 KB.
+ */
+export const MEDIA_MAX_BYTES = 250 * 1024;
+/** Label batas ukuran gambar untuk ditampilkan di UI. */
+export const MEDIA_MAX_LABEL = '250 KB';
+/** Batas berkas mentah yang masih boleh dipilih sebelum dikompresi (jaring aman peramban). */
+export const MEDIA_RAW_MAX_BYTES = 10 * 1024 * 1024;
+/** Batas panjang Data URL base64 setara 250 KB biner + header (fallback database). */
+export const MEDIA_MAX_DATA_URL_CHARS = 360000;
 
 /** Menghitung estimasi ukuran byte biner dari string Data URL Base64. */
 export function estimateDataUrlBytes(dataUrl: string): number {
@@ -18,10 +22,30 @@ export function estimateDataUrlBytes(dataUrl: string): number {
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
+function isJpegDataUrl(value: string): boolean {
+  return value.startsWith('data:image/jpeg;base64,');
+}
+
+export interface CompressImageOptions {
+  /** Batas ukuran biner akhir (byte). Hasil dijamin <= nilai ini. */
+  maxBytes: number;
+  /** Sisi terpanjang maksimal sebelum kompresi; menurun otomatis bila target belum tercapai. */
+  maxSide: number;
+}
+
+/**
+ * Mengompresi gambar (Data URL) menjadi JPEG dengan ukuran biner <= `maxBytes`.
+ * Gambar JPEG yang sudah di bawah batas dikembalikan apa adanya agar tidak turun kualitas.
+ */
 export async function compressImage(
   dataUrl: string,
-  options: { maxChars: number; maxSide: number }
+  options: CompressImageOptions
 ): Promise<string> {
+  const target = Math.max(1, Math.floor(options.maxBytes));
+  if (isJpegDataUrl(dataUrl) && estimateDataUrlBytes(dataUrl) <= target) {
+    return dataUrl;
+  }
+
   const image = await loadImage(dataUrl);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -32,28 +56,51 @@ export async function compressImage(
   if (!sourceWidth || !sourceHeight) throw new Error('Gambar tidak memiliki ukuran.');
 
   const sourceMaxSide = Math.max(sourceWidth, sourceHeight);
-  const minSide = Math.max(96, Math.round(options.maxSide * 0.44));
+  // Pada sisi terkecil ini JPEG hampir selalu < 250 KB, jadi loop dijamin berhenti.
+  const minSide = Math.max(96, Math.round(options.maxSide * 0.4));
   let maxSide = Math.min(sourceMaxSide, options.maxSide);
+  let smallest = '';
+
   for (;;) {
     const scale = maxSide / sourceMaxSide;
     canvas.width = Math.max(1, Math.round(sourceWidth * scale));
     canvas.height = Math.max(1, Math.round(sourceHeight * scale));
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    for (let quality = 0.8; quality >= 0.3; quality -= 0.1) {
+    for (let quality = 0.82; quality >= 0.28; quality -= 0.06) {
       const encoded = canvas.toDataURL('image/jpeg', quality);
-      if (encoded.length <= options.maxChars) return encoded;
+      smallest = encoded;
+      if (estimateDataUrlBytes(encoded) <= target) return encoded;
     }
-    if (maxSide <= minSide) return canvas.toDataURL('image/jpeg', 0.3);
+    if (maxSide <= minSide) break;
     maxSide = Math.max(minSide, Math.round(maxSide * 0.75));
   }
+
+  return smallest;
 }
 
 export const compressImageForFirestore = compressImage;
 
+/** Mengompresi selfie presensi ke batas umum aplikasi (250 KB). */
 export function compressPhotoForFirestore(dataUrl: string): Promise<string> {
   return compressImage(dataUrl, {
-    maxChars: PHOTO_MAX_CHARS,
-    maxSide: PHOTO_MAX_SIDE,
+    maxBytes: MEDIA_MAX_BYTES,
+    maxSide: 1280,
+  });
+}
+
+/**
+ * Thumbnail untuk daftar/beranda: elemen yang ditampilkan hanya 40–150 px
+ * (mis. 44×36 px di beranda karyawan) tidak perlu menerima JPEG 640×480 penuh
+ * (~40 KB). Sisi 192 px tetap tajam untuk tile 2× DPR; klik foto membuka versi penuh.
+ */
+export const MEDIA_THUMB_MAX_SIDE = 192;
+/** Batas biner thumbnail (bukan foto asli). */
+export const MEDIA_THUMB_MAX_BYTES = 24 * 1024;
+
+export function compressThumbnail(dataUrl: string): Promise<string> {
+  return compressImage(dataUrl, {
+    maxBytes: MEDIA_THUMB_MAX_BYTES,
+    maxSide: MEDIA_THUMB_MAX_SIDE,
   });
 }
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Camera, ClipboardList, FolderOpen, Home, Settings, Shield } from 'lucide-react';
+import { Camera, ClipboardList, FolderOpen, Home, Settings, Shield, Sparkles } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
 import type { MainTab } from '../types/hris';
 import { useSlidingIndicator } from './useSlidingIndicator';
@@ -66,6 +66,18 @@ export function BottomNav({ activeTab, onSelectTab, pendingCount, panelAccess }:
             id: 'hrd' as MainTab,
             label: panelLabel,
             icon: <Settings className="w-5 h-5" />,
+            activeColor: 'text-[#0B2453]',
+          },
+        ]
+      : []),
+    // Panel AI hanya untuk HRD/Admin (nav atas juga menyembunyikannya dari peran lain).
+    ...(role === 'hrd'
+      ? [
+          {
+            id: 'ai' as MainTab,
+            label: 'AI',
+            ariaLabel: 'Asisten AI HRD',
+            icon: <Sparkles className="w-5 h-5" />,
             activeColor: 'text-[#0B2453]',
           },
         ]

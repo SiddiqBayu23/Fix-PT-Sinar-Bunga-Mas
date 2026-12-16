@@ -1,0 +1,33 @@
+# Provisioning datasource PostgreSQL untuk Grafana (agregat HR, tanpa PII).
+#
+# Salin ke: /etc/grafana/provisioning/datasources/sbum-postgres.yml (self-host)
+# atau tempel manual di Grafana Cloud -> Connections -> Data sources -> PostgreSQL.
+#
+# Nilai ${...} diganti dari environment variable saat Grafana start.
+# Di Grafana Cloud, datasource harus dibuat lewat UI (provisioning file tidak berlaku),
+# gunakan tabel isian di grafana/README.md.
+#
+# PENTING: jangan memakai host direct `db.<ref>.supabase.co` — itu IPv6-only dan
+# akan gagal dari Grafana Cloud. Pakai shared pooler (Supavisor) di port 5432.
+# Username wajib berformat `grafana_ro.<project_ref>`.
+
+apiVersion: 1
+
+datasources:
+  - name: SBUM-Postgres
+    uid: sbum-pg
+    type: postgres
+    access: proxy
+    url: ${SBUM_PG_HOST}:${SBUM_PG_PORT}
+    database: postgres
+    user: ${SBUM_PG_USER}
+    secureJsonData:
+      password: ${SBUM_PG_PASSWORD}
+    jsonData:
+      sslmode: require
+      postgresVersion: 1500
+      timescaledb: false
+      maxOpenConns: 4
+      maxIdleConns: 2
+      connMaxLifetime: 14400
+    editable: true

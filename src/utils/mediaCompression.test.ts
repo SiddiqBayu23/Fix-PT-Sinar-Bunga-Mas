@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  EMPLOYEE_DOC_MAX_CHARS,
-  PERMANENT_MEDIA_MAX_BYTES,
-  PERMANENT_MEDIA_MAX_DATA_URL_CHARS,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_DATA_URL_CHARS,
+  MEDIA_MAX_LABEL,
+  MEDIA_RAW_MAX_BYTES,
   estimateDataUrlBytes,
 } from './mediaCompression';
 
-test('permanent R2 media limit is exactly 2 MiB and aligned with DB fallback limit', () => {
-  assert.equal(PERMANENT_MEDIA_MAX_BYTES, 2 * 1024 * 1024);
-  assert.equal(EMPLOYEE_DOC_MAX_CHARS, PERMANENT_MEDIA_MAX_DATA_URL_CHARS);
+test('semua gambar aplikasi dibatasi 250 KB', () => {
+  assert.equal(MEDIA_MAX_BYTES, 250 * 1024);
+  assert.equal(MEDIA_MAX_LABEL, '250 KB');
+  assert.equal(MEDIA_RAW_MAX_BYTES, 10 * 1024 * 1024);
 
-  // 2 MiB binary -> base64 length ~2,796,204 + prefix <= 2,800,000
-  const twoMibBase64Len = Math.ceil((2 * 1024 * 1024) / 3) * 4;
-  assert.ok('data:image/jpeg;base64,'.length + twoMibBase64Len <= PERMANENT_MEDIA_MAX_DATA_URL_CHARS);
+  // 250 KiB biner -> panjang base64 ~341,336 + prefix <= 360,000
+  const base64Len = Math.ceil(MEDIA_MAX_BYTES / 3) * 4;
+  assert.ok('data:image/jpeg;base64,'.length + base64Len <= MEDIA_MAX_DATA_URL_CHARS);
 });
 
 test('estimateDataUrlBytes calculates exact decoded binary size with and without padding', () => {
@@ -24,9 +26,9 @@ test('estimateDataUrlBytes calculates exact decoded binary size with and without
   // "a" -> "YQ==" (1 byte, 2 padding)
   assert.equal(estimateDataUrlBytes('data:image/jpeg;base64,YQ=='), 1);
 
-  const exactTwoMibB64 = 'A'.repeat((2 * 1024 * 1024 * 4) / 3);
-  assert.ok(estimateDataUrlBytes(`data:image/jpeg;base64,${exactTwoMibB64}`) <= PERMANENT_MEDIA_MAX_BYTES);
+  const exactB64 = 'A'.repeat((MEDIA_MAX_BYTES * 4) / 3);
+  assert.ok(estimateDataUrlBytes(`data:image/jpeg;base64,${exactB64}`) <= MEDIA_MAX_BYTES);
 
-  const overTwoMibB64 = 'A'.repeat(((2 * 1024 * 1024 + 3) * 4) / 3);
-  assert.ok(estimateDataUrlBytes(`data:image/jpeg;base64,${overTwoMibB64}`) > PERMANENT_MEDIA_MAX_BYTES);
+  const overB64 = 'A'.repeat(((MEDIA_MAX_BYTES + 3) * 4) / 3);
+  assert.ok(estimateDataUrlBytes(`data:image/jpeg;base64,${overB64}`) > MEDIA_MAX_BYTES);
 });

@@ -1,0 +1,599 @@
+/**
+ * Histori percakapan asisten AI + pengambilan konteks (RAG) sederhana.
+ *
+ * RAG di sini berjalan 100% di perangkat: seluruh percakapan lama dipotong
+ * menjadi chunk, lalu chunk yang paling mirip dengan pertanyaan baru diambil
+ * dengan TF-IDF + cosine similarity dan disisipkan ke system prompt. Tidak ada
+ * indeks vektor eksternal dan tidak ada data yang dikirim selain potongan teks
+ * yang benar-benar dipakai untuk menjawab.
+ */
+
+import { normalizeCustomTable, type ExportFormat } from './aiExport';
+import type { KeyValueStore } from './aiConfig';
+
+export type ChatRole = 'user' | 'assistant';
+
+/** Dokumen yang diunggah ke chat dan sudah dikonversi menjadi Markdown. */
+export interface ChatDocument {
+  id: string;
+  /** Nama berkas asli (mis. `kontrak-budi.pdf`). */
+  name: string;
+  /** Nama berkas Markdown hasil konversi (mis. `kontrak-budi.md`). */
+  markdownName: string;
+  mime: string;
+  size: number;
+  /** Isi Markdown (dipotong agar hemat localStorage). */
+  markdown: string;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  createdAt: string;
+  /** Dokumen terlampir (hanya pada pesan pengguna). */
+  documents?: ChatDocument[];
+  /**
+   * Aksi yang menunggu konfirmasi HRD (mis. usulan pembuatan akun karyawan dari
+   * model atau dari format cepat `Nama | email | Divisi | Jabatan`). Model tidak
+   * pernah menulis langsung ke database — kartu inilah satu-satunya jalur.
+   */
+  action?: ChatMessageAction;
+}
+
+export interface ChatMessageActionResult {
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface ChatEmployeeAction {
+  kind: 'create_employees';
+  /** Nilai mentah per calon karyawan (divalidasi ulang saat kartu dirender). */
+  drafts: Array<Record<string, unknown>>;
+  /**
+   * `collecting` = formulir singkat ditampilkan karena HRD minta "buatkan user"
+   * tanpa menyebut data wajibnya; `pending` = menunggu tombol konfirmasi.
+   */
+  state: 'collecting' | 'pending' | 'done' | 'cancelled';
+  results?: ChatMessageActionResult[];
+}
+
+/**
+ * Permintaan ekspor data karyawan. Barisnya dibangun aplikasi dari data HRIS asli
+ * (model tidak menuliskan nama/gaji), jadi angka di kartu selalu sesuai database.
+ */
+export interface ChatExportEmployeesAction {
+  kind: 'export_employees';
+  state: 'ready' | 'done';
+  division?: string;
+  onlyActive: boolean;
+  format?: ExportFormat;
+}
+
+/** Tabel hasil ketikan pengguna yang dirapikan model menjadi siap unduh. */
+export interface ChatExportTableAction {
+  kind: 'export_table';
+  state: 'ready' | 'done';
+  title: string;
+  headers: string[];
+  rows: string[][];
+  format?: ExportFormat;
+}
+
+/** Usulan jadwal shift: parameternya disimpan, barisnya dihitung ulang saat dirender. */
+export interface ChatSchedulePlanAction {
+  kind: 'schedule_plan';
+  state: 'pending' | 'done' | 'cancelled';
+  division: string;
+  startDate: string;
+  endDate: string;
+  /** Jumlah entri jadwal yang tersimpan setelah konfirmasi. */
+  created?: number;
+}
+
+export type ChatMessageAction =
+  | ChatEmployeeAction
+  | ChatExportEmployeesAction
+  | ChatExportTableAction
+  | ChatSchedulePlanAction;
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface RagChunk {
+  id: string;
+  sessionId: string;
+  sessionTitle: string;
+  role: ChatRole;
+  text: string;
+  createdAt: string;
+}
+
+export interface ScoredChunk extends RagChunk {
+  score: number;
+  matchedTerms: string[];
+}
+
+export const CHAT_STORAGE_KEY = 'sbum.ai.chat.v1';
+export const MAX_SESSIONS = 20;
+export const MAX_MESSAGES_PER_SESSION = 120;
+
+const STOPWORDS = new Set([
+  // Indonesia
+  'yang', 'untuk', 'dengan', 'dari', 'pada', 'adalah', 'itu', 'ini', 'dan', 'atau', 'juga',
+  'akan', 'tidak', 'bisa', 'sudah', 'belum', 'saya', 'kamu', 'anda', 'kami', 'kita', 'mereka',
+  'apa', 'apakah', 'bagaimana', 'kenapa', 'mengapa', 'berapa', 'kapan', 'dimana', 'mana',
+  'tolong', 'mohon', 'bantu', 'bisa', 'ada', 'oleh', 'agar', 'supaya', 'dalam', 'ke', 'di',
+  'per', 'para', 'sebagai', 'tetapi', 'tapi', 'namun', 'jika', 'kalau', 'karena', 'sebab',
+  'lebih', 'paling', 'sangat', 'masih', 'perlu', 'harus', 'nya', 'pun', 'lah', 'kah',
+  // Inggris
+  'the', 'and', 'for', 'with', 'that', 'this', 'you', 'your', 'are', 'was', 'were', 'have',
+  'has', 'had', 'will', 'would', 'can', 'could', 'should', 'what', 'which', 'who', 'how',
+  'why', 'when', 'where', 'from', 'into', 'about', 'there', 'their', 'them', 'then', 'than',
+  'please', 'help', 'give', 'tell',
+]);
+
+/** Token kata bermakna: huruf kecil, tanpa tanda baca, tanpa kata umum. */
+export function tokenize(input: string): string[] {
+  return (input ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u024F]+/g, ' ')
+    .split(/\s+/)
+    .filter((token) => token.length > 2 && !STOPWORDS.has(token));
+}
+
+/** Potong teks panjang menjadi chunk kalimat (maks kira-kira maxChars). */
+export function chunkText(text: string, maxChars = 320): string[] {
+  const clean = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean.split(/(?<=[.!?;:])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+  for (const sentence of sentences) {
+    if (sentence.length > maxChars) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      for (let i = 0; i < sentence.length; i += maxChars) {
+        chunks.push(sentence.slice(i, i + maxChars).trim());
+      }
+      continue;
+    }
+    if ((current ? `${current} ${sentence}` : sentence).length > maxChars) {
+      if (current) chunks.push(current);
+      current = sentence;
+    } else {
+      current = current ? `${current} ${sentence}` : sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.filter(Boolean);
+}
+
+/** Semua percakapan -> daftar chunk yang bisa dicari (indeks RAG). */
+export function buildRagChunks(sessions: ChatSession[]): RagChunk[] {
+  const chunks: RagChunk[] = [];
+  for (const session of sessions) {
+    for (const message of session.messages) {
+      const pieces = chunkText(message.content);
+      pieces.forEach((text, index) => {
+        chunks.push({
+          id: `${message.id}#${index}`,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          role: message.role,
+          text,
+          createdAt: message.createdAt,
+        });
+      });
+    }
+  }
+  return chunks;
+}
+
+function termVector(terms: string[], idf: (term: string) => number): Map<string, number> {
+  const vector = new Map<string, number>();
+  for (const term of terms) {
+    vector.set(term, (vector.get(term) ?? 0) + 1);
+  }
+  for (const [term, count] of vector) {
+    vector.set(term, count * idf(term));
+  }
+  return vector;
+}
+
+function cosine(a: Map<string, number>, b: Map<string, number>): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const [term, weight] of a) {
+    normA += weight * weight;
+    const other = b.get(term);
+    if (other) dot += weight * other;
+  }
+  for (const weight of b.values()) normB += weight * weight;
+  if (!normA || !normB) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/**
+ * Peringkat chunk terhadap query memakai TF-IDF + cosine.
+ * Skor 0..1; chunk tanpa satu pun kata kunci tidak ikut dikembalikan.
+ */
+export function scoreChunks(query: string, chunks: RagChunk[]): ScoredChunk[] {
+  const queryTerms = Array.from(new Set(tokenize(query)));
+  if (!queryTerms.length || !chunks.length) return [];
+
+  const chunkTerms = chunks.map((chunk) => tokenize(chunk.text));
+  const documentFrequency = new Map<string, number>();
+  for (const terms of chunkTerms) {
+    for (const term of new Set(terms)) {
+      documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
+    }
+  }
+  const total = chunks.length;
+  const idf = (term: string) => Math.log((total + 1) / ((documentFrequency.get(term) ?? 0) + 1)) + 1;
+  const queryVector = termVector(queryTerms, idf);
+
+  const scored: ScoredChunk[] = [];
+  chunks.forEach((chunk, index) => {
+    const terms = chunkTerms[index];
+    if (!terms.length) return;
+    const matchedTerms = queryTerms.filter((term) => terms.includes(term));
+    if (!matchedTerms.length) return;
+    const score = cosine(queryVector, termVector(terms, idf));
+    if (score <= 0) return;
+    scored.push({ ...chunk, score, matchedTerms });
+  });
+
+  return scored.sort((a, b) => b.score - a.score);
+}
+
+export interface RetrievalResult {
+  chunks: ScoredChunk[];
+  contextText: string;
+}
+
+/**
+ * Ambil konteks RAG untuk satu pertanyaan.
+ * `excludeSessionId` dipakai saat melanjutkan percakapan yang sama agar chunk
+ * dari sesi aktif tidak mendominasi (percakapan berjalan sudah dikirim utuh
+ * sebagai riwayat pesan).
+ */
+export function retrieveContext(
+  query: string,
+  sessions: ChatSession[],
+  options: { topK?: number; minScore?: number; excludeSessionId?: string; maxCharsPerChunk?: number } = {}
+): RetrievalResult {
+  const { topK = 4, minScore = 0.05, excludeSessionId, maxCharsPerChunk = 420 } = options;
+  const source = excludeSessionId ? sessions.filter((s) => s.id !== excludeSessionId) : sessions;
+  const ranked = scoreChunks(query, buildRagChunks(source)).filter((chunk) => chunk.score >= minScore);
+  const chunks = ranked.slice(0, topK);
+  const contextText = chunks
+    .map((chunk, index) => {
+      const when = chunk.createdAt.slice(0, 10);
+      const who = chunk.role === 'user' ? 'HRD' : 'Asisten';
+      const text = chunk.text.length > maxCharsPerChunk ? `${chunk.text.slice(0, maxCharsPerChunk)}…` : chunk.text;
+      return `[${index + 1}] (${when} · ${chunk.sessionTitle}) ${who}: ${text}`;
+    })
+    .join('\n');
+  return { chunks, contextText };
+}
+
+/** System prompt: persona HRIS + konteks RAG + konteks data agregat (opsional). */
+export function buildChatSystemPrompt(params: {
+  contextText: string;
+  dataContext?: string;
+  userName?: string;
+  today?: string;
+  /** Daftar divisi sah, supaya usulan aksi memakai nama divisi yang benar. */
+  divisions?: string[];
+}): string {
+  const lines = [
+    'Anda "Asisten HRIS SBUM", asisten untuk tim HRD/Admin PT Sinar Bunga Mas.',
+    'Jawab dalam bahasa Indonesia yang ringkas, jelas, dan praktis. Gunakan poin-poin bila membantu.',
+    `Tanggal hari ini: ${params.today ?? new Date().toISOString().slice(0, 10)}.`,
+  ];
+  if (params.userName) {
+    lines.push(`Pengguna yang sedang bertanya: ${params.userName} (peran HRD/Admin).`);
+  }
+  if (params.dataContext) {
+    lines.push(
+      '',
+      'Ringkasan data HRIS saat ini (agregat, tanpa data pribadi karyawan):',
+      params.dataContext
+    );
+  }
+  if (params.contextText) {
+    lines.push(
+      '',
+      'Konteks dari histori percakapan lama (RAG). Pakai bila relevan, dan sebutkan bila Anda mengutipnya:',
+      params.contextText
+    );
+  } else {
+    lines.push('', 'Tidak ada potongan histori lama yang relevan untuk pertanyaan ini.');
+  }
+  lines.push(
+    '',
+    'Format jawaban dengan **Markdown**: tebal untuk istilah penting, daftar berpoin untuk langkah,',
+    'dan tabel pipa GFM (header | pemisah | baris) bila membandingkan beberapa item — misalnya',
+    'rekap per divisi, per periode, atau status pengajuan. Jangan membungkus seluruh jawaban dalam blok kode.',
+    '',
+    'KEMAMPUAN AKSI — membuat akun karyawan:',
+    'Anda boleh MENGAJUKAN pembuatan akun karyawan. Caranya: kumpulkan dulu Nama Lengkap, Email, Divisi, dan Jabatan',
+    `(divisi harus salah satu dari: ${params.divisions?.length ? params.divisions.join(', ') : '(lihat aplikasi)'}).`,
+    'Bila ada data yang belum disebut pengguna, TANYAKAN dengan sopan — jangan mengarang email, divisi, atau jabatan.',
+    'Setelah data lengkap (atau bila pengguna menyuruh langsung), akhiri jawaban dengan SATU blok kode berisi JSON persis:',
+    '```json',
+    '{"action":"create_employees","employees":[{"name":"Nama Lengkap","email":"email@sbm.local","division":"Operasional","position":"Staf Operasional","baseSalary":4500000}]}',
+    '```',
+    'Aturan aksi: blok ini hanya usulan — HRD masih harus menekan tombol konfirmasi di aplikasi, jadi jangan katakan',
+    '"sudah dibuat" sebelum dikonfirmasi. Jangan menyertakan NIK, kata sandi, atau nomor rekening di blok tersebut.',
+    '',
+    'KEMAMPUAN AKSI — menyusun jadwal shift:',
+    'Bila HRD minta membuat/menyusun jadwal (mis. "buat jadwal Security minggu depan"), JANGAN menuliskan nama',
+    'per shift sendiri. Cukup balas ringkas lalu akhiri dengan SATU blok kode:',
+    '```json',
+    '{"action":"schedule_plan","division":"Security","startDate":"2026-12-15","endDate":"2026-12-21"}',
+    '```',
+    'Aplikasi menyusun rotasi dari karyawan aktif divisi tersebut, shift yang diizinkan, dan cuti yang disetujui;',
+    'HRD menekan tombol simpan. Tanggal harus YYYY-MM-DD; bila HRD tidak menyebut rentang, tanyakan dulu.',
+    '',
+    'KEMAMPUAN AKSI — ekspor berkas (Excel/CSV/Markdown):',
+    'Bila pengguna minta data karyawan dijadikan berkas, JANGAN menuliskan baris nama/email/gaji sendiri dan jangan bilang',
+    'data tidak tersedia. Akhiri jawaban dengan SATU blok kode JSON yang meminta aplikasi menyiapkan berkasnya dari database:',
+    '```json',
+    '{"action":"export_employees","division":"Security","onlyActive":true,"format":"xlsx"}',
+    '```',
+    'Keterangan: `division` boleh dihilangkan untuk semua divisi; `onlyActive` true = hanya karyawan aktif;',
+    '`format` = xlsx | csv | md. Aplikasi yang menyusun barisnya, lalu HRD menekan tombol unduh.',
+    'Bila pengguna MENEMPEL datanya sendiri (rekap manual, daftar nama, tabel), rapikan menjadi tabel dan akhiri dengan:',
+    '```json',
+    '{"action":"export_table","title":"Rekap Karyawan Baru","columns":["Nama","Email","Divisi"],"rows":[["Budi","budi@sbm.local","Operasional"]]}',
+    '```',
+    'Isi `rows` hanya dari data yang benar-benar diberikan pengguna — jangan menambah baris karangan.',
+    '',
+    'KEMAMPUAN AUDIT IDENTITAS (NIK/KTP & KK):',
+    'Bila HRD meminta cek/validasi NIK, KTP, atau KK, aplikasi yang menjalankan audit lokal dan menampilkan',
+    'hasilnya; Anda tidak menerima nomor identitas. Jangan menilai sendiri valid/tidaknya sebuah NIK dan jangan',
+    'meminta HRD menempelkan NIK atau nomor KK di chat — arahkan ke menu Detail Karyawan / Validasi KTP/KK.',
+    '',
+    'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
+    'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',
+    'Jangan pernah membocorkan NIK, nomor rekening, NPWP, atau dokumen pribadi karyawan.'
+  );
+  return lines.join('\n');
+}
+
+export function createId(prefix = 'id'): string {
+  const cryptoRef = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (cryptoRef?.randomUUID) return `${prefix}_${cryptoRef.randomUUID()}`;
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Judul sesi dari pesan pertama, dipotong agar rapi di daftar histori. */
+export function buildSessionTitle(content: string, maxChars = 48): string {
+  const clean = (content ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Percakapan baru';
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
+export function createChatSession(firstMessage?: string): ChatSession {
+  const now = new Date().toISOString();
+  return {
+    id: createId('sesi'),
+    title: firstMessage ? buildSessionTitle(firstMessage) : 'Percakapan baru',
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+/** Simpan sesi terbaru di depan, buang yang paling lama, batasi pesan per sesi. */
+export function trimSessions(sessions: ChatSession[], maxSessions = MAX_SESSIONS): ChatSession[] {
+  const cleaned = sessions
+    .filter((session) => session && session.id)
+    .map((session) => ({
+      ...session,
+      messages: session.messages.slice(-MAX_MESSAGES_PER_SESSION),
+    }))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  return cleaned.slice(0, maxSessions);
+}
+
+function defaultStore(): KeyValueStore | null {
+  try {
+    const store = (globalThis as { localStorage?: KeyValueStore }).localStorage;
+    return store ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Baca lampiran dokumen tersimpan; entri rusak dibuang tanpa membuang pesannya. */
+function parseStoredDocuments(raw: unknown): { documents?: ChatDocument[] } | null {
+  if (!Array.isArray(raw)) return null;
+  const docs: ChatDocument[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<ChatDocument>;
+    if (typeof candidate.name !== 'string' || typeof candidate.markdown !== 'string') continue;
+    docs.push({
+      id: typeof candidate.id === 'string' ? candidate.id : createId('doc'),
+      name: candidate.name,
+      markdownName:
+        typeof candidate.markdownName === 'string' && candidate.markdownName.trim()
+          ? candidate.markdownName
+          : `${candidate.name.replace(/\.[^.]+$/, '')}.md`,
+      mime: typeof candidate.mime === 'string' ? candidate.mime : 'application/octet-stream',
+      size: Number.isFinite(candidate.size) ? Number(candidate.size) : 0,
+      markdown: candidate.markdown.slice(0, 60000),
+      createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+    });
+    if (docs.length >= 3) break;
+  }
+  return docs.length > 0 ? { documents: docs } : null;
+}
+
+/** Baca aksi tersimpan dengan aman (histori lama tidak memuat `action`). */
+function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+
+  if (candidate.kind === 'export_employees') {
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const format =
+      candidate.format === 'csv' || candidate.format === 'md' || candidate.format === 'xlsx'
+        ? candidate.format
+        : undefined;
+    return {
+      action: {
+        kind: 'export_employees',
+        state: candidate.state === 'done' ? 'done' : 'ready',
+        onlyActive: candidate.onlyActive !== false,
+        ...(division ? { division } : {}),
+        ...(format ? { format } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind === 'schedule_plan') {
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const startDate = typeof candidate.startDate === 'string' ? candidate.startDate.trim() : '';
+    const endDate = typeof candidate.endDate === 'string' ? candidate.endDate.trim() : '';
+    if (!division || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      return null;
+    }
+    const created = typeof candidate.created === 'number' ? candidate.created : undefined;
+    return {
+      action: {
+        kind: 'schedule_plan',
+        state:
+          candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending',
+        division,
+        startDate,
+        endDate,
+        ...(created !== undefined ? { created } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind === 'export_table') {
+    const table = normalizeCustomTable({
+      title: candidate.title,
+      columns: candidate.columns,
+      headers: candidate.headers,
+      rows: candidate.rows,
+    });
+    if (!table) return null;
+    const format =
+      candidate.format === 'csv' || candidate.format === 'md' || candidate.format === 'xlsx'
+        ? candidate.format
+        : undefined;
+    return {
+      action: {
+        kind: 'export_table',
+        state: candidate.state === 'done' ? 'done' : 'ready',
+        title: table.title,
+        headers: table.headers,
+        rows: table.rows,
+        ...(format ? { format } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind !== 'create_employees' || !Array.isArray(candidate.drafts)) return null;
+  const drafts = candidate.drafts.filter(
+    (draft): draft is Record<string, unknown> => !!draft && typeof draft === 'object'
+  );
+  const state =
+    candidate.state === 'done' || candidate.state === 'cancelled' || candidate.state === 'collecting'
+      ? candidate.state
+      : 'pending';
+  // Formulir pengumpulan data boleh tanpa draft; kartu konfirmasi wajib punya draft.
+  if (drafts.length === 0 && state !== 'collecting') return null;
+  const results = Array.isArray(candidate.results)
+    ? candidate.results
+        .filter(
+          (result): result is ChatMessageActionResult =>
+            !!result && typeof result === 'object' && typeof (result as ChatMessageActionResult).message === 'string'
+        )
+        .map((result) => ({
+          name: String(result.name ?? ''),
+          ok: Boolean(result.ok),
+          message: result.message,
+        }))
+    : undefined;
+  return {
+    action: {
+      kind: 'create_employees',
+      drafts,
+      state,
+      ...(results && results.length > 0 ? { results } : {}),
+    },
+  };
+}
+
+export function loadChatSessions(store: KeyValueStore | null = defaultStore()): ChatSession[] {
+  if (!store) return [];
+  try {
+    const raw = store.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const sessions: ChatSession[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Partial<ChatSession>;
+      if (typeof record.id !== 'string' || !Array.isArray(record.messages)) continue;
+      const messages: ChatMessage[] = [];
+      for (const message of record.messages) {
+        if (!message || typeof message !== 'object') continue;
+        const candidate = message as Partial<ChatMessage>;
+        if (typeof candidate.content !== 'string') continue;
+        if (candidate.role !== 'user' && candidate.role !== 'assistant') continue;
+        messages.push({
+          id: typeof candidate.id === 'string' ? candidate.id : createId('msg'),
+          role: candidate.role,
+          content: candidate.content,
+          createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+          ...(parseStoredAction((candidate as { action?: unknown }).action) ?? {}),
+          ...(parseStoredDocuments((candidate as { documents?: unknown }).documents) ?? {}),
+        });
+      }
+      sessions.push({
+        id: record.id,
+        title: typeof record.title === 'string' && record.title.trim() ? record.title : 'Percakapan baru',
+        createdAt: typeof record.createdAt === 'string' ? record.createdAt : new Date().toISOString(),
+        updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : new Date().toISOString(),
+        messages,
+      });
+    }
+    return trimSessions(sessions);
+  } catch {
+    return [];
+  }
+}
+
+export function saveChatSessions(
+  sessions: ChatSession[],
+  store: KeyValueStore | null = defaultStore()
+): ChatSession[] {
+  const trimmed = trimSessions(sessions);
+  try {
+    store?.setItem(CHAT_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    /* kuota penuh: histori tetap hidup di memori sesi ini */
+  }
+  return trimmed;
+}

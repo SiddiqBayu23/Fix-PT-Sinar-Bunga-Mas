@@ -1,0 +1,20 @@
+{
+  "name": "monitoring-presensi-sbm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dashboard + skrip probe monitoring Presensi & HRIS PT Sinar Bunga Mas (tanpa dependensi npm).",
+  "scripts": {
+    "dev": "node scripts/serve.mjs",
+    "start": "node scripts/serve.mjs",
+    "probe": "node scripts/probe.mjs --append",
+    "probe:simulate": "node scripts/probe.mjs --simulate-failure=r2_cors_android_webview",
+    "alert:dry-run": "node scripts/telegram-alert.mjs --dry-run",
+    "loadtest": "node scripts/loadtest-50users.mjs",
+    "metrics": "node scripts/export-metrics.mjs",
+    "metrics:offline": "node scripts/export-metrics.mjs --no-db"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "pgsql-parser": "^18.4.9"
+  }
+}

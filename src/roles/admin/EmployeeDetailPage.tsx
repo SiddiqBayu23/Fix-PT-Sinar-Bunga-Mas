@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
   Copy,
   ExternalLink,
+  FileText,
   IdCard,
   ImagePlus,
   KeyRound,
+  Loader2,
   Save,
   Trash2,
   Upload,
@@ -14,15 +16,39 @@ import {
   UserX,
   Users,
   XCircle,
+  ZoomIn,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { ImageZoomModal } from '../../shared/ImageZoomModal';
 import { R2Image } from '../../shared/R2Image';
 import {
+  buildR2ObjectKey,
+  deleteFromR2,
+  fetchR2ObjectBlobUrl,
+  isR2ObjectKey,
+  isR2StorageConfigured,
+  uploadToR2,
+} from '../../utils/r2Storage';
+import {
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_DOC_KINDS,
+  EMPLOYEE_DOCUMENT_LABELS,
+  EMPLOYEE_DOCUMENT_SHORT_LABELS,
+  MAX_ATTACHMENT_LABEL,
+  attachmentContentType,
+  attachmentDisplayName,
+  formatFileSize,
+  isAttachmentDocumentKind,
+  sanitizeAttachmentFileName,
+  validateAttachmentFile,
+  type AttachmentDocumentKind,
+} from '../../utils/documentUpload';
+import {
   BOOTSTRAP_ADMIN_EMAIL,
-  EMPLOYEE_DOC_MAX_CHARS,
-  PERMANENT_MEDIA_MAX_BYTES,
-  PROFILE_PHOTO_MAX_CHARS,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_LABEL,
+  MEDIA_RAW_MAX_BYTES,
   compressImageForFirestore,
 } from '../../utils/mediaCompression';
 import { DeleteEmployeeModal } from './DeleteEmployeeModal';
@@ -61,8 +87,8 @@ import {
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 
-/** Batas unggahan berkas permanen (Foto Profil, KTP, KK): maksimal 2 MB. */
-const MAX_UPLOAD_BYTES = PERMANENT_MEDIA_MAX_BYTES;
+/** Batas berkas mentah yang masih boleh dipilih sebelum dikompresi otomatis ke 250 KB. */
+const MAX_UPLOAD_BYTES = MEDIA_RAW_MAX_BYTES;
 const DOC_IMAGE_MAX_SIDE = 1200;
 
 const BANK_SUGGESTIONS = ['BCA', 'BRI', 'BNI', 'Mandiri', 'BSI', 'CIMB Niaga', 'Permata', 'BTN'];
@@ -95,8 +121,6 @@ interface DetailForm {
   phone: string;
   address: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
 }
 
 /** Penanda operasi kepegawaian yang tersimpan langsung (menonaktifkan kontrolnya saat berjalan). */
@@ -134,8 +158,6 @@ function initialForm(employee: Employee): DetailForm {
     phone: employee.phone,
     address: employee.address,
     baseSalary: String(employee.baseSalary ?? 0),
-    positionAllowance: String(employee.positionAllowance ?? 0),
-    mealTransportAllowance: String(employee.mealTransportAllowance ?? 0),
   };
 }
 
@@ -154,7 +176,7 @@ function readImageFile(file: File): Promise<string> {
     return Promise.reject(new Error('Berkas harus berupa gambar (JPG atau PNG).'));
   }
   if (file.size > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new Error('Ukuran gambar maksimal 2 MB.'));
+    return Promise.reject(new Error('Ukuran berkas gambar maksimal 10 MB.'));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -165,7 +187,7 @@ function readImageFile(file: File): Promise<string> {
 }
 
 const inputClass =
-  'w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none';
+  'w-full h-10 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-[#0B2453] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed';
 const selectClass = `${inputClass} font-semibold`;
 
 function Field({
@@ -257,7 +279,12 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
   const [docNotes, setDocNotes] = useState<Record<EmployeeDocumentKind, string>>({
     ktp: '',
     kk: '',
+    ijazah: '',
+    sertifikat: '',
+    lainnya: '',
   });
+  /** Gambar dokumen yang sedang dibuka di viewer zoom layar penuh. */
+  const [zoomPreview, setZoomPreview] = useState<{ title: string; url: string } | null>(null);
   const [resetResult, setResetResult] = useState<{
     email: string;
     emailSent: boolean;
@@ -271,6 +298,9 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     setDocNotes({
       ktp: meta.ktp?.validationNotes ?? '',
       kk: meta.kk?.validationNotes ?? '',
+      ijazah: meta.ijazah?.validationNotes ?? '',
+      sertifikat: meta.sertifikat?.validationNotes ?? '',
+      lainnya: meta.lainnya?.validationNotes ?? '',
     });
   }, [employee.uid, employeeDocumentMeta]);
 
@@ -278,6 +308,14 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     setForm((prev) => ({ ...prev, [key]: value }));
 
   const documents = employeeDocuments[employee.uid] ?? {};
+  /** Unggah dokumen pendukung (PDF/Word/Excel) sedang berjalan untuk jenis ini. */
+  const [attachmentBusy, setAttachmentBusy] = useState<AttachmentDocumentKind | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentInputRefs: Record<AttachmentDocumentKind, React.RefObject<HTMLInputElement | null>> = {
+    ijazah: useRef<HTMLInputElement>(null),
+    sertifikat: useRef<HTMLInputElement>(null),
+    lainnya: useRef<HTMLInputElement>(null),
+  };
   const age = calculateAge(form.birthDate, wibNow.isoDate);
   // Total tanggungan yang dihitung pajak (anak + tanggungan lain, dibatasi 3).
   const dependentTotal = Math.min(
@@ -404,6 +442,15 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast('Akun Anda sendiri tidak bisa dinonaktifkan.');
       return;
     }
+    if (
+      !window.confirm(
+        employee.active
+          ? `Nonaktifkan ${employee.name}? Login & presensi langsung diblokir.`
+          : `Aktifkan kembali ${employee.name}?`
+      )
+    ) {
+      return;
+    }
     const nextState = !employee.active;
     void applyNow('active', async () => {
       const res = await toggleEmployeeActive(employee.uid, nextState);
@@ -455,6 +502,12 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
 
   const handleConfirmDelete = async () => {
     if (deleting) return;
+    // Penghapusan permanen hanya untuk user non-aktif; karyawan aktif harus
+    // dinonaktifkan dulu (mis. status berubah saat halaman ini terbuka).
+    if (employee.active) {
+      setDeleteError('Nonaktifkan karyawan ini dulu, lalu hapus dari tab User Nonaktif.');
+      return;
+    }
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -477,19 +530,23 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
 
   const handleUpload = async (target: 'photo' | EmployeeDocumentKind, file: File | undefined) => {
     if (!file || busyImage) return;
+    if (isAttachmentDocumentKind(target)) {
+      onShowToast('PDF/Word/Excel diunggah lewat kartu "Dokumen Pendukung (PDF / Word / Excel)".');
+      return;
+    }
     setBusyImage(target);
     try {
       const raw = await readImageFile(file);
       if (target === 'photo') {
         const dataUrl = await compressImageForFirestore(raw, {
-          maxChars: PROFILE_PHOTO_MAX_CHARS,
+          maxBytes: MEDIA_MAX_BYTES,
           maxSide: 640,
         });
         await updateEmployeeProfile(employee.uid, { photoUrl: dataUrl });
         onShowToast('Foto profil diperbarui.');
       } else {
         const dataUrl = await compressImageForFirestore(raw, {
-          maxChars: EMPLOYEE_DOC_MAX_CHARS,
+          maxBytes: MEDIA_MAX_BYTES,
           maxSide: DOC_IMAGE_MAX_SIDE,
         });
         await saveEmployeeDocument(employee.uid, target, dataUrl);
@@ -506,6 +563,16 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     if (busyImage) return;
     setBusyImage(target);
     try {
+      const labelDokumen =
+        target === 'photo' ? 'foto profil' : target === 'ktp' ? 'scan KTP' : 'scan KK';
+      if (
+        !window.confirm(
+          `Hapus ${labelDokumen} ${employee.name}? Dokumen yang dihapus tidak bisa dikembalikan; KTP/KK harus diunggah & divalidasi ulang sebelum presensi bisa dipakai.`
+        )
+      ) {
+        setBusyImage(null);
+        return;
+      }
       if (target === 'photo') {
         await updateEmployeeProfile(employee.uid, { photoUrl: '' });
         onShowToast('Foto profil dihapus.');
@@ -517,6 +584,91 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       onShowToast(friendlyError(err, 'Gagal menghapus gambar. Periksa koneksi lalu coba lagi.'));
     } finally {
       setBusyImage(null);
+    }
+  };
+
+  /** Unggah dokumen pendukung (PDF/Word/Excel/gambar) ke Cloudflare R2. */
+  const handleAttachmentUpload = async (kind: AttachmentDocumentKind, file: File | undefined) => {
+    if (!file || attachmentBusy) return;
+    setAttachmentError(null);
+    const check = validateAttachmentFile(file);
+    if (!check.ok) {
+      setAttachmentError(check.error ?? 'Berkas tidak valid.');
+      return;
+    }
+    if (!isR2StorageConfigured()) {
+      setAttachmentError(
+        'Unggah PDF/Word/Excel memerlukan Cloudflare R2 aktif (VITE_R2_GATEWAY_URL). Foto KTP/KK tetap bisa disimpan lokal.'
+      );
+      return;
+    }
+    setAttachmentBusy(kind);
+    try {
+      const key = buildR2ObjectKey(
+        'documents',
+        employee.uid,
+        `${kind}_${Date.now()}_${sanitizeAttachmentFileName(file.name)}`
+      );
+      const blob = new Blob([await file.arrayBuffer()], { type: attachmentContentType(file) });
+      const storedKey = await uploadToR2(blob, key);
+      const previous = documents[kind];
+      await saveEmployeeDocument(employee.uid, kind, storedKey);
+      if (isR2ObjectKey(previous) && previous !== storedKey) {
+        void deleteFromR2(previous as string);
+      }
+      onShowToast(
+        `${EMPLOYEE_DOCUMENT_SHORT_LABELS[kind]} tersimpan (${formatFileSize(file.size)}).`
+      );
+    } catch (err) {
+      setAttachmentError(
+        friendlyError(err, 'Gagal mengunggah dokumen. Periksa koneksi lalu coba lagi.')
+      );
+    } finally {
+      setAttachmentBusy(null);
+    }
+  };
+
+  /** Buka/unduh dokumen pendukung dari R2 lewat blob URL (aman, tidak membocorkan kunci). */
+  const handleAttachmentOpen = async (kind: AttachmentDocumentKind) => {
+    const key = documents[kind];
+    if (!key) return;
+    try {
+      if (isR2ObjectKey(key)) {
+        const url = await fetchR2ObjectBlobUrl(key);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = attachmentDisplayName(key);
+        link.target = '_blank';
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } else {
+        // Nilai lama berupa data URL (mis. gambar) — buka langsung.
+        window.open(key, '_blank', 'noopener');
+      }
+    } catch (err) {
+      setAttachmentError(friendlyError(err, 'Dokumen tidak bisa dibuka. Coba lagi.'));
+    }
+  };
+
+  const handleAttachmentDelete = async (kind: AttachmentDocumentKind) => {
+    if (attachmentBusy) return;
+    const label = EMPLOYEE_DOCUMENT_SHORT_LABELS[kind].toLowerCase();
+    if (!window.confirm(`Hapus ${label} milik ${employee.name}? Tindakan ini tidak bisa dibatalkan.`)) {
+      return;
+    }
+    setAttachmentBusy(kind);
+    setAttachmentError(null);
+    const key = documents[kind];
+    try {
+      await deleteEmployeeDocument(employee.uid, kind);
+      if (isR2ObjectKey(key)) void deleteFromR2(key as string);
+      onShowToast(`${EMPLOYEE_DOCUMENT_SHORT_LABELS[kind]} dihapus.`);
+    } catch (err) {
+      setAttachmentError(friendlyError(err, 'Gagal menghapus dokumen. Coba lagi.'));
+    } finally {
+      setAttachmentBusy(null);
     }
   };
 
@@ -622,15 +774,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
       return Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : 0;
     };
     const nextBase = parseMoney(form.baseSalary, 500_000_000);
-    const nextPositionAllowance = parseMoney(form.positionAllowance, 200_000_000);
-    const nextMealAllowance = parseMoney(form.mealTransportAllowance, 100_000_000);
     if (nextBase !== employee.baseSalary) next.baseSalary = nextBase;
-    if (nextPositionAllowance !== employee.positionAllowance) {
-      next.positionAllowance = nextPositionAllowance;
-    }
-    if (nextMealAllowance !== employee.mealTransportAllowance) {
-      next.mealTransportAllowance = nextMealAllowance;
-    }
     if (Object.keys(next).length === 0) {
       onShowToast('Tidak ada perubahan data untuk disimpan.');
       return;
@@ -694,11 +838,23 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </div>
         </div>
         {current ? (
-          <R2Image
-            src={current}
-            alt={title}
-            className="w-full h-40 object-contain rounded-lg bg-white border border-slate-200"
-          />
+          <button
+            type="button"
+            onClick={() => setZoomPreview({ title: `${title} — ${employee.name}`, url: current })}
+            title={`Perbesar ${title}`}
+            aria-label={`Perbesar ${title}`}
+            className="group/img relative block w-full cursor-zoom-in rounded-lg"
+          >
+            <R2Image
+              src={current}
+              alt={title}
+              className="w-full h-40 object-contain rounded-lg bg-white border border-slate-200 group-hover/img:border-[#0B2453]"
+            />
+            <span className="pointer-events-none absolute bottom-2 right-2 h-7 px-2.5 rounded-lg bg-[#0B2453]/85 group-hover/img:bg-[#0B2453] text-white text-[11px] font-bold inline-flex items-center gap-1">
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span>Perbesar</span>
+            </span>
+          </button>
         ) : (
           <div className="w-full h-24 rounded-lg border border-dashed border-slate-300 bg-white text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
             <ImagePlus className="w-4 h-4" />
@@ -898,19 +1054,25 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                   {employee.active ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
                   <span>{employee.active ? 'Nonaktifkan' : 'Aktifkan'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeleteError(null);
-                    setConfirmDeleteOpen(true);
-                  }}
-                  disabled={!deleteDecision.allowed || applying !== null || deleting}
-                  title={!deleteDecision.allowed ? deleteDecision.message : `Hapus permanen user ${employee.name}`}
-                  className="h-10 px-3 rounded-xl border border-rose-300/60 bg-rose-600/25 hover:bg-rose-600/40 text-xs font-bold text-rose-50 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Hapus User</span>
-                </button>
+                {!employee.active && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteError(null);
+                      setConfirmDeleteOpen(true);
+                    }}
+                    disabled={!deleteDecision.allowed || applying !== null || deleting}
+                    title={
+                      !deleteDecision.allowed
+                        ? deleteDecision.message
+                        : `Hapus permanen user ${employee.name}`
+                    }
+                    className="h-10 px-3 rounded-xl border border-rose-300/60 bg-rose-600/25 hover:bg-rose-600/40 text-xs font-bold text-rose-50 inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Hapus User</span>
+                  </button>
+                )}
               </>
             )}
             <button
@@ -1127,6 +1289,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               >
                 <select
                   id="detail-ptkp"
+                  disabled={!isHrdActor}
                   value={form.ptkpStatus}
                   onChange={(e) => setValue('ptkpStatus', e.target.value)}
                   className={selectClass}
@@ -1170,6 +1333,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               >
                 <select
                   id="detail-tax-status"
+                  disabled={!isHrdActor}
                   value={form.taxEmploymentStatus}
                   onChange={(e) => setValue('taxEmploymentStatus', e.target.value)}
                   className={selectClass}
@@ -1182,6 +1346,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-npwp" label="NPWP" hint="15 atau 16 digit angka.">
                 <input
                   id="detail-npwp"
+                  disabled={!isHrdActor}
                   type="text"
                   inputMode="numeric"
                   maxLength={16}
@@ -1235,6 +1400,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-marital" label="Status Pernikahan">
                 <select
                   id="detail-marital"
+                  disabled={!isHrdActor}
                   value={form.maritalStatus}
                   onChange={(e) => setValue('maritalStatus', e.target.value)}
                   className={selectClass}
@@ -1250,6 +1416,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-children" label="Jumlah Anak" hint="0 sampai 20. Kosongkan bila belum diisi HRD.">
                 <input
                   id="detail-children"
+                  disabled={!isHrdActor}
                   type="number"
                   min={0}
                   max={20}
@@ -1289,6 +1456,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-bank" label="Bank">
                 <input
                   id="detail-bank"
+                  disabled={!isHrdActor}
                   type="text"
                   maxLength={60}
                   list="detail-bank-options"
@@ -1306,6 +1474,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-account" label="Nomor Rekening">
                 <input
                   id="detail-account"
+                  disabled={!isHrdActor}
                   type="text"
                   inputMode="numeric"
                   maxLength={30}
@@ -1319,6 +1488,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               <Field id="detail-account-name" label="Atas Nama">
                 <input
                   id="detail-account-name"
+                  disabled={!isHrdActor}
                   type="text"
                   maxLength={100}
                   value={form.bankAccountName}
@@ -1356,7 +1526,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
 
           {isHrdActor && (
             <Section title="Kompensasi & Slip Gaji" hint="Disimpan lewat tombol Simpan Data">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <Field
                   id="detail-base-salary"
                   label="Gaji Pokok (Rp)"
@@ -1369,40 +1539,6 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                     value={formatThousands(form.baseSalary)}
                     onChange={(e) =>
                       setValue('baseSalary', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="detail-position-allowance"
-                  label="Tunjangan Jabatan (Rp)"
-                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-                >
-                  <input
-                    id="detail-position-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.positionAllowance)}
-                    onChange={(e) =>
-                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="detail-meal-allowance"
-                  label="Tunjangan Makan & Transport (Rp)"
-                  hint={formatRupiah(
-                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                  )}
-                >
-                  <input
-                    id="detail-meal-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.mealTransportAllowance)}
-                    onChange={(e) =>
-                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
                     }
                     className={`${inputClass} font-mono font-bold`}
                   />
@@ -1541,18 +1677,135 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
               {renderUploadRow(
                 'photo',
                 'Foto Profil',
-                'Tampil di kartu karyawan, maks. 2 MB.',
+                `Tampil di kartu karyawan, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
                 employee.photoUrl
               )}
-              {renderUploadRow('ktp', 'Scan KTP', 'Terbaca jelas, maks. 2 MB.', documents.ktp)}
-              {renderUploadRow('kk', 'Scan KK', 'Terbaca jelas, maks. 2 MB.', documents.kk)}
+              {renderUploadRow(
+                'ktp',
+                'Scan KTP',
+                `Terbaca jelas, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
+                documents.ktp
+              )}
+              {renderUploadRow(
+                'kk',
+                'Scan KK',
+                `Terbaca jelas, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
+                documents.kk
+              )}
             </div>
             <p className="text-[11px] leading-relaxed text-slate-500 rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-start gap-2">
               <IdCard className="w-4 h-4 shrink-0 mt-0.5 text-slate-400" />
               <span>
-                Gambar diperkecil &amp; dikompres otomatis di peramban (maks. 2 MB) sebelum disimpan
-                ke penyimpanan permanen. Hanya Admin HRD dan karyawan bersangkutan yang bisa
-                membuka dokumen ini.
+                Gambar diperkecil &amp; dikompres otomatis di peramban menjadi maks. {MEDIA_MAX_LABEL}{' '}
+                sebelum disimpan ke penyimpanan permanen. Hanya Admin HRD dan karyawan bersangkutan
+                yang bisa membuka dokumen ini.
+              </span>
+            </p>
+          </Section>
+
+          <Section title="Dokumen Pendukung (PDF / Word / Excel)" hint="Cloudflare R2">
+            <div className="space-y-3">
+              {ATTACHMENT_DOC_KINDS.map((kind) => {
+                const stored = documents[kind];
+                const busy = attachmentBusy === kind;
+                return (
+                  <div
+                    key={kind}
+                    className="rounded-2xl border border-slate-200 bg-white p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#0B2453]">
+                          {EMPLOYEE_DOCUMENT_LABELS[kind]}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          PDF, Word, Excel, atau gambar &middot; maks. {MAX_ATTACHMENT_LABEL}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                          stored
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-500'
+                        }`}
+                      >
+                        {stored ? 'Terunggah' : 'Belum ada'}
+                      </span>
+                    </div>
+
+                    {stored && (
+                      <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 truncate">
+                        <FileText className="w-3.5 h-3.5 text-[#C69214] shrink-0" />
+                        <span className="truncate">{attachmentDisplayName(stored)}</span>
+                      </p>
+                    )}
+
+                    <input
+                      ref={attachmentInputRefs[kind]}
+                      type="file"
+                      accept={ATTACHMENT_ACCEPT}
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        void handleAttachmentUpload(kind, file);
+                      }}
+                    />
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => attachmentInputRefs[kind].current?.click()}
+                        className="h-8 px-2.5 rounded-lg bg-[#0B2453] text-[#F3CA62] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {busy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        {busy ? 'Mengunggah…' : stored ? 'Ganti Berkas' : 'Unggah Berkas'}
+                      </button>
+                      {stored && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleAttachmentOpen(kind)}
+                            className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Buka / Unduh
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleAttachmentDelete(kind)}
+                            className="h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700 hover:bg-rose-100 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Hapus
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {attachmentError && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                {attachmentError}
+              </p>
+            )}
+
+            <p className="text-[11px] leading-relaxed text-slate-500 rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-start gap-2">
+              <FileText className="w-4 h-4 shrink-0 mt-0.5 text-slate-400" />
+              <span>
+                Berkas PDF, Word, dan Excel disimpan apa adanya di Cloudflare R2 (tanpa dikompres)
+                lalu diunduh kembali lewat tautan sementara. Tiga slot di atas menampung dokumen
+                pendukung; KTP/KK tetap berupa foto terkompresi.
               </span>
             </p>
           </Section>
@@ -1583,6 +1836,14 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
           </button>
         </div>
       </div>
+      {zoomPreview && (
+        <ImageZoomModal
+          src={zoomPreview.url}
+          title={zoomPreview.title}
+          alt={zoomPreview.title}
+          onClose={() => setZoomPreview(null)}
+        />
+      )}
       <DeleteEmployeeModal
         employee={confirmDeleteOpen ? employee : null}
         busy={deleting}

@@ -147,7 +147,7 @@ const TER_C: TerBracket[] = [
   { upTo: 12_050_000, rate: 0.02 },
   { upTo: 12_950_000, rate: 0.03 },
   { upTo: 14_150_000, rate: 0.04 },
-  { upTo: 15_500_000, rate: 0.05 },
+  { upTo: 15_550_000, rate: 0.05 },
   { upTo: 17_050_000, rate: 0.06 },
   { upTo: 19_500_000, rate: 0.07 },
   { upTo: 22_700_000, rate: 0.08 },
@@ -235,11 +235,9 @@ export function countDependents(
   return Math.min(3, Math.max(0, Math.trunc(total)));
 }
 
-/** Metode pemotongan PPh 21: pegawai tetap (atau status belum diisi) memakai TER; tidak tetap / bukan pegawai memakai Pasal 17. */
+/** Metode pemotongan PPh 21: hanya "bukan pegawai" yang memakai Pasal 17 (50% × bruto). */
 export function resolvePph21Method(emp: Pick<Employee, 'taxEmploymentStatus'>): Pph21Method {
-  return emp.taxEmploymentStatus === 'tidak_tetap' || emp.taxEmploymentStatus === 'bukan_pegawai'
-    ? 'pasal17'
-    : 'ter';
+  return emp.taxEmploymentStatus === 'bukan_pegawai' ? 'pasal17' : 'ter';
 }
 
 /**
@@ -270,6 +268,15 @@ const PASAL_17_BRACKETS: TerBracket[] = [
   { upTo: Infinity, rate: 0.35 },
 ];
 
+/** Biaya jabatan 5% dari bruto setahun, dibatasi Rp 500.000 per bulan masa kerja. */
+export const BIAYA_JABATAN_RATE = 0.05;
+export const BIAYA_JABATAN_MAX_PER_MONTH = 500_000;
+/** Tambahan PPh 21 bagi penerima penghasilan yang belum punya NPWP (Pasal 21 ayat 5a UU PPh). */
+export const NON_NPWP_SURCHARGE = 0.2;
+/** Bukan pegawai: dasar pengenaan = 50% dari penghasilan bruto (PMK 168/2023). */
+export const BUKAN_PEGAWAI_DPP_RATE = 0.5;
+
+
 /** PPh 21 setahun tarif Pasal 17 progresif dari Penghasilan Kena Pajak (PKP). */
 export function computeAnnualPph21Pasal17(pkp: number): number {
   let remaining = Math.max(0, Math.round(Number.isFinite(pkp) ? pkp : 0));
@@ -286,11 +293,60 @@ export function computeAnnualPph21Pasal17(pkp: number): number {
 }
 
 /**
+ * PPh 21 terutang satu tahun (masa pajak terakhir) dari angka setahun.
+ *
+ * Dipakai bersama oleh slip Desember (`calculatePayslip`) dan Kertas Kerja PPh 21
+ * supaya kedua tempat tidak pernah menghasilkan angka berbeda:
+ * biaya jabatan 5% (maks Rp 500.000/bulan masa kerja) → iuran JHT/JP karyawan →
+ * PTKP → PKP dibulatkan ke bawah ribuan → tarif Pasal 17 → surcaj 20% bila tanpa NPWP.
+ */
+export interface AnnualPph21Result {
+  brutoSetahun: number;
+  biayaJabatan: number;
+  nettoSetahun: number;
+  ptkpSetahun: number;
+  pkp: number;
+  /** PPh 21 setahun sebelum surcaj non-NPWP. */
+  pphSetahun: number;
+  /** PPh 21 setahun yang benar-benar dipakai (sudah termasuk surcaj bila tanpa NPWP). */
+  pphTerutang: number;
+  isNonNpwp: boolean;
+}
+
+export function computeAnnualPph21(params: {
+  brutoSetahun: number;
+  iuranJhtJpSetahun: number;
+  /** Jumlah bulan masa kerja dalam tahun pajak (dasar batas biaya jabatan). */
+  months: number;
+  ptkp: PtkpStatus;
+  hasNpwp: boolean;
+}): AnnualPph21Result {
+  const bruto = Math.max(0, Math.round(params.brutoSetahun));
+  const iuran = Math.max(0, Math.round(params.iuranJhtJpSetahun));
+  const months = Math.max(0, Math.round(params.months));
+  const biayaJabatan = Math.min(
+    Math.round(bruto * BIAYA_JABATAN_RATE),
+    BIAYA_JABATAN_MAX_PER_MONTH * months
+  );
+  const nettoSetahun = Math.max(0, bruto - biayaJabatan - iuran);
+  const ptkpSetahun = PTKP_ANNUAL[params.ptkp];
+  const pkp = Math.max(0, Math.floor(Math.max(0, nettoSetahun - ptkpSetahun) / 1000) * 1000);
+  const pphSetahun = computeAnnualPph21Pasal17(pkp);
+  const isNonNpwp = !params.hasNpwp;
+  const pphTerutang = isNonNpwp
+    ? Math.round(pphSetahun * (1 + NON_NPWP_SURCHARGE))
+    : pphSetahun;
+  return { brutoSetahun: bruto, biayaJabatan, nettoSetahun, ptkpSetahun, pkp, pphSetahun, pphTerutang, isNonNpwp };
+}
+
+/**
  * PPh 21 bulanan satu karyawan dari penghasilan bruto kena pajak bulan ini.
  *
- * Pegawai tetap memakai TER bulanan (PP 58/2023). Pegawai tidak tetap memakai tarif
- * Pasal 17: PKP disetahunkan (bruto × 12 − PTKP) lalu dibagi 12 — perkiraan setara
- * pemotongan bulanan; nilai ini perlu diverifikasi konsultan pajak per kasus.
+ * - Pegawai tetap & pegawai tidak tetap yang dibayar bulanan: TER bulanan (PP 58/2023).
+ * - Bukan pegawai: 50% × bruto × tarif Pasal 17 per masa pajak (PMK 168/2023).
+ *
+ * Penerima penghasilan yang belum punya NPWP dipotong 20% lebih tinggi
+ * (Pasal 21 ayat 5a UU PPh, PMK 168/2023).
  */
 export function computeEmployeeMonthlyPph21(
   emp: Pick<
@@ -301,15 +357,28 @@ export function computeEmployeeMonthlyPph21(
     | 'dependentsOthers'
     | 'ptkpScheme'
     | 'taxEmploymentStatus'
+    | 'npwpNumber'
   >,
   monthlyTaxableGross: number
 ): { method: Pph21Method; ptkp: PtkpStatus; category?: TerCategory; rate?: number; amount: number } {
   const ptkp = resolveEmployeePtkp(emp);
   const gross = Math.max(0, monthlyTaxableGross);
+  const nonNpwpMultiplier = emp.npwpNumber?.trim() ? 1 : 1.2;
   if (resolvePph21Method(emp) === 'pasal17') {
-    const pkp = Math.max(0, gross * 12 - PTKP_ANNUAL[ptkp]);
-    return { method: 'pasal17', ptkp, amount: computeAnnualPph21Pasal17(pkp) / 12 };
+    // Bukan pegawai: DPP = 50% bruto, tarif Pasal 17 per masa pajak (PMK 168/2023).
+    const dpp = Math.round(gross * BUKAN_PEGAWAI_DPP_RATE);
+    return {
+      method: 'pasal17',
+      ptkp,
+      amount: computeAnnualPph21Pasal17(dpp) * nonNpwpMultiplier,
+    };
   }
   const ter = computeMonthlyPph21(ptkp, gross);
-  return { method: 'ter', ptkp, category: ter.category, rate: ter.rate, amount: ter.amount };
+  return {
+    method: 'ter',
+    ptkp,
+    category: ter.category,
+    rate: ter.rate,
+    amount: ter.amount * nonNpwpMultiplier,
+  };
 }

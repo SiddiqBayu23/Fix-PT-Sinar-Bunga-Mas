@@ -18,6 +18,7 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import type {
   EmployeePeriodIncome,
   OvertimeRateMode,
+  PayrollPayout,
   PayrollPeriodMode,
   PayrollSettings,
   PeriodIncomeKind,
@@ -29,18 +30,23 @@ import {
   removePeriodIncome,
   savePeriodIncome,
 } from '../../utils/periodIncomeStore';
+import { loadPayrollPayouts } from '../../utils/payrollPayoutStore';
+import { usePayrollPayouts } from '../../shared/usePayrollPayout';
 import { EXCEL_MIME, buildPayrollRecapExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
   DEFAULT_ACUAN_GAJI_TEMPLATES,
   PAYOUT_STATUS_LABELS,
   buildOutsourcingPayrollPreset,
   buildRecentPayslipPeriods,
+  calculateEmployeeThr,
   calculatePayslip,
   formatRupiah,
   formatThousands,
   mergePayrollSettings,
+  resolveMonthlyAllowance,
   resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
+import { resolvePayrollPayoutState } from '../../utils/payrollPayout';
 import { AdminUserPayrollDetailPage } from './AdminUserPayrollDetailPage';
 
 /** Persen input (mis. "3,7") menjadi fraksi 0..1 untuk pengaturan payroll. */
@@ -54,6 +60,10 @@ const rupiahToNumber = (value: string) =>
 
 interface AdminPayrollPanelProps {
   onShowToast: (message: string) => void;
+  /** uid karyawan yang halaman detailnya langsung dibuka (mis. dari tab User Nonaktif). */
+  initialEmployeeUid?: string;
+  /** Filter status awal daftar slip; 'inactive' dipakai saat dibuka dari tab User Nonaktif. */
+  initialStatusFilter?: 'active' | 'all' | 'inactive';
 }
 
 /**
@@ -61,7 +71,11 @@ interface AdminPayrollPanelProps {
  * absen, kehadiran, lembur, potongan BPJS, dan total yang harus dibayarkan.
  * Klik salah satu user membuka halaman detail khusus user tersebut.
  */
-export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
+export function AdminPayrollPanel({
+  onShowToast,
+  initialEmployeeUid,
+  initialStatusFilter,
+}: AdminPayrollPanelProps) {
   const {
     employees,
     divisions,
@@ -73,12 +87,13 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     updatePayrollSettings,
     wibNow,
     currentUser,
+    leaves,
   } = useHris();
 
   const mergedSettings = useMemo(() => mergePayrollSettings(payrollSettings), [payrollSettings]);
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);
@@ -158,25 +173,76 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   // Penghasilan periodik (THR/bonus/insentif) periode terpilih, dibaca dari tabel
   // employee_period_incomes agar angka slip & Kertas Kerja PPh 21 memakai sumber yang sama.
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
+  /** 'error' = THR/bonus gagal dimuat; total & ekspor tidak boleh dipercaya. */
+  const [incomeLoad, setIncomeLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const {
+    payouts: payrollPayouts,
+    state: payoutLoad,
+    error: payoutError,
+    retry: retryPayout,
+  } = usePayrollPayouts(selectedPeriod.key);
   const [incomeUid, setIncomeUid] = useState('');
   const [incomeKind, setIncomeKind] = useState<PeriodIncomeKind>('THR');
   const [incomeAmount, setIncomeAmount] = useState('');
   const [incomeNote, setIncomeNote] = useState('');
+  const [thrRefDate, setThrRefDate] = useState(periodRange.endDate);
   const [savingIncome, setSavingIncome] = useState(false);
 
   useEffect(() => {
+    setThrRefDate(periodRange.endDate);
+  }, [periodRange.endDate]);
+
+  const selectedIncomeEmployee = useMemo(
+    () => employees.find((emp) => emp.uid === incomeUid) ?? null,
+    [employees, incomeUid]
+  );
+
+  const thrCalculation = useMemo(() => {
+    if (incomeKind !== 'THR' || !selectedIncomeEmployee) return null;
+    return calculateEmployeeThr(
+      selectedIncomeEmployee,
+      thrRefDate,
+      userPayrollConfigs[selectedIncomeEmployee.uid],
+      resolveMonthlyAllowance(selectedIncomeEmployee, payslipComponents)
+    );
+  }, [incomeKind, selectedIncomeEmployee, thrRefDate, userPayrollConfigs, payslipComponents]);
+
+  useEffect(() => {
+    if (incomeKind !== 'THR' || !thrCalculation) return;
+    setIncomeAmount(String(thrCalculation.amount));
+    setIncomeNote(thrCalculation.note);
+  }, [incomeKind, thrCalculation]);
+
+  useEffect(() => {
     let active = true;
+    setIncomeLoad('loading');
     loadPeriodIncomes(selectedPeriod.key)
       .then((rows) => {
-        if (active) setPeriodIncomes(rows);
+        if (active) {
+          setPeriodIncomes(rows);
+          setIncomeLoad('ready');
+        }
       })
       .catch(() => {
-        if (active) setPeriodIncomes([]);
+        if (active) {
+          setPeriodIncomes([]);
+          setIncomeLoad('error');
+        }
       });
     return () => {
       active = false;
     };
   }, [selectedPeriod.key]);
+
+  const payoutByUid = useMemo(
+    () =>
+      new Map(
+        payrollPayouts
+          .filter((row) => row.periodKey === selectedPeriod.key)
+          .map((row) => [row.uid, row])
+      ),
+    [payrollPayouts, selectedPeriod.key]
+  );
 
   const handleAddPeriodIncome = async () => {
     const amount = rupiahToNumber(incomeAmount);
@@ -190,7 +256,14 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     }
     setSavingIncome(true);
     try {
+      // Satu baris per karyawan+periode+jenis: klik dua kali memperbarui baris yang sama,
+      // bukan menambah THR/bonus kedua yang ikut dijumlahkan di slip.
+      const existingRow = periodIncomes.find(
+        (row) =>
+          row.uid === incomeUid && row.periodKey === selectedPeriod.key && row.kind === incomeKind
+      );
       const saved = await savePeriodIncome({
+        id: existingRow?.id,
         uid: incomeUid,
         periodKey: selectedPeriod.key,
         kind: incomeKind,
@@ -209,7 +282,63 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     }
   };
 
+  const handleGenerateBulkThr = async () => {
+    if (savingIncome) return;
+    const existingThrUids = new Set(
+      periodIncomes.filter((row) => row.kind === 'THR').map((row) => row.uid)
+    );
+    const targets = employees
+      .map((emp) => ({
+        emp,
+        thr: calculateEmployeeThr(
+          emp,
+          thrRefDate,
+          userPayrollConfigs[emp.uid],
+          resolveMonthlyAllowance(emp, payslipComponents)
+        ),
+      }))
+      .filter(
+        ({ emp, thr }) =>
+          thr.eligible && thr.amount > 0 && !existingThrUids.has(emp.uid)
+      );
+    if (targets.length === 0) {
+      onShowToast('Tidak ada karyawan aktif yang memenuhi syarat THR atau semua sudah terisi.');
+      return;
+    }
+    setSavingIncome(true);
+    try {
+      const added: EmployeePeriodIncome[] = [];
+      for (const { emp, thr } of targets) {
+        // Upsert berdasarkan baris yang sudah ada untuk uid+periode+jenis agar THR tidak dobel.
+        const existingRow = periodIncomes.find(
+          (row) =>
+            row.uid === emp.uid &&
+            row.periodKey === selectedPeriod.key &&
+            row.kind === 'THR'
+        );
+        const saved = await savePeriodIncome({
+          id: existingRow?.id,
+          uid: emp.uid,
+          periodKey: selectedPeriod.key,
+          kind: 'THR',
+          amount: thr.amount,
+          note: thr.note,
+          createdBy: currentUser?.name ?? '',
+        });
+        added.push(saved);
+      }
+      setPeriodIncomes((prev) => [...prev, ...added]);
+      onShowToast(
+        `THR otomatis dihitung berdasarkan masa kerja untuk ${added.length} karyawan aktif (${selectedPeriod.label}).`
+      );
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : 'Gagal menghitung THR massal.');
+    } finally {
+      setSavingIncome(false);
+    }
+  };
   const handleDeletePeriodIncome = async (id: string, label: string) => {
+    if (!window.confirm(`Hapus ${label}? Baris ini mengurangi bruto slip dan dasar PPh 21.`)) return;
     try {
       await removePeriodIncome(id);
       setPeriodIncomes((prev) => prev.filter((item) => item.id !== id));
@@ -259,6 +388,23 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   const handleSaveGlobalRules = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingGlobal) return;
+    // Field persen yang dikosongkan tidak boleh diam-diam menjadi 0% dan menghapus
+    // potongan BPJS seluruh karyawan.
+    const persenWajib: Array<[string, string]> = [
+      ['BPJS Kesehatan', globalBpjsKesPct],
+      ['JHT', globalJhtPct],
+      ['JP', globalJpPct],
+      ['BPJS Kes (perusahaan)', globalEmployerKesPct],
+      ['JHT (perusahaan)', globalEmployerJhtPct],
+      ['JP (perusahaan)', globalEmployerJpPct],
+      ['JKK', globalJkkPct],
+      ['JKM', globalJkmPct],
+    ];
+    const persenKosong = persenWajib.find(([, value]) => value.trim() === '');
+    if (persenKosong) {
+      onShowToast(`Tarif ${persenKosong[0]} masih kosong. Isi angkanya (0 bila memang tidak dipotong).`);
+      return;
+    }
     setSavingGlobal(true);
     const patch: Partial<PayrollSettings> = {
       periodMode,
@@ -306,6 +452,10 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
   };
 
   const handleApplyOutsourcingPreset = async () => {
+    const lanjut = window.confirm(
+      'Terapkan Standar Project Nexa? Preset ini MENGOSONGKAN tarif BPJS Kesehatan, JHT, JP, dan denda keterlambatan (menjadi 0%), serta mengubah mode periode dan hari kerja untuk SEMUA karyawan.'
+    );
+    if (!lanjut) return;
     const preset = buildOutsourcingPayrollPreset(mergedSettings);
     const res = await updatePayrollSettings(preset);
     if (!res.ok) {
@@ -343,8 +493,11 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
 
   const [search, setSearch] = useState('');
   const [divisionFilter, setDivisionFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | 'inactive'>('active');
-  const [selectedUid, setSelectedUid] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | 'inactive'>(
+    initialStatusFilter ?? 'active'
+  );
+  const [payoutFilter, setPayoutFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
+  const [selectedUid, setSelectedUid] = useState<string | null>(initialEmployeeUid ?? null);
 
   const selectedEmployee = selectedUid
     ? employees.find((emp) => emp.uid === selectedUid) ?? null
@@ -354,6 +507,10 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     const q = search.trim().toLowerCase();
     return employees
       .filter((emp) => {
+        // Karyawan yang belum bergabung pada periode ini tidak boleh masuk rekap:
+        // komponen tunjangan dibayar penuh, jadi barisnya tetap berisi uang
+        // (mis. Rp 1,3 juta) walau hari hadirnya 0 pada periode sebelum ia masuk.
+        if (emp.joinDate && emp.joinDate > periodRange.endDate) return false;
         if (statusFilter === 'active' && !emp.active) return false;
         if (statusFilter === 'inactive' && emp.active) return false;
         if (divisionFilter !== 'ALL' && emp.division !== divisionFilter) return false;
@@ -366,40 +523,75 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [employees, search, divisionFilter, statusFilter]);
+  }, [employees, search, divisionFilter, statusFilter, periodRange.endDate]);
 
-  const rowsWithSlip = useMemo(() => {
+  // Presensi dikelompokkan sekali per karyawan. Dulu seluruh 26 ribu baris
+  // dipindai ulang untuk tiap karyawan (54 slip × 26 ribu = panel beku ±5 detik).
+  const attendanceByUid = useMemo(() => {
+    const map = new Map<string, typeof attendance>();
+    for (const record of attendance) {
+      const uid = record.uid;
+      if (!uid) continue;
+      const bucket = map.get(uid);
+      if (bucket) bucket.push(record);
+      else map.set(uid, [record]);
+    }
+    return map;
+  }, [attendance]);
+
+  const allRowsWithSlip = useMemo(() => {
     return filteredEmployees.map((emp) => ({
       emp,
+      payout: payoutByUid.get(emp.uid) ?? null,
       slip: calculatePayslip(
         emp,
         selectedPeriod.key,
         selectedPeriod.label,
-        attendance,
+        attendanceByUid.get(emp.uid) ?? [],
         overtimes,
         payslipComponents,
         payrollSettings,
         userPayrollConfigs[emp.uid],
-        periodIncomes
+        periodIncomes,
+        leaves
       ),
     }));
   }, [
     filteredEmployees,
     selectedPeriod.key,
     selectedPeriod.label,
-    attendance,
+    attendanceByUid,
     overtimes,
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
     periodIncomes,
+    payoutByUid,
   ]);
 
+  const rowsWithSlip = useMemo(() => {
+    return allRowsWithSlip.filter(({ payout, slip }) => {
+      if (payoutLoad !== 'ready') return true;
+      if (payoutFilter === 'paid') return Boolean(payout);
+      if (payoutFilter === 'unpaid') {
+        return (
+          resolvePayrollPayoutState({
+            netPay: slip.netPay,
+            payoutStatus: slip.payoutStatus,
+            payout,
+          }) === 'unpaid'
+        );
+      }
+      return true;
+    });
+  }, [allRowsWithSlip, payoutFilter, payoutLoad]);
+
+  // Ringkasan selalu memakai seluruh karyawan yang lolos filter pencarian/
+  // divisi/status, bukan subset filter TF. Filter TF hanya mempersempit kartu.
   const totals = useMemo(() => {
-    return rowsWithSlip.reduce(
+    return allRowsWithSlip.reduce(
       (acc, { slip }) => {
-        acc.attendancePay +=
-          slip.earnedBasePay + slip.earnedPositionAllowance + slip.earnedMealAllowance;
+        acc.attendancePay += slip.earnedBasePay + slip.allowanceTotal;
         acc.overtimePay += slip.overtimePay;
         acc.deductions += slip.totalDeductions;
         acc.netPay += slip.netPay;
@@ -407,7 +599,13 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       },
       { attendancePay: 0, overtimePay: 0, deductions: 0, netPay: 0 }
     );
-  }, [rowsWithSlip]);
+  }, [allRowsWithSlip]);
+
+  const transferSummary = useMemo(() => {
+    if (payoutLoad !== 'ready') return null;
+    const paid = allRowsWithSlip.filter((row) => row.payout).length;
+    return { paid, total: allRowsWithSlip.length };
+  }, [allRowsWithSlip, payoutLoad]);
 
   if (selectedEmployee) {
     return (
@@ -420,9 +618,30 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
     );
   }
 
-  const handleExportRecap = () => {
+  const handleExportRecap = async () => {
+    if (payoutLoad !== 'ready') {
+      onShowToast(
+        payoutLoad === 'error'
+          ? 'Status transfer gagal dimuat. Muat ulang sebelum mengekspor rekap gaji.'
+          : 'Status transfer masih dimuat. Coba lagi sebentar lagi.'
+      );
+      return;
+    }
+    let freshPayouts: PayrollPayout[];
+    try {
+      // Baca ulang tepat sebelum ekspor supaya perubahan terakhir dari HRD lain
+      // tidak tertinggal walau event realtime belum sempat diterima.
+      freshPayouts = await loadPayrollPayouts(selectedPeriod.key, { fresh: true });
+    } catch (err) {
+      onShowToast(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat ulang status transfer sebelum ekspor.'
+      );
+      return;
+    }
     const xml = buildPayrollRecapExcel(
-      filteredEmployees,
+      rowsWithSlip.map((row) => row.emp),
       selectedPeriod.key,
       selectedPeriod.label,
       attendance,
@@ -430,7 +649,9 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
       payslipComponents,
       payrollSettings,
       userPayrollConfigs,
-      periodIncomes
+      periodIncomes,
+      freshPayouts,
+      leaves
     );
     downloadTextFile(`rekap-gaji-sbum-${selectedPeriod.key}.xls`, xml, EXCEL_MIME);
     onShowToast(
@@ -497,8 +718,16 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
             </button>
             <button
               type="button"
-              onClick={handleExportRecap}
-              className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#C69214] to-[#A6760B] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs hover:brightness-105 cursor-pointer"
+              onClick={() => void handleExportRecap()}
+              disabled={payoutLoad !== 'ready' || incomeLoad === 'error'}
+              title={
+                payoutLoad !== 'ready'
+                  ? 'Tunggu status transfer selesai dimuat'
+                  : incomeLoad === 'error'
+                    ? 'THR/bonus periode ini gagal dimuat — rekap tidak boleh diekspor'
+                    : 'Unduh rekap gaji periode ini'
+              }
+              className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#C69214] to-[#A6760B] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs hover:brightness-105 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4" />
               <span>Export Rekap Excel</span>
@@ -941,16 +1170,30 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                 Penghasilan Periodik — {selectedPeriod.label}
               </h3>
               <p className="text-[11px] text-slate-500">
-                THR, bonus, atau insentif di luar gaji bulanan. Menambah bruto bulan ini (dasar TER),
-                bruto setahun, dan PPh 21 pada slip gaji &amp; Kertas Kerja PPh 21.
+                THR otomatis dihitung dari lama masa kerja sejak tanggal bergabung (proporsional{' '}
+                <em>masa kerja / 12 bulan</em>, penuh 100% jika &ge; 12 bulan). Bonus &amp; insentif
+                diisi manual dan menambah bruto PPh 21 pada slip gaji.
               </p>
             </div>
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
-              {periodIncomes.length} baris
-            </span>
+            <div className="flex items-center gap-2">
+              {incomeKind === 'THR' && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateBulkThr()}
+                  disabled={savingIncome}
+                  className="h-8 px-3 rounded-xl border border-[#C69214] bg-[#FFFBEB] hover:bg-[#FCEEC5] text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#C69214]" />
+                  <span>Hitung THR Semua Aktif</span>
+                </button>
+              )}
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+                {periodIncomes.length} baris
+              </span>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
             <select
               aria-label="Karyawan penerima penghasilan periodik"
               value={incomeUid}
@@ -967,14 +1210,31 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
             <select
               aria-label="Jenis penghasilan periodik"
               value={incomeKind}
-              onChange={(e) => setIncomeKind(e.target.value as PeriodIncomeKind)}
+              onChange={(e) => {
+                const nextKind = e.target.value as PeriodIncomeKind;
+                setIncomeKind(nextKind);
+                if (nextKind !== 'THR') {
+                  setIncomeAmount('');
+                  setIncomeNote('');
+                }
+              }}
               className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-[#0B2453]"
             >
-              <option value="THR">THR</option>
+              <option value="THR">THR (Sesuai Masa Kerja)</option>
               <option value="BONUS">Bonus</option>
               <option value="INSENTIF">Insentif</option>
               <option value="LAIN">Lain-lain</option>
             </select>
+            {incomeKind === 'THR' && (
+              <input
+                type="date"
+                aria-label="Tanggal acuan masa kerja THR"
+                title="Tanggal acuan perhitungan masa kerja THR"
+                value={thrRefDate}
+                onChange={(e) => setThrRefDate(e.target.value || periodRange.endDate)}
+                className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-mono font-bold text-[#0B2453]"
+              />
+            )}
             <input
               type="text"
               inputMode="numeric"
@@ -991,7 +1251,9 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
               maxLength={300}
               value={incomeNote}
               onChange={(e) => setIncomeNote(e.target.value)}
-              className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs"
+              className={`h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs ${
+                incomeKind === 'THR' ? '' : 'lg:col-span-2'
+              }`}
             />
             <button
               type="button"
@@ -1004,6 +1266,28 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
             </button>
           </div>
 
+          {incomeKind === 'THR' && selectedIncomeEmployee && thrCalculation && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                thrCalculation.eligible
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50/70 text-amber-900'
+              }`}
+            >
+              <span>
+                <strong>{selectedIncomeEmployee.name}</strong> &bull; Masuk:{' '}
+                <strong className="font-mono">{selectedIncomeEmployee.joinDate}</strong> &bull;
+                Masa Kerja: <strong>{thrCalculation.tenureLabel}</strong> &bull; Dasar Upah (Gapok
+                + Tunj. Jabatan):{' '}
+                <strong className="font-mono">{formatRupiah(thrCalculation.monthlyWage)}</strong>
+              </span>
+              <span className="font-mono font-extrabold">
+                {thrCalculation.eligible
+                  ? `Estimasi THR: ${formatRupiah(thrCalculation.amount)} (${Math.round(thrCalculation.ratio * 100)}%)`
+                  : `THR: Rp 0 — ${thrCalculation.note}`}
+              </span>
+            </div>
+          )}
           {periodIncomes.length > 0 && (
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full min-w-[520px] text-left text-xs">
@@ -1057,6 +1341,14 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
           )}
         </section>
 
+        {(incomeLoad === 'error' || payoutLoad === 'error') && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-800">
+            {incomeLoad === 'error'
+              ? 'THR/bonus periode ini gagal dimuat, jadi total dan ekspor belum lengkap. Muat ulang halaman sebelum menandai transfer.'
+              : 'Status bukti transfer gagal dimuat. Ekspor rekap diblokir agar arsip tidak salah.'}
+          </div>
+        )}
+
         {/* Kartu Ringkasan */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-2xl bg-[#FFF8E6] border border-[#F3D88B] p-3.5 col-span-2 lg:col-span-1">
@@ -1067,7 +1359,19 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
               {formatRupiah(totals.netPay)}
             </div>
             <div className="text-[11px] text-[#9B710D]/80 mt-0.5">
-              Untuk {rowsWithSlip.length} karyawan
+              {payoutLoad === 'ready' && transferSummary ? (
+                <>
+                  Untuk {allRowsWithSlip.length} karyawan &bull;{' '}
+                  <strong className="text-emerald-800">{transferSummary.paid}</strong> sudah TF
+                  {payoutFilter !== 'all'
+                    ? ` • ${rowsWithSlip.length} ditampilkan`
+                    : ''}
+                </>
+              ) : payoutLoad === 'error' ? (
+                'Status transfer gagal dimuat'
+              ) : (
+                'Memuat status transfer...'
+              )}
             </div>
           </div>
 
@@ -1133,7 +1437,46 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
             <option value="all">Semua Status</option>
             <option value="inactive">Non-Aktif</option>
           </select>
+          <select
+            aria-label="Filter status transfer gaji"
+            value={payoutFilter}
+            onChange={(e) => setPayoutFilter(e.target.value as 'all' | 'paid' | 'unpaid')}
+            disabled={payoutLoad !== 'ready'}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#0B2453] disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <option value="all">Semua Transfer</option>
+            <option value="paid">Sudah TF</option>
+            <option value="unpaid">Belum TF</option>
+          </select>
         </div>
+
+        {payoutLoad !== 'ready' && (
+          <div
+            className={`mt-2 rounded-xl border px-3.5 py-2.5 text-[11px] font-semibold ${
+              payoutLoad === 'error'
+                ? 'border-rose-300 bg-rose-50 text-rose-900'
+                : 'border-slate-300 bg-slate-50 text-slate-700'
+            }`}
+          >
+            {payoutLoad === 'error'
+              ? 'Status transfer gaji gagal dimuat. Badge TF disembunyikan dan ekspor dinonaktifkan agar tidak salah.'
+              : 'Memuat status transfer gaji...'}
+            {payoutLoad === 'error' && (
+              <button
+                type="button"
+                onClick={retryPayout}
+                className="ml-2 h-7 px-2.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-100 text-rose-800 text-[10px] font-extrabold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            )}
+            {payoutLoad === 'error' && payoutError && (
+              <p className="mt-1.5 font-mono text-[10px] font-normal break-words">
+                {payoutError}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Daftar User — Klik Detail untuk Membuka Halaman Penggajian User */}
@@ -1143,7 +1486,7 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
         </section>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {rowsWithSlip.map(({ emp, slip }) => (
+          {rowsWithSlip.map(({ emp, slip, payout }) => (
             <button
               key={emp.uid}
               type="button"
@@ -1177,6 +1520,32 @@ export function AdminPayrollPanel({ onShowToast }: AdminPayrollPanelProps) {
                           {PAYOUT_STATUS_LABELS[slip.payoutStatus]}
                         </span>
                       )}
+                      {payoutLoad === 'ready' &&
+                        (() => {
+                          const transferState = resolvePayrollPayoutState({
+                            netPay: slip.netPay,
+                            payoutStatus: slip.payoutStatus,
+                            payout,
+                          });
+                          if (transferState === 'paid' && payout) {
+                            return (
+                              <span
+                                title={`Ditransfer ${payout.paidDate}${payout.transferRef ? ` • Ref ${payout.transferRef}` : ''}`}
+                                className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              >
+                                Sudah TF
+                              </span>
+                            );
+                          }
+                          if (transferState === 'unpaid') {
+                            return (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                Belum TF
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
                       {userPayrollConfigs[emp.uid]?.employerBpjsActive && (
                         <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                           BPJS Perush.

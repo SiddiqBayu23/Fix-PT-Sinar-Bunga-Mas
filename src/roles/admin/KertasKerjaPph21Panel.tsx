@@ -3,6 +3,7 @@ import { Calculator, ChevronDown, Download, Info, Search, ShieldAlert } from 'lu
 import type {
   AttendanceRecord,
   Employee,
+  LeaveRequest,
   OvertimeRequest,
   PayrollSettings,
   PayslipComponent,
@@ -11,13 +12,8 @@ import type {
   WibComponents,
 } from '../../types/hris';
 import { useHris } from '../../context/HrisContext';
-import { buildRecentPayslipPeriods, formatNominal, formatRupiah } from '../../utils/hrisLogic';
-import {
-  EXCEL_MIME,
-  buildKertasKerjaPph21Excel,
-  buildPph21GapExcel,
-  downloadTextFile,
-} from '../../utils/exportUtils';
+import { INDONESIAN_MONTHS, formatNominal, formatRupiah, percentLabel } from '../../utils/hrisLogic';
+import { EXCEL_MIME, buildPph21GapExcel, downloadTextFile } from '../../utils/exportUtils';
 import {
   APP_DATA_NOTES,
   APP_DATA_REQUIREMENTS,
@@ -31,10 +27,44 @@ import {
   type TerCategory,
 } from '../../utils/pph21';
 import {
+  CELL,
+  CELL_CENTER,
+  CELL_FROZEN,
+  CELL_FROZEN_NAME,
+  FOOT,
+  HEAD_CENTER,
+  HEAD_EDGE,
+  HEAD_FROZEN_NAME,
+  HEAD_FROZEN_NO,
+  HEAD_GROUP,
+  HEAD_LEFT,
+  HEAD_RIGHT,
+  ROW_TONE,
+  ROW_TONE_FORMER,
+  footCell,
+  moneyCell,
+} from './kertasKerjaTableStyles';
+import {
+  buildKertasKerjaBulananRows,
   buildKertasKerjaPph21Rows,
+  buildKertasKerjaTahunanRows,
+  summarizeKertasKerjaBulanan,
   summarizeKertasKerjaPph21,
+  summarizeKertasKerjaTahunan,
   type KertasKerjaPph21Row,
+  type KertasKerjaTahunanRow,
 } from '../../utils/pph21KertasKerja';
+import {
+  columnsForScope,
+  renderKertasKerjaExport,
+  type KertasKerjaExportRow,
+} from '../../utils/kertasKerjaExport';
+import {
+  KertasKerjaPph21ExportDialog,
+  type KertasKerjaExportConfig,
+  type KertasKerjaExportPeriod,
+} from './KertasKerjaPph21ExportDialog';
+import { AnnualRecapTable, MonthlyRecapTable } from './KertasKerjaPph21RecapTables';
 import { loadPeriodIncomes } from '../../utils/periodIncomeStore';
 import type { EmployeePeriodIncome } from '../../types/hris';
 
@@ -50,51 +80,40 @@ import type { EmployeePeriodIncome } from '../../types/hris';
 
 const ALL = 'SEMUA';
 
-function percentLabel(rate: number): string {
-  return `${String(Number((rate * 100).toFixed(4))).replace('.', ',')}%`;
+/** Penghasilan periodik 12 bulan satu tahun (kunci `YYYY-MM`) untuk rekap/ekspor setahun. */
+async function loadYearPeriodIncomes(year: number): Promise<Record<string, EmployeePeriodIncome[]>> {
+  const entries = await Promise.all(
+    INDONESIAN_MONTHS.map(async (_name, index) => {
+      const key = `${year}-${String(index + 1).padStart(2, '0')}`;
+      try {
+        return [key, await loadPeriodIncomes(key)] as const;
+      } catch {
+        return [key, [] as EmployeePeriodIncome[]] as const;
+      }
+    })
+  );
+  return Object.fromEntries(entries);
 }
 
-/* ---------------------------------------------------------------------------
- * Kelas tabel kertas kerja (19 kolom: kepala dua baris, kolom identitas dibekukan
- * saat digulir mendatar, baris total dibekukan di bawah saat digulir tegak).
- * ------------------------------------------------------------------------- */
-const HEAD_GROUP =
-  'pph21-sticky-group sticky top-0 z-20 h-8 border-b border-white/15 bg-[#0B2453] px-3 text-left text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#F4CE6A] whitespace-nowrap';
-const HEAD_BASE =
-  'sticky top-8 z-20 border-b border-white/15 bg-[#123163] px-3 py-2 align-bottom text-[10px] font-extrabold uppercase tracking-wide text-white';
-const HEAD_LEFT = `${HEAD_BASE} text-left whitespace-nowrap`;
-const HEAD_CENTER = `${HEAD_BASE} text-center whitespace-nowrap`;
-const HEAD_RIGHT = `${HEAD_BASE} text-right`;
-const HEAD_EDGE = 'border-l';
-/** Z di atas sel kepala lain supaya tetap menutup kolom yang bergeser saat digulir mendatar. */
-const HEAD_FROZEN_NO =
-  'sticky left-0 top-8 z-30 w-12 min-w-12 border-b border-white/15 bg-[#123163] px-3 py-2 align-bottom text-left text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap text-white';
-const HEAD_FROZEN_NAME =
-  'sticky left-12 top-8 z-30 min-w-[168px] border-b border-r border-white/15 bg-[#123163] px-3 py-2 align-bottom text-left text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap text-white shadow-[7px_0_9px_-9px_rgba(0,0,0,0.55)]';
-
-const ROW_TONE = 'odd:bg-white even:bg-[#F7FAFD] hover:bg-[#EFF5FE]';
-const CELL = 'border-b border-slate-100 px-3 py-2.5 align-middle text-slate-700';
-const CELL_CENTER = 'border-b border-slate-100 px-3 py-2.5 align-middle text-center';
-const CELL_FROZEN =
-  'sticky left-0 z-10 min-w-12 border-b border-slate-100 bg-inherit px-3 py-2.5 align-middle text-slate-500';
-const CELL_FROZEN_NAME =
-  'sticky left-12 z-10 border-b border-r border-slate-200 bg-inherit px-3 py-2.5 align-middle shadow-[7px_0_9px_-9px_rgba(15,23,42,0.6)]';
-
-const FOOT =
-  'pph21-sticky-foot sticky bottom-0 z-20 border-t-2 border-slate-300 bg-[#EEF3FA] px-3 py-3 align-middle whitespace-nowrap';
-
-/**
- * Sel nominal: rata kanan, font mono, satu baris. `tone` menambah ketebalan/warna;
- * `edge` menambah garis pemisah kelompok kolom di sisi kiri.
- */
-function moneyCell(tone: string, edge = false): string {
-  const border = edge ? 'border-l border-slate-200' : 'border-slate-100';
-  return `border-b ${border} px-3 py-2.5 align-middle text-right font-mono text-[11px] tabular-nums whitespace-nowrap ${tone}`;
-}
-
-/** Sel total (tfoot) yang mengikuti tinggi kolom nominal. */
-function footCell(tone: string, edge = false): string {
-  return `pph21-sticky-foot sticky bottom-0 z-20 border-t-2 ${edge ? 'border-l ' : ''}border-slate-300 bg-[#EEF3FA] px-3 py-3 align-middle text-right font-mono text-[11px] font-extrabold tabular-nums whitespace-nowrap ${tone}`;
+/** Filter bersama untuk ketiga tampilan (detail, rekap bulanan, rekap setahun). */
+function matchesRowFilters(
+  emp: Employee,
+  ptkp: PtkpStatus,
+  ter: TerCategory,
+  query: string,
+  terFilter: TerCategory | typeof ALL,
+  ptkpFilter: PtkpStatus | typeof ALL
+): boolean {
+  if (terFilter !== ALL && ter !== terFilter) return false;
+  if (ptkpFilter !== ALL && ptkp !== ptkpFilter) return false;
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return (
+    emp.name.toLowerCase().includes(needle) ||
+    emp.nik.toLowerCase().includes(needle) ||
+    emp.position.toLowerCase().includes(needle) ||
+    emp.division.toLowerCase().includes(needle)
+  );
 }
 
 const TER_CATEGORIES: TerCategory[] = ['TER A', 'TER B', 'TER C'];
@@ -107,6 +126,8 @@ export interface KertasKerjaPph21ViewProps {
   payrollSettings: PayrollSettings;
   userPayrollConfigs: Record<string, UserPayrollConfig>;
   wibNow: WibComponents;
+  /** Izin/cuti karyawan: cuti berbayar menambah hari dibayar pada baris PPh 21. */
+  leaves: LeaveRequest[];
 }
 
 /** Halaman HRD "Kertas Kerja PPh 21": perhitungan PPh 21 dari data aplikasi. */
@@ -119,6 +140,7 @@ export function KertasKerjaPph21Panel() {
     payrollSettings,
     userPayrollConfigs,
     wibNow,
+    leaves,
   } = useHris();
   return (
     <KertasKerjaPph21View
@@ -129,6 +151,7 @@ export function KertasKerjaPph21Panel() {
       payrollSettings={payrollSettings}
       userPayrollConfigs={userPayrollConfigs}
       wibNow={wibNow}
+      leaves={leaves}
     />
   );
 }
@@ -142,19 +165,42 @@ export function KertasKerjaPph21View({
   payrollSettings,
   userPayrollConfigs,
   wibNow,
+  leaves,
 }: KertasKerjaPph21ViewProps) {
+  /**
+   * Mode tampilan: rekap bulanan (format 1721), total setahun penuh, atau tabel
+   * detail lama (proyeksi setahun, BPJS rinci, take home).
+   */
+  const [viewMode, setViewMode] = useState<'bulanan' | 'tahunan' | 'detail'>('bulanan');
   const [search, setSearch] = useState('');
   const [terFilter, setTerFilter] = useState<TerCategory | typeof ALL>(ALL);
   const [ptkpFilter, setPtkpFilter] = useState<PtkpStatus | typeof ALL>(ALL);
   const [showReference, setShowReference] = useState(false);
   const [showDataCheck, setShowDataCheck] = useState(true);
 
-  const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
-    [wibNow.year, wibNow.month]
+  // Periode dipilih lewat tahun + tombol bulan, sehingga riwayat gaji beberapa
+  // tahun ke belakang tetap bisa dibuka tanpa daftar dropdown yang terbatas.
+  const [periodYear, setPeriodYear] = useState(wibNow.year);
+  const [periodMonth, setPeriodMonth] = useState(wibNow.month + 1);
+  const [yearInput, setYearInput] = useState(String(wibNow.year));
+  const period = useMemo(
+    () => ({
+      key: `${periodYear}-${String(periodMonth).padStart(2, '0')}`,
+      label: `${INDONESIAN_MONTHS[periodMonth - 1]} ${periodYear}`,
+    }),
+    [periodYear, periodMonth]
   );
-  const [periodKey, setPeriodKey] = useState(periods[0].key);
-  const period = periods.find((item) => item.key === periodKey) ?? periods[0];
+  const viewModes: Array<{ id: 'bulanan' | 'tahunan' | 'detail'; label: string; hint: string }> = [
+    { id: 'bulanan', label: 'Rekap Bulanan', hint: `Seluruh karyawan — ${period.label}` },
+    { id: 'tahunan', label: 'Total Setahun', hint: `Total 1 tahun penuh — ${periodYear}` },
+    { id: 'detail', label: 'Detail Proyeksi', hint: 'Tabel rinci + proyeksi setahun' },
+  ];
+
+  const handleYearInput = (raw: string) => {
+    setYearInput(raw);
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100) setPeriodYear(parsed);
+  };
   const [periodIncomes, setPeriodIncomes] = useState<EmployeePeriodIncome[]>([]);
 
   // Penghasilan periodik (THR/bonus/insentif) dimuat dari tabel employee_period_incomes
@@ -182,6 +228,7 @@ export function KertasKerjaPph21View({
         payslipComponents,
         payrollSettings,
         userPayrollConfigs,
+        leaves,
         periodIncomes,
         periodKey: period.key,
         periodLabel: period.label,
@@ -221,35 +268,208 @@ export function KertasKerjaPph21View({
       EXCEL_MIME
     );
 
-  const filteredRows = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (terFilter !== ALL && row.ter !== terFilter) return false;
-      if (ptkpFilter !== ALL && row.ptkp !== ptkpFilter) return false;
-      if (!query) return true;
-      return (
-        row.emp.name.toLowerCase().includes(query) ||
-        row.emp.nik.toLowerCase().includes(query) ||
-        row.emp.position.toLowerCase().includes(query) ||
-        row.emp.division.toLowerCase().includes(query)
-      );
-    });
-  }, [rows, search, terFilter, ptkpFilter]);
+  const filteredRows = useMemo(
+    () =>
+      rows.filter((row) =>
+        matchesRowFilters(row.emp, row.ptkp, row.ter, search, terFilter, ptkpFilter)
+      ),
+    [rows, search, terFilter, ptkpFilter]
+  );
 
   const totals = useMemo(() => summarizeKertasKerjaPph21(filteredRows), [filteredRows]);
 
-  const handleExportExcel = () => {
-    downloadTextFile(
-      `Kertas Kerja PPh 21 ${period.label}.xls`,
-      buildKertasKerjaPph21Excel(filteredRows, period.label),
-      EXCEL_MIME
+  // Penghasilan periodik 12 bulan dipakai rekap setahun (THR/bonus per bulan).
+  const [yearIncomes, setYearIncomes] = useState<Record<string, EmployeePeriodIncome[]>>({});
+  const [loadingYearIncomes, setLoadingYearIncomes] = useState(false);
+  useEffect(() => {
+    if (viewMode !== 'tahunan') return;
+    let active = true;
+    setLoadingYearIncomes(true);
+    void loadYearPeriodIncomes(periodYear)
+      .then((entries) => {
+        if (active) setYearIncomes(entries);
+      })
+      .finally(() => {
+        if (active) setLoadingYearIncomes(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [viewMode, periodYear]);
+
+  /** Rekap bulanan format 1721 untuk periode terpilih. */
+  const monthlyRows = useMemo(
+    () =>
+      viewMode !== 'bulanan'
+        ? []
+        : buildKertasKerjaBulananRows({
+            employees,
+            attendance,
+            overtimes,
+            payslipComponents,
+            payrollSettings,
+            userPayrollConfigs,
+        leaves,
+            periodIncomes,
+            periodKey: period.key,
+            periodLabel: period.label,
+          }).filter((row) =>
+            matchesRowFilters(row.emp, row.ptkp, row.ter, search, terFilter, ptkpFilter)
+          ),
+    [
+      viewMode,
+      employees,
+      attendance,
+      overtimes,
+      payslipComponents,
+      payrollSettings,
+      userPayrollConfigs,
+      periodIncomes,
+      period.key,
+      period.label,
+      search,
+      terFilter,
+      ptkpFilter,
+    ]
+  );
+  const monthlyTotals = useMemo(() => summarizeKertasKerjaBulanan(monthlyRows), [monthlyRows]);
+
+  /** Rekap total 1 tahun penuh (12 bulan) untuk tahun terpilih. */
+  const annualRows = useMemo(
+    () =>
+      viewMode !== 'tahunan'
+        ? []
+        : buildKertasKerjaTahunanRows({
+            employees,
+            attendance,
+            overtimes,
+            payslipComponents,
+            payrollSettings,
+            userPayrollConfigs,
+        leaves,
+            year: periodYear,
+            periodIncomesByPeriod: yearIncomes,
+          }).filter((row) =>
+            matchesRowFilters(row.emp, row.ptkp, row.ter, search, terFilter, ptkpFilter)
+          ),
+    [
+      viewMode,
+      employees,
+      attendance,
+      overtimes,
+      payslipComponents,
+      payrollSettings,
+      userPayrollConfigs,
+      periodYear,
+      yearIncomes,
+      search,
+      terFilter,
+      ptkpFilter,
+    ]
+  );
+  const annualTotals = useMemo(() => summarizeKertasKerjaTahunan(annualRows), [annualRows]);
+
+  /** Dialog ekspor: preset periode mengikuti tampilan yang sedang dibuka. */
+  const [exportPreset, setExportPreset] = useState<{
+    year: number;
+    period: KertasKerjaExportPeriod;
+  } | null>(null);
+
+  /**
+   * Susun baris ekspor (bulanan atau setahun) lalu unduh sebagai Excel/CSV sesuai
+   * centang di dialog. Cakupan "sesuai filter" memakai filter pencarian/PTKP/TER.
+   */
+  const handleExport = async (config: KertasKerjaExportConfig) => {
+    try {
+      await handleExportUnsafe(config);
+    } catch (err) {
+      window.alert(
+        err instanceof Error
+          ? `Ekspor gagal: ${err.message}`
+          : 'Ekspor gagal. Periksa koneksi lalu coba lagi.'
+      );
+    }
+  };
+
+  const handleExportUnsafe = async (config: KertasKerjaExportConfig) => {
+    const { year, period: exportPeriod, scope, format, columnIds, ptkpTerSummary } = config;
+    const periodKey =
+      exportPeriod.kind === 'year'
+        ? `${year}-12`
+        : `${year}-${String(exportPeriod.month).padStart(2, '0')}`;
+    const periodLabel =
+      exportPeriod.kind === 'year'
+        ? `Setahun ${year}`
+        : `${INDONESIAN_MONTHS[exportPeriod.month - 1]} ${year}`;
+
+    let monthlyIncomes: EmployeePeriodIncome[] = [];
+    let annualRowsOfYear: KertasKerjaTahunanRow[] | null = null;
+    if (exportPeriod.kind === 'year') {
+      const byPeriod =
+        year === periodYear && Object.keys(yearIncomes).length > 0
+          ? yearIncomes
+          : await loadYearPeriodIncomes(year);
+      monthlyIncomes = byPeriod[periodKey] ?? [];
+      annualRowsOfYear = buildKertasKerjaTahunanRows({
+        employees,
+        attendance,
+        overtimes,
+        payslipComponents,
+        payrollSettings,
+        userPayrollConfigs,
+        leaves,
+        year,
+        periodIncomesByPeriod: byPeriod,
+      });
+    } else {
+      monthlyIncomes = periodKey === period.key ? periodIncomes : await loadPeriodIncomes(periodKey);
+    }
+
+    const monthlyRowsOfPeriod = buildKertasKerjaPph21Rows({
+      employees,
+      attendance,
+      overtimes,
+      payslipComponents,
+      payrollSettings,
+      userPayrollConfigs,
+      periodIncomes: monthlyIncomes,
+      periodKey,
+      periodLabel,
+    });
+
+    const rows: KertasKerjaExportRow[] = monthlyRowsOfPeriod
+      .filter(
+        (row) =>
+          scope === 'all' ||
+          matchesRowFilters(row.emp, row.ptkp, row.ter, search, terFilter, ptkpFilter)
+      )
+      .map((row, index) => ({
+        no: index + 1,
+        emp: row.emp,
+        monthly: row,
+        annual: annualRowsOfYear?.find((item) => item.emp.uid === row.emp.uid) ?? null,
+      }));
+
+    const file = renderKertasKerjaExport(
+      rows,
+      columnsForScope(columnIds, exportPeriod.kind === 'year'),
+      {
+        title: 'Kertas Kerja PPh 21',
+        periodLabel,
+        scopeLabel: scope === 'filtered' ? 'Sesuai filter aktif' : 'Semua karyawan',
+        exportedAt: `${wibNow.fullIndonesianDate} ${wibNow.timeFull} WIB`,
+      },
+      format,
+      { ptkpTerSummary }
     );
+    downloadTextFile(file.filename, file.content, file.mimeType);
+    setExportPreset(null);
   };
 
   const summaryCards = [
     { label: 'Karyawan', value: `${filteredRows.length} orang`, hint: `Data aplikasi, periode ${period.label}` },
     { label: 'Total Gaji Pokok (acuan)', value: formatRupiah(totals.gajiPokokBulan), hint: 'Gaji pokok bulanan per karyawan' },
-    { label: 'Total Tunjangan (acuan)', value: formatRupiah(totals.tunjanganBulan), hint: 'Jabatan + makan & transport' },
+    { label: 'Total Tunjangan (acuan)', value: formatRupiah(totals.tunjanganBulan), hint: 'Komponen tunjangan (earning) bulan ini' },
     { label: 'Penghasilan Bruto (bulan)', value: formatRupiah(totals.brutoBulan), hint: 'Nilai slip periode ini, termasuk THR/bonus' },
     { label: 'Penghasilan Bruto (setahun)', value: formatRupiah(totals.brutoSetahun), hint: 'Penghasilan rutin x 12 + THR/bonus' },
     { label: 'Premi Pemberi Kerja (bulan)', value: formatRupiah(totals.premiPemberiKerjaBulan), hint: 'JKK/JKM/Kes perusahaan; menambah dasar pajak' },
@@ -281,12 +501,18 @@ export function KertasKerjaPph21View({
             </span>
             <button
               type="button"
-              onClick={handleExportExcel}
-              disabled={filteredRows.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2453] px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#123163] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              onClick={() =>
+                setExportPreset({
+                  year: periodYear,
+                  period:
+                    viewMode === 'tahunan' ? { kind: 'year' } : { kind: 'month', month: periodMonth },
+                })
+              }
+              title="Pilih format (Excel/CSV), periode, dan kolom yang diekspor"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2453] px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#123163] cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Ekspor Excel
+              Ekspor
             </button>
           </div>
         </div>
@@ -294,11 +520,13 @@ export function KertasKerjaPph21View({
           <Info className="w-4 h-4 shrink-0 text-slate-400" />
           <span>
             Seluruh angka dihitung dari data aplikasi saat halaman dibuka: Data Karyawan
-            (gaji pokok, tunjangan, PTKP), absensi dan lembur yang disetujui pada periode
-            terpilih, komponen slip per karyawan, serta pengaturan payroll. Rumusnya sama
+            (gaji pokok, PTKP), absensi dan lembur yang disetujui pada periode terpilih,
+            komponen tunjangan/potongan gaji, serta pengaturan payroll. Rumusnya sama
             dengan Slip Gaji, sehingga PPh 21 di sini identik dengan potongan pada slip
             periode yang sama. Gaji pokok dan tunjangan yang tampil adalah nilai acuan
-            bulanan; bruto mengikuti kehadiran aktual.
+            bulanan; bruto mengikuti kehadiran aktual. Karyawan yang sudah keluar
+            (nonaktif/resign) tetap tampil di baris paling bawah dengan latar merah muda
+            karena bukti potong tahun berjalan masih perlu dilaporkan.
           </span>
         </p>
       </section>
@@ -319,9 +547,82 @@ export function KertasKerjaPph21View({
         ))}
       </div>
 
+      {/* Pemilih periode: tahun + tombol 12 bulan */}
+      <section className="no-print rounded-3xl bg-white p-4 sm:p-5 shadow-xs border border-slate-200/80 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-[#0B2453]">Riwayat Gaji per Bulan</h3>
+            <p className="text-[11px] text-slate-500">
+              Isi tahun, lalu klik bulan: seluruh karyawan bulan itu tampil di satu halaman.
+              Tombol Ekspor mengunduh bulan terpilih (atau setahun penuh).
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-[11px] font-bold text-slate-600">
+            Tahun
+            <input
+              type="number"
+              inputMode="numeric"
+              min={2000}
+              max={2100}
+              step={1}
+              aria-label="Tahun kertas kerja PPh 21"
+              value={yearInput}
+              onChange={(e) => handleYearInput(e.target.value)}
+              onBlur={() => setYearInput(String(periodYear))}
+              className="h-9 w-24 rounded-xl border border-slate-200 bg-white px-3 text-sm font-mono font-extrabold text-[#0B2453] focus:border-[#0B2453] focus:outline-none"
+            />
+          </label>
+        </div>
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-12 gap-1.5">
+          {INDONESIAN_MONTHS.map((monthName, index) => {
+            const month = index + 1;
+            const active = month === periodMonth;
+            return (
+              <button
+                key={monthName}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setPeriodMonth(month)}
+                className={`h-9 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0B2453] border-[#0B2453] text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {monthName}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-slate-50 border border-slate-200 p-1.5">
+          {viewModes.map((mode) => {
+            const active = viewMode === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setViewMode(mode.id)}
+                title={mode.hint}
+                className={`h-9 rounded-xl px-3 text-[11px] font-extrabold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0B2453] text-white shadow-xs'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900'
+                }`}
+              >
+                {mode.label}
+              </button>
+            );
+          })}
+          <span className="ml-auto pr-1 text-[10px] text-slate-500">
+            {viewModes.find((mode) => mode.id === viewMode)?.hint}
+          </span>
+        </div>
+      </section>
+
       {/* Filter */}
       <section className="no-print rounded-3xl bg-white p-4 sm:p-5 shadow-xs border border-slate-200/80 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -362,22 +663,64 @@ export function KertasKerjaPph21View({
               </button>
             ))}
           </div>
-          <select
-            aria-label="Periode payroll"
-            value={period.key}
-            onChange={(e) => setPeriodKey(e.target.value)}
-            className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs sm:text-sm font-semibold text-slate-700 focus:border-[#0B2453] focus:outline-none"
-          >
-            {periods.map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.label}
-              </option>
-            ))}
-          </select>
         </div>
       </section>
 
-      {/* Tabel kertas kerja */}
+      {/* Rekap bulanan format 1721 */}
+      {viewMode === 'bulanan' && (
+        <section className="rounded-3xl bg-white shadow-xs border border-slate-200/80 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#0B2453]">
+                Rekap Gaji &amp; PPh 21 Bulanan — {period.label}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Seluruh karyawan pada periode terpilih. Gaji pokok &amp; total tunjangan adalah
+                nilai yang dibayarkan bulan ini; premi = JKK + JKM + Kesehatan pemberi kerja;
+                bruto = dasar PPh 21 (gaji + tunjangan + lembur/THR/bonus + premi).
+              </p>
+            </div>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+              {monthlyRows.length} baris
+            </span>
+          </div>
+          <MonthlyRecapTable
+            rows={monthlyRows}
+            totals={monthlyTotals}
+            periodLabel={period.label}
+          />
+        </section>
+      )}
+
+      {/* Rekap total 1 tahun penuh */}
+      {viewMode === 'tahunan' && (
+        <section className="rounded-3xl bg-white shadow-xs border border-slate-200/80 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#0B2453]">
+                Total Gaji &amp; PPh 21 Setahun Penuh — {periodYear}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Total 12 bulan per karyawan: gaji pokok, tunjangan, premi, THR/bonus, bruto,
+                biaya jabatan, iuran JHT/JP, PTKP, PKP, dan PPh Pasal 21 setahun (Desember =
+                setahun − Jan s.d. Nop). Kolom Desember menampilkan slip Desember {periodYear}.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {loadingYearIncomes && (
+                <span className="text-[10px] font-bold text-slate-500">Memuat THR/bonus…</span>
+              )}
+              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">
+                {annualRows.length} baris
+              </span>
+            </div>
+          </div>
+          <AnnualRecapTable rows={annualRows} totals={annualTotals} year={periodYear} />
+        </section>
+      )}
+
+      {/* Tabel kertas kerja (detail) */}
+      {viewMode === 'detail' && (
       <section className="rounded-3xl bg-white shadow-xs border border-slate-200/80 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -395,7 +738,7 @@ export function KertasKerjaPph21View({
             {filteredRows.length} baris
           </span>
         </div>
-        <div className="overflow-auto max-h-[70vh] print:max-h-none print:overflow-visible">
+        <div className="overflow-auto max-h-[calc(100dvh-9rem)] print:max-h-none print:overflow-visible">
           <table className="w-full min-w-[1720px] border-separate border-spacing-0 text-left text-xs print:min-w-0">
             <thead>
               <tr>
@@ -439,10 +782,17 @@ export function KertasKerjaPph21View({
             </thead>
             <tbody>
               {filteredRows.map((row) => (
-                <tr key={row.emp.uid} className={ROW_TONE}>
+                <tr key={row.emp.uid} className={row.isFormer ? ROW_TONE_FORMER : ROW_TONE}>
                   <td className={CELL_FROZEN}>{row.no}</td>
                   <td className={CELL_FROZEN_NAME}>
-                    <p className="font-bold text-[#0B2453] whitespace-nowrap">{row.emp.name}</p>
+                    <p className="font-bold text-[#0B2453] whitespace-nowrap">
+                      {row.emp.name}
+                      {row.isFormer && (
+                        <span className="ml-1 rounded-full bg-rose-100 px-1.5 py-px align-middle text-[9px] font-extrabold uppercase tracking-wide text-rose-700">
+                          Keluar
+                        </span>
+                      )}
+                    </p>
                     <p className="font-mono text-[10px] text-slate-400">{row.emp.nik || '—'}</p>
                   </td>
                   <td className={CELL}>
@@ -460,7 +810,7 @@ export function KertasKerjaPph21View({
                       className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
                         row.emp.active
                           ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-slate-100 text-slate-500'
+                          : 'bg-rose-100 text-rose-700'
                       }`}
                     >
                       {row.emp.active ? 'Aktif' : 'Nonaktif'}
@@ -543,6 +893,7 @@ export function KertasKerjaPph21View({
           </table>
         </div>
       </section>
+      )}
 
       {/* Kelengkapan data karyawan aplikasi */}
       <section className="no-print rounded-3xl bg-white shadow-xs border border-slate-200/80 overflow-hidden">
@@ -616,7 +967,7 @@ export function KertasKerjaPph21View({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#0B2453] hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Unduh Excel
+                  Unduh daftar
                 </button>
               </div>
               {dataCheck.rows.length === 0 ? (
@@ -780,6 +1131,17 @@ export function KertasKerjaPph21View({
           </div>
         )}
       </section>
+
+      {exportPreset && (
+        <KertasKerjaPph21ExportDialog
+          initial={exportPreset}
+          defaultYear={periodYear}
+          totalEmployees={employees.length}
+          filteredEmployees={filteredRows.length}
+          onDownload={(config) => void handleExport(config)}
+          onClose={() => setExportPreset(null)}
+        />
+      )}
     </div>
   );
 }

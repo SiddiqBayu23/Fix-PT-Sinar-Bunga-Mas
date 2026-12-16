@@ -110,45 +110,104 @@ export function getAuthResetPasswordUrl(): string {
   return 'http://localhost:5174/reset-password';
 }
 
-export function mapSupabaseAuthError(err: unknown): string {
-  const msg =
-    err instanceof Error
-      ? err.message
-      : typeof err === 'object' && err !== null && 'message' in err
-        ? String((err as { message: unknown }).message)
-        : '';
+function extractAuthErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
+    return err.message;
+  }
+  return '';
+}
+
+export type AuthErrorCode =
+  | 'invalid_credentials'
+  | 'email_not_confirmed'
+  | 'banned'
+  | 'email_rate_limit'
+  | 'rate_limited'
+  | 'otp_expired'
+  | 'already_registered'
+  | 'oauth_exchange'
+  | 'flow_state_used'
+  | 'network'
+  | 'unknown';
+
+/**
+ * Klasifikasi error Supabase Auth menjadi kode stabil untuk telemetry.
+ * Pesan pengguna tetap sama dengan mapSupabaseAuthError() (dipakai di banyak layar).
+ */
+export function classifySupabaseAuthError(err: unknown): {
+  code: AuthErrorCode;
+  message: string;
+} {
+  const msg = extractAuthErrorMessage(err);
   const lower = msg.toLowerCase();
-  if (lower.includes('invalid login credentials') || lower.includes('invalid_credentials')) {
-    return 'Email atau kata sandi salah.';
+
+  const rules: Array<[AuthErrorCode, string[], string]> = [
+    [
+      'invalid_credentials',
+      ['invalid login credentials', 'invalid_credentials'],
+      'Email atau kata sandi salah.',
+    ],
+    [
+      'email_not_confirmed',
+      ['email not confirmed'],
+      'Email akun Anda belum diverifikasi. Silakan periksa kotak masuk email Anda.',
+    ],
+    [
+      'banned',
+      ['user banned', 'banned'],
+      'Akun Anda sedang dinonaktifkan oleh Admin HRD.',
+    ],
+    [
+      'email_rate_limit',
+      ['email rate limit', 'over_email_send_rate_limit'],
+      'Batas kirim email Supabase tercapai (maks. 2 email/jam tanpa Custom SMTP). Tunggu beberapa saat atau minta tautan reset dari Admin HRD.',
+    ],
+    [
+      'rate_limited',
+      ['rate limit', 'too many requests'],
+      'Terlalu banyak percobaan login. Tunggu beberapa saat lalu coba lagi.',
+    ],
+    [
+      'otp_expired',
+      ['otp_expired', 'token has expired', 'invalid token'],
+      'Tautan reset kata sandi sudah kedaluwarsa atau pernah dipakai. Silakan minta tautan baru.',
+    ],
+    [
+      'already_registered',
+      ['already registered', 'already exists'],
+      'Email ini sudah terdaftar.',
+    ],
+    [
+      'oauth_exchange',
+      ['unable to exchange external code'],
+      'Gagal menukar kode OAuth Google di server Supabase. Periksa kecocokan Client ID & Client Secret Google pada Supabase Dashboard (Authentication -> Providers -> Google).',
+    ],
+    [
+      'flow_state_used',
+      ['flow_state_already_used', 'state has already been used'],
+      'Sesi login Google sudah kedaluwarsa atau sudah digunakan (hindari menekan Back/Refresh atau klik ganda saat redirect). Silakan klik Masuk dengan Google lagi.',
+    ],
+    [
+      'network',
+      ['network', 'failed to fetch'],
+      'Koneksi internet bermasalah. Tidak dapat terhubung ke server Supabase.',
+    ],
+  ];
+
+  for (const [code, needles, message] of rules) {
+    if (needles.some((needle) => lower.includes(needle))) {
+      return { code, message };
+    }
   }
-  if (lower.includes('email not confirmed')) {
-    return 'Email akun Anda belum diverifikasi. Silakan periksa kotak masuk email Anda.';
-  }
-  if (lower.includes('user banned') || lower.includes('banned')) {
-    return 'Akun Anda sedang dinonaktifkan oleh Admin HRD.';
-  }
-  if (lower.includes('email rate limit') || lower.includes('over_email_send_rate_limit')) {
-    return 'Batas kirim email Supabase tercapai (maks. 2 email/jam tanpa Custom SMTP). Tunggu beberapa saat atau minta tautan reset dari Admin HRD.';
-  }
-  if (lower.includes('rate limit') || lower.includes('too many requests')) {
-    return 'Terlalu banyak percobaan login. Tunggu beberapa saat lalu coba lagi.';
-  }
-  if (lower.includes('otp_expired') || lower.includes('token has expired') || lower.includes('invalid token')) {
-    return 'Tautan reset kata sandi sudah kedaluwarsa atau pernah dipakai. Silakan minta tautan baru.';
-  }
-  if (lower.includes('already registered') || lower.includes('already exists')) {
-    return 'Email ini sudah terdaftar.';
-  }
-  if (lower.includes('unable to exchange external code')) {
-    return 'Gagal menukar kode OAuth Google di server Supabase. Periksa kecocokan Client ID & Client Secret Google pada Supabase Dashboard (Authentication -> Providers -> Google).';
-  }
-  if (lower.includes('flow_state_already_used') || lower.includes('state has already been used')) {
-    return 'Sesi login Google sudah kedaluwarsa atau sudah digunakan (hindari menekan Back/Refresh atau klik ganda saat redirect). Silakan klik Masuk dengan Google lagi.';
-  }
-  if (lower.includes('network') || lower.includes('failed to fetch')) {
-    return 'Koneksi internet bermasalah. Tidak dapat terhubung ke server Supabase.';
-  }
-  return msg || 'Autentikasi gagal. Periksa email, kata sandi, dan koneksi Anda.';
+  return {
+    code: 'unknown',
+    message: msg || 'Autentikasi gagal. Periksa email, kata sandi, dan koneksi Anda.',
+  };
+}
+
+export function mapSupabaseAuthError(err: unknown): string {
+  return classifySupabaseAuthError(err).message;
 }
 
 function requireSupabase(): SupabaseClient {
@@ -288,6 +347,8 @@ export interface ServiceHealthResult {
   status: ServiceConnectionStatus;
   latencyMs?: number;
   detail: string;
+  /** Penjelasan tambahan mengapa koneksi gagal dan apa yang perlu diperiksa. */
+  hint?: string;
 }
 
 export async function checkSupabaseConnection(signal?: AbortSignal): Promise<ServiceHealthResult> {

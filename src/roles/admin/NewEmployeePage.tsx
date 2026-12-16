@@ -13,9 +13,9 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import {
-  EMPLOYEE_DOC_MAX_CHARS,
-  PERMANENT_MEDIA_MAX_BYTES,
-  PROFILE_PHOTO_MAX_CHARS,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_LABEL,
+  MEDIA_RAW_MAX_BYTES,
   compressImageForFirestore,
 } from '../../utils/mediaCompression';
 import {
@@ -47,7 +47,7 @@ import {
   sanitizeSixteenDigits,
 } from '../../utils/hrisLogic';
 
-const MAX_UPLOAD_BYTES = PERMANENT_MEDIA_MAX_BYTES;
+const MAX_UPLOAD_BYTES = MEDIA_RAW_MAX_BYTES;
 const DOC_IMAGE_MAX_SIDE = 1200;
 
 const BANK_SUGGESTIONS = ['BCA', 'BRI', 'BNI', 'Mandiri', 'BSI', 'CIMB Niaga', 'Permata', 'BTN'];
@@ -93,8 +93,6 @@ interface NewEmployeeForm {
   emergencyContactName: string;
   emergencyContactPhone: string;
   baseSalary: string;
-  positionAllowance: string;
-  mealTransportAllowance: string;
 }
 
 function readImageFile(file: File): Promise<string> {
@@ -102,7 +100,7 @@ function readImageFile(file: File): Promise<string> {
     return Promise.reject(new Error('Berkas harus berupa gambar (JPG atau PNG).'));
   }
   if (file.size > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new Error('Ukuran gambar maksimal 2 MB.'));
+    return Promise.reject(new Error('Ukuran berkas gambar maksimal 10 MB.'));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -232,8 +230,6 @@ export function NewEmployeePage({
     emergencyContactName: '',
     emergencyContactPhone: '',
     baseSalary: String(initialComp.baseSalary),
-    positionAllowance: String(initialComp.positionAllowance),
-    mealTransportAllowance: String(initialComp.mealTransportAllowance),
   }));
 
   const [errors, setErrors] = useState<Partial<Record<keyof NewEmployeeForm, string>>>({});
@@ -279,16 +275,23 @@ export function NewEmployeePage({
 
   const handleDivisionChange = (nextDivision: Division) => {
     const comp = getDivisionCompensationDefaults(nextDivision || 'HRD');
-    setForm((prev) => ({
-      ...prev,
-      division: nextDivision,
-      supervisorUid: '',
-      role: nextDivision === 'HRD' || prev.role !== 'hrd' ? prev.role : 'employee',
-      contractType: comp.contractType,
-      baseSalary: String(comp.baseSalary),
-      positionAllowance: String(comp.positionAllowance),
-      mealTransportAllowance: String(comp.mealTransportAllowance),
-    }));
+    setForm((prev) => {
+      // Jangan timpa gaji/kontrak yang sudah diketik HRD: nilai bawaan hanya dipakai
+      // bila field masih sama dengan bawaan divisi sebelumnya.
+      const previousDefault = getDivisionCompensationDefaults(prev.division || 'HRD');
+      const salaryUntouched =
+        !prev.baseSalary || prev.baseSalary === String(previousDefault.baseSalary);
+      const contractUntouched =
+        !prev.contractType || prev.contractType === previousDefault.contractType;
+      return {
+        ...prev,
+        division: nextDivision,
+        supervisorUid: '',
+        role: nextDivision === 'HRD' || prev.role !== 'hrd' ? prev.role : 'employee',
+        contractType: contractUntouched ? comp.contractType : prev.contractType,
+        baseSalary: salaryUntouched ? String(comp.baseSalary) : prev.baseSalary,
+      };
+    });
     setErrors((prev) => {
       const next = { ...prev };
       delete next.division;
@@ -303,14 +306,14 @@ export function NewEmployeePage({
       const raw = await readImageFile(file);
       if (target === 'photo') {
         const compressed = await compressImageForFirestore(raw, {
-          maxChars: PROFILE_PHOTO_MAX_CHARS,
+          maxBytes: MEDIA_MAX_BYTES,
           maxSide: 640,
         });
         setPhotoUrl(compressed);
         onShowToast('Foto profil siap disimpan.');
       } else {
         const compressed = await compressImageForFirestore(raw, {
-          maxChars: EMPLOYEE_DOC_MAX_CHARS,
+          maxBytes: MEDIA_MAX_BYTES,
           maxSide: DOC_IMAGE_MAX_SIDE,
         });
         if (target === 'ktp') {
@@ -442,8 +445,6 @@ export function NewEmployeePage({
         phone: form.phone.trim(),
         address: form.address.trim(),
         baseSalary: parseMoney(form.baseSalary, 500_000_000),
-        positionAllowance: parseMoney(form.positionAllowance, 200_000_000),
-        mealTransportAllowance: parseMoney(form.mealTransportAllowance, 100_000_000),
         photoUrl: photoUrl || undefined,
         fullNameKtp: form.fullNameKtp.trim(),
         ktpNumber: sanitizeSixteenDigits(form.ktpNumber),
@@ -1242,13 +1243,14 @@ export function NewEmployeePage({
           {isSupervisorMode ? (
             <Section title="Kompensasi &amp; Slip Gaji" hint="Dikelola Admin HRD">
               <p className="text-xs text-slate-600 leading-relaxed rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-                Komponen gaji pokok dan tunjangan otomatis memakai standar bawaan Divisi{' '}
-                <strong>{activeDivision}</strong> dan dapat disesuaikan kapan saja oleh Admin HRD.
+                Gaji pokok otomatis memakai standar bawaan Divisi{' '}
+                <strong>{activeDivision}</strong>. Tunjangan &amp; potongan khusus dikelola Admin HRD
+                lewat halaman penggajian karyawan.
               </p>
             </Section>
           ) : (
             <Section title="Kompensasi &amp; Slip Gaji" hint="Bawaan divisi, opsional">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <Field
                   id="new-base-salary"
                   label="Gaji Pokok (Rp)"
@@ -1265,44 +1267,6 @@ export function NewEmployeePage({
                     className={`${errors.baseSalary ? inputErrorClass : inputClass} font-mono font-bold`}
                   />
                 </Field>
-                <Field
-                  id="new-position-allowance"
-                  label="Tunjangan Jabatan (Rp)"
-                  required={false}
-                  hint={formatRupiah(Number(form.positionAllowance.replace(/[^0-9]/g, '') || 0))}
-                  error={errors.positionAllowance}
-                >
-                  <input
-                    id="new-position-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.positionAllowance)}
-                    onChange={(e) =>
-                      setValue('positionAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${errors.positionAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
-                  />
-                </Field>
-                <Field
-                  id="new-meal-allowance"
-                  label="Tunjangan Makan &amp; Transport (Rp)"
-                  required={false}
-                  hint={formatRupiah(
-                    Number(form.mealTransportAllowance.replace(/[^0-9]/g, '') || 0)
-                  )}
-                  error={errors.mealTransportAllowance}
-                >
-                  <input
-                    id="new-meal-allowance"
-                    type="text"
-                    inputMode="numeric"
-                    value={formatThousands(form.mealTransportAllowance)}
-                    onChange={(e) =>
-                      setValue('mealTransportAllowance', e.target.value.replace(/[^0-9]/g, ''))
-                    }
-                    className={`${errors.mealTransportAllowance ? inputErrorClass : inputClass} font-mono font-bold`}
-                  />
-                </Field>
               </div>
             </Section>
           )}
@@ -1314,21 +1278,21 @@ export function NewEmployeePage({
               {renderOptionalUpload(
                 'photo',
                 'Foto Profil',
-                'Tampil di kartu karyawan, maks. 2 MB.',
+                `Tampil di kartu karyawan, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
                 photoUrl,
                 () => setPhotoUrl('')
               )}
               {renderOptionalUpload(
                 'ktp',
                 'Scan KTP',
-                'Terbaca jelas, maks. 2 MB.',
+                `Terbaca jelas, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
                 ktpDocUrl,
                 () => setKtpDocUrl('')
               )}
               {renderOptionalUpload(
                 'kk',
                 'Scan KK',
-                'Terbaca jelas, maks. 2 MB.',
+                `Terbaca jelas, otomatis dikompres (maks. ${MEDIA_MAX_LABEL}).`,
                 kkDocUrl,
                 () => setKkDocUrl('')
               )}

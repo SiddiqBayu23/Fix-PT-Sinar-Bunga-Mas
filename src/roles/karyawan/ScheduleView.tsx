@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   ArrowLeftRight,
   CalendarDays,
@@ -22,9 +22,10 @@ import {
 
 interface ScheduleViewProps {
   onOpenShiftSwap: (sub: SubmissionSubTab) => void;
+  focusDate?: string | null;
 }
 
-export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
+export function ScheduleView({ onOpenShiftSwap, focusDate }: ScheduleViewProps) {
   const {
     currentUser,
     employees,
@@ -41,6 +42,8 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
   const mySchedules = schedules
     .filter((s) => s.uid === currentUser.uid)
     .sort((a, b) => b.date.localeCompare(a.date));
+  const focusRef = useRef<HTMLDivElement | null>(null);
+  const focusCardPresent = Boolean(focusDate && mySchedules.some((item) => item.date === focusDate));
   const todaySchedule = todayAttendanceAvailability?.todaySchedule ?? null;
   const todayShiftCode = todaySchedule?.shiftCode ?? currentUser.shiftCode;
   const currentShift = todayAttendanceAvailability?.shiftTemplate ?? null;
@@ -54,6 +57,12 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
   const canSwapShift = isDivisionShiftSwapAllowed(currentUser.division);
 
   // Informasi siapa saja rekan jaga & petugas backup hari ini (Requirement 14)
+  useEffect(() => {
+    if (focusDate && focusCardPresent && focusRef.current) {
+      focusRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [focusDate, focusCardPresent]);
+
   const todayDutyInfo = useMemo(() => {
     return getStaffDutyInfo({
       uid: currentUser.uid,
@@ -225,7 +234,14 @@ export function ScheduleView({ onOpenShiftSwap }: ScheduleViewProps) {
                 return (
                   <div
                     key={sch.id}
-                    className="rounded-2xl border border-slate-200/80 bg-[#F9FBFE] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    ref={sch.date === focusDate ? focusRef : undefined}
+                    data-schedule-date={sch.date}
+                    data-focused={sch.date === focusDate ? 'true' : undefined}
+                    className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      sch.date === focusDate
+                        ? 'border-[#C69214] bg-[#FFFBEB] ring-2 ring-[#C69214]/30'
+                        : 'border-slate-200/80 bg-[#F9FBFE]'
+                    }`}
                   >
                     <div className="space-y-2 flex-1">
                       <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">

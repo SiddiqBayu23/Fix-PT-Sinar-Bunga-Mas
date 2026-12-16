@@ -18,10 +18,21 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
+import {
+  DISMISSED_STORAGE_PREFIX,
+  DISMISS_TTL_MS,
+  SHOW_EMPTY_NOTIFICATION_PANEL_KEY,
+  SNOOZE_TTL_MS,
+  decideAttendanceReminder,
+  decideLeaveQuotaNotice,
+  pruneDismissed,
+  shouldRenderNotificationPanel,
+} from './notificationPanelRules';
 import { checkSupabaseConnection, type ServiceHealthResult } from '../supabase';
 import { checkR2Connection } from '../utils/r2Storage';
 import {
   buildContractNotifications,
+  checkLeaveBackupCoverage,
   checkScheduleGaps,
   contractRemainingDays,
   evaluateEmployeeDocumentVerification,
@@ -51,6 +62,34 @@ interface NotificationItem {
   actionLabel?: string;
   onAction?: () => void;
   dismissible?: boolean;
+}
+
+/** Urutan tampil: error dulu, lalu warning, info, terakhir laporan sukses. */
+const SEVERITY_RANK: Record<NotificationItem['severity'], number> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+  success: 3,
+};
+
+function readDismissed(uid: string): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(`${DISMISSED_STORAGE_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return pruneDismissed(parsed, Date.now());
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissed(uid: string, entries: Record<string, number>) {
+  try {
+    window.localStorage.setItem(`${DISMISSED_STORAGE_PREFIX}${uid}`, JSON.stringify(entries));
+  } catch {
+    // localStorage penuh/diblokir: notifikasi tetap tampil pada sesi ini.
+  }
 }
 
 export function HomeNotificationPanel({
@@ -85,11 +124,21 @@ export function HomeNotificationPanel({
   } = useHris();
 
   const [filter, setFilter] = useState<NotificationFilter>('ALL');
+  const [category, setCategory] = useState<'ALL' | NotificationItem['category']>('ALL');
   const [expanded, setExpanded] = useState(false);
-  const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
+  const [dismissedIds, setDismissedIds] = useState<Record<string, number>>(() =>
+    currentUser?.uid ? readDismissed(currentUser.uid) : {}
+  );
 
   const isHrdAdmin = currentUser?.role === 'hrd';
   const currentUid = currentUser?.uid ?? '';
+  /** Reset daftar sembunyikan saat akun berganti tanpa perlu menulis ulang storage akun lain. */
+  const dismissedUidRef = useRef(currentUid);
+  useEffect(() => {
+    if (currentUid === dismissedUidRef.current) return;
+    dismissedUidRef.current = currentUid;
+    setDismissedIds(currentUid ? readDismissed(currentUid) : {});
+  }, [currentUid]);
   const [checkingCloud, setCheckingCloud] = useState(false);
   const [supabaseHealth, setSupabaseHealth] = useState<ServiceHealthResult | null>(null);
   const [r2Health, setR2Health] = useState<ServiceHealthResult | null>(null);
@@ -133,13 +182,21 @@ export function HomeNotificationPanel({
         incompleteDocs: 0,
         pendingApprovals: 0,
         pendingAttendance: 0,
-        expiringContracts: 0,
+        contractCritical: 0,
+        contractSoon: 0,
+        contractWatch: 0,
         unsignedContracts: 0,
+        overtimeReadyHrd: 0,
+        overtimeWaitingSupervisor: 0,
+        leaveWithoutBackup: 0,
+        exitChecklistPending: 0,
       };
     }
     let waitingDocs = 0;
     let incompleteDocs = 0;
-    let expiringContracts = 0;
+    let contractCritical = 0; // sisa ≤ 14 hari
+    let contractSoon = 0; // sisa 15–30 hari
+    let contractWatch = 0; // sisa 31–60 hari
     let unsignedContracts = 0;
     for (const emp of employees) {
       if (!emp.active) continue;
@@ -153,22 +210,54 @@ export function HomeNotificationPanel({
         incompleteDocs += 1;
       }
       const rem = contractRemainingDays(emp.contractEnd, wibNow.isoDate);
-      if (rem !== null && rem <= 30) {
-        expiringContracts += 1;
+      if (rem !== null) {
+        if (rem <= 14) contractCritical += 1;
+        else if (rem <= 30) contractSoon += 1;
+        else if (rem <= 60) contractWatch += 1;
       }
       // Perjanjian sudah diperiksa/disiapkan HRD, tetapi karyawan belum menandatangani.
       if (employeeContracts[emp.uid] && !emp.contractSigned) {
         unsignedContracts += 1;
       }
     }
+    const pendingOvertimes = overtimes.filter(
+      (o) => o.status === 'Menunggu' && canReview(o.uid, o.supervisorUid)
+    );
     const pendingApprovals =
       leaves.filter((l) => l.status === 'Menunggu' && canReview(l.uid, l.supervisorUid)).length +
-      overtimes.filter((o) => o.status === 'Menunggu' && canReview(o.uid, o.supervisorUid)).length +
+      pendingOvertimes.length +
       shiftSwaps.filter((s) => s.status === 'Menunggu' && canReview(s.uid, s.supervisorUid)).length +
       exitClearances.filter((e) => e.status === 'Menunggu' && canReview(e.uid, e.supervisorUid)).length;
 
+    /** Lembur Tahap 1 (atasan) sudah beres atau karyawan langsung ke HRD → siap ACC final. */
+    const overtimeReadyHrd = pendingOvertimes.filter(
+      (o) => !o.supervisorUid || o.supervisorStatus === 'Disetujui'
+    ).length;
+    const overtimeWaitingSupervisor = pendingOvertimes.filter(
+      (o) => Boolean(o.supervisorUid) && o.supervisorStatus !== 'Disetujui'
+    ).length;
+
     const pendingAttendance = attendance.filter(
       (a) => (a.adminValidationStatus ?? 'Menunggu') === 'Menunggu'
+    ).length;
+
+    /** Cuti/izin disetujui yang masih berjalan (atau akan datang) tanpa staf pengganti. */
+    const leaveWithoutBackup = leaves.filter((lv) => {
+      if (lv.status !== 'Disetujui' || lv.endDate < wibNow.isoDate) return false;
+      if (lv.backupName) return false;
+      return !checkLeaveBackupCoverage({
+        uid: lv.uid,
+        division: lv.division,
+        startDate: lv.startDate,
+        endDate: lv.endDate,
+        schedules,
+        employees,
+      }).primaryBackupName;
+    }).length;
+
+    /** Exit clearance yang masih menunggu dan checklist serah-terimanya belum tuntas. */
+    const exitChecklistPending = exitClearances.filter(
+      (e) => e.status === 'Menunggu' && e.checklist.some((c) => !c.cleared)
     ).length;
 
     return {
@@ -176,8 +265,14 @@ export function HomeNotificationPanel({
       incompleteDocs,
       pendingApprovals,
       pendingAttendance,
-      expiringContracts,
+      contractCritical,
+      contractSoon,
+      contractWatch,
       unsignedContracts,
+      overtimeReadyHrd,
+      overtimeWaitingSupervisor,
+      leaveWithoutBackup,
+      exitChecklistPending,
     };
   }, [
     currentUser?.role,
@@ -190,13 +285,20 @@ export function HomeNotificationPanel({
     shiftSwaps,
     exitClearances,
     attendance,
+    schedules,
     wibNow.isoDate,
     canReview,
   ]);
 
   const supervisorStats = useMemo(() => {
     if (currentUser?.role !== 'supervisor') {
-      return { teamPending: 0, teamTodoReview: 0, scheduleGaps: 0 };
+      return {
+        teamPending: 0,
+        teamTodoReview: 0,
+        scheduleGaps: 0,
+        teamOvertimeWaitingSupervisor: 0,
+        teamLeaveWithoutBackup: 0,
+      };
     }
     const meUid = currentUser.uid;
     const isRoutedToMe = (rec: { uid: string; supervisorUid?: string }) =>
@@ -226,7 +328,30 @@ export function HomeNotificationPanel({
         }).length
       : 0;
 
-    return { teamPending, teamTodoReview, scheduleGaps };
+    const teamOvertimeWaitingSupervisor = overtimes.filter(
+      (o) => isRoutedToMe(o) && o.status === 'Menunggu' && o.supervisorStatus !== 'Disetujui'
+    ).length;
+
+    const teamLeaveWithoutBackup = leaves.filter((lv) => {
+      if (!isRoutedToMe(lv) || lv.status !== 'Disetujui' || lv.endDate < wibNow.isoDate) return false;
+      if (lv.backupName) return false;
+      return !checkLeaveBackupCoverage({
+        uid: lv.uid,
+        division: lv.division,
+        startDate: lv.startDate,
+        endDate: lv.endDate,
+        schedules,
+        employees,
+      }).primaryBackupName;
+    }).length;
+
+    return {
+      teamPending,
+      teamTodoReview,
+      scheduleGaps,
+      teamOvertimeWaitingSupervisor,
+      teamLeaveWithoutBackup,
+    };
   }, [
     currentUser,
     employees,
@@ -242,6 +367,36 @@ export function HomeNotificationPanel({
   if (!currentUser) return null;
 
   const items: NotificationItem[] = [];
+
+  // 0. Kesehatan layanan cloud (khusus HRD). Wajib jadi item: panel di bawah
+  //    tidak dirender sama sekali bila tidak ada item, sehingga koneksi terputus
+  //    sebelumnya tidak pernah terlihat di beranda saat antrean pengajuan kosong.
+  if (isHrdAdmin) {
+    const services = [
+      { id: 'supabase', label: 'Supabase', result: supabaseHealth },
+      { id: 'r2', label: 'Cloudflare R2', result: r2Health },
+    ] as const;
+    for (const { id, label, result } of services) {
+      const status = result?.status;
+      if (status !== 'disconnected' && status !== 'unconfigured') continue;
+      items.push({
+        id: `cloud-health-${id}`,
+        severity: status === 'disconnected' ? 'error' : 'warning',
+        category: 'Admin',
+        title:
+          status === 'disconnected'
+            ? `Koneksi ${label} Terputus`
+            : `${label} Belum Dikonfigurasi`,
+        description:
+          status === 'disconnected'
+            ? `${result?.detail ?? 'Layanan tidak merespons.'} Data HRIS tidak tersinkron selama koneksi terputus.`
+            : `${result?.detail ?? 'Kredensial layanan belum lengkap.'} Sinkronisasi cloud tidak akan berjalan sampai dikonfigurasi.`,
+        actionLabel: checkingCloud ? 'Memeriksa...' : 'Cek Ulang',
+        onAction: () => void runCloudHealthCheck(),
+        dismissible: false,
+      });
+    }
+  }
 
   // 1. Gerbang Dokumen KTP & KK untuk Presensi (dilewati untuk karyawan bebas presensi)
   if (
@@ -266,11 +421,8 @@ export function HomeNotificationPanel({
     });
   } else if (todayAttendanceAvailability && !todayAttendanceAvailability.attendanceExempt) {
     // 2. Gerbang Jadwal / Jam Masuk / Reminder Pulang
-    if (
-      !todayAttendanceAvailability.hasClockedIn &&
-      !todayAttendanceAvailability.canClockIn &&
-      todayAttendanceAvailability.clockInBlockReason
-    ) {
+    const attendanceReminder = decideAttendanceReminder(todayAttendanceAvailability);
+    if (attendanceReminder === 'blocked') {
       items.push({
         id: 'schedule-or-window-gate',
         severity: !todayAttendanceAvailability.hasSchedule ? 'warning' : 'info',
@@ -278,14 +430,25 @@ export function HomeNotificationPanel({
         title: !todayAttendanceAvailability.hasSchedule
           ? 'Presensi Belum Bisa Dilakukan — Belum Ada Jadwal'
           : 'Informasi Waktu Absen Masuk',
-        description: todayAttendanceAvailability.clockInBlockReason,
+        description:
+          todayAttendanceAvailability.clockInBlockReason ?? 'Presensi belum dapat dilakukan saat ini.',
       });
-    } else if (
-      todayAttendanceAvailability.hasClockedIn &&
-      !todayAttendanceAvailability.hasClockedOut &&
-      todayAttendanceAvailability.canClockOut &&
-      onOpenAttendance
-    ) {
+    } else if (attendanceReminder === 'clock-in' && onOpenAttendance) {
+      // Jendela absen masuk terbuka tetapi karyawan belum absen: ingatkan, bukan diamkan.
+      items.push({
+        id: 'clockin-ready',
+        severity: 'warning',
+        category: 'Presensi',
+        title: 'Jendela Absen Masuk Sudah Terbuka',
+        description: `Anda belum Absen Masuk hari ini${
+          todayAttendanceAvailability.window
+            ? ` dan jendela absen masuk tutup pukul ${todayAttendanceAvailability.window.inClosesAt} WIB`
+            : ''
+        }. Lakukan sekarang sebelum tercatat terlambat atau tidak hadir.`,
+        actionLabel: 'Absen Masuk',
+        onAction: () => onOpenAttendance('in'),
+      });
+    } else if (attendanceReminder === 'clock-out' && onOpenAttendance) {
       items.push({
         id: 'clockout-ready',
         severity: 'warning',
@@ -354,7 +517,27 @@ export function HomeNotificationPanel({
     });
   }
 
-  // 6. Permintaan Tukar Shift yang butuh respon rekan (peer)
+  // 6. Sisa kuota cuti tahunan
+  const leaveQuotaNotice = decideLeaveQuotaNotice(currentUser.leaveQuota);
+  if (leaveQuotaNotice !== 'none') {
+    const exhausted = leaveQuotaNotice === 'exhausted';
+    items.push({
+      id: 'leave-quota-low',
+      severity: exhausted ? 'warning' : 'info',
+      category: 'Pengajuan',
+      title: exhausted
+        ? 'Kuota Cuti Tahunan Habis'
+        : `Sisa Kuota Cuti Tahunan ${currentUser.leaveQuota} Hari`,
+      description: exhausted
+        ? 'Pengajuan cuti tahunan tidak lagi memiliki saldo. Koordinasikan dengan HRD bila membutuhkan izin khusus atau cuti di luar tanggungan.'
+        : 'Ajukan cuti sebelum saldo habis; sisa kuota ini juga terpakai oleh cuti yang sedang berjalan.',
+      actionLabel: onNavigateToLeaves ? 'Ajukan Cuti' : undefined,
+      onAction: onNavigateToLeaves,
+      dismissible: true,
+    });
+  }
+
+  // 7. Permintaan Tukar Shift yang butuh respon rekan (peer)
   const peerSwapRequests = shiftSwaps.filter(
     (s) =>
       s.targetUid === currentUser.uid &&
@@ -474,6 +657,31 @@ export function HomeNotificationPanel({
         onAction: onOpenSupervisorPanel,
       });
     }
+    if (supervisorStats.teamOvertimeWaitingSupervisor > 0) {
+      items.push({
+        id: 'spv-overtime-waiting',
+        severity: 'warning',
+        category: 'Supervisor',
+        title: `${supervisorStats.teamOvertimeWaitingSupervisor} Lembur Tim Menunggu ACC Anda (Tahap 1)`,
+        description:
+          'Lembur bawahan tidak dapat diproses HRD sebelum Anda menyetujuinya sebagai atasan.',
+        actionLabel: onOpenSupervisorPanel ? 'Buka Panel Tim' : undefined,
+        onAction: onOpenSupervisorPanel,
+      });
+    }
+    if (supervisorStats.teamLeaveWithoutBackup > 0) {
+      items.push({
+        id: 'spv-leave-without-backup',
+        severity: 'warning',
+        category: 'Supervisor',
+        title: `${supervisorStats.teamLeaveWithoutBackup} Cuti Tim Tanpa Pengganti`,
+        description:
+          'Cuti bawahan sudah disetujui, tetapi belum ada staf pengganti pada tanggal tersebut.',
+        actionLabel: onNavigateToLeaves ? 'Atur Pengganti' : undefined,
+        onAction: onNavigateToLeaves,
+        dismissible: true,
+      });
+    }
   }
 
   // 10. Notifikasi Khusus Admin HRD
@@ -514,6 +722,32 @@ export function HomeNotificationPanel({
         onAction: onOpenApprovals,
       });
     }
+    if (adminStats.overtimeReadyHrd > 0) {
+      items.push({
+        id: 'admin-overtime-ready',
+        severity: 'warning',
+        category: 'Admin',
+        title: `${adminStats.overtimeReadyHrd} Lembur Siap ACC Final HRD`,
+        description:
+          'Tahap 1 sudah disetujui atasan, atau karyawan bersangkutan langsung ke HRD. Tinjau lalu setujui/tolak.',
+        actionLabel: onOpenApprovals ? 'Buka Persetujuan' : undefined,
+        onAction: onOpenApprovals,
+        dismissible: true,
+      });
+    }
+    if (adminStats.overtimeWaitingSupervisor > 0) {
+      items.push({
+        id: 'admin-overtime-waiting-supervisor',
+        severity: 'info',
+        category: 'Admin',
+        title: `${adminStats.overtimeWaitingSupervisor} Lembur Menunggu Persetujuan Atasan`,
+        description:
+          'Belum dapat di-ACC final HRD sebelum atasan menyetujui Tahap 1. Pantau di panel persetujuan.',
+        actionLabel: onOpenApprovals ? 'Buka Persetujuan' : undefined,
+        onAction: onOpenApprovals,
+        dismissible: true,
+      });
+    }
     if (adminStats.pendingAttendance > 0) {
       items.push({
         id: 'admin-attendance-validation',
@@ -539,34 +773,102 @@ export function HomeNotificationPanel({
         dismissible: true,
       });
     }
-    if (adminStats.expiringContracts > 0) {
+    if (adminStats.contractCritical > 0) {
       items.push({
-        id: 'admin-expiring-contracts',
+        id: 'admin-contract-critical',
+        severity: 'error',
+        category: 'Admin',
+        title: `${adminStats.contractCritical} Kontrak Berakhir ≤ 14 Hari`,
+        description: 'Perpanjangan belum tercatat. Proses sekarang agar masa kerja tidak terputus.',
+        actionLabel: onOpenContractManager ? 'Kelola Kontrak' : undefined,
+        onAction: onOpenContractManager,
+      });
+    }
+    if (adminStats.contractSoon > 0) {
+      items.push({
+        id: 'admin-contract-soon',
         severity: 'warning',
         category: 'Admin',
-        title: `${adminStats.expiringContracts} Kontrak Karyawan Akan Berakhir (≤ 30 Hari)`,
+        title: `${adminStats.contractSoon} Kontrak Berakhir ≤ 30 Hari`,
         description: 'Tinjau daftar kontrak karyawan untuk perpanjangan atau pembaruan.',
         actionLabel: onOpenContractManager ? 'Kelola Kontrak' : undefined,
         onAction: onOpenContractManager,
         dismissible: true,
       });
     }
+    if (adminStats.contractWatch > 0) {
+      items.push({
+        id: 'admin-contract-watch',
+        severity: 'info',
+        category: 'Admin',
+        title: `${adminStats.contractWatch} Kontrak Berakhir ≤ 60 Hari`,
+        description: 'Siapkan evaluasi kontrak sebelum memasuki 30 hari terakhir.',
+        actionLabel: onOpenContractManager ? 'Kelola Kontrak' : undefined,
+        onAction: onOpenContractManager,
+        dismissible: true,
+      });
+    }
+    if (adminStats.leaveWithoutBackup > 0) {
+      items.push({
+        id: 'admin-leave-without-backup',
+        severity: 'warning',
+        category: 'Pengajuan',
+        title: `${adminStats.leaveWithoutBackup} Cuti/Izin Aktif Tanpa Pengganti`,
+        description:
+          'Cuti sudah disetujui, tetapi belum ada staf backup terjadwal untuk tanggal tersebut. Atur pengganti agar shift tetap terisi.',
+        actionLabel: onOpenApprovals ? 'Atur Backup' : undefined,
+        onAction: onOpenApprovals,
+        dismissible: true,
+      });
+    }
+    if (adminStats.exitChecklistPending > 0) {
+      items.push({
+        id: 'admin-exit-checklist',
+        severity: 'warning',
+        category: 'Admin',
+        title: `${adminStats.exitChecklistPending} Exit Clearance Checklist Belum Tuntas`,
+        description:
+          'Finalisasi exit clearance menunggu seluruh checklist serah-terima diselesaikan.',
+        actionLabel: onOpenApprovals ? 'Proses Persetujuan' : undefined,
+        onAction: onOpenApprovals,
+        dismissible: true,
+      });
+    }
   }
 
-  const visibleRaw = items.filter((item) => !dismissedIds[item.id]);
-  const allItems: NotificationItem[] =
-    visibleRaw.length > 0
-      ? visibleRaw
-      : [
-          {
-            id: 'all-clear',
-            severity: 'success',
-            category: 'Dokumen',
-            title: 'Semua Aman & Lengkap',
-            description:
-              'Dokumen KTP & KK sudah tervalidasi Admin HRD dan tidak ada notifikasi mendesak saat ini.',
-          },
-        ];
+  // Tanpa notifikasi yang perlu diperhatikan, panel tidak ditampilkan sama sekali:
+  // dulu panel tetap muncul dengan kartu "Semua Aman & Lengkap" (atau item status
+  // seperti kontrak yang sudah ditandatangani), sehingga beranda selalu memuat kartu kosong.
+  const showWhenEmpty = (() => {
+    try {
+      return window.localStorage.getItem(SHOW_EMPTY_NOTIFICATION_PANEL_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+  if (!shouldRenderNotificationPanel(items, showWhenEmpty)) return null;
+
+  const hideNotification = (id: string, ttlMs: number) => {
+    setDismissedIds((prev) => {
+      const next = pruneDismissed({ ...prev, [id]: Date.now() + ttlMs }, Date.now());
+      if (currentUid) writeDismissed(currentUid, next);
+      return next;
+    });
+  };
+  const restoreNotifications = () => {
+    setDismissedIds({});
+    if (currentUid) writeDismissed(currentUid, {});
+  };
+
+  const nowMs = Date.now();
+  /** Notifikasi diurutkan per tingkat keparahan, urutan asal dipakai untuk yang setara. */
+  const orderedItems = [...items].sort(
+    (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]
+  );
+  const visibleRaw = orderedItems.filter((item) => (dismissedIds[item.id] ?? 0) <= nowMs);
+  /** Semua notifikasi ada, tetapi semuanya disembunyikan sendiri oleh pengguna. */
+  const allDismissed = items.length > 0 && visibleRaw.length === 0;
+  const allItems: NotificationItem[] = visibleRaw;
 
   const actionItemsCount = allItems.filter(
     (i) => i.severity === 'error' || i.severity === 'warning'
@@ -575,15 +877,29 @@ export function HomeNotificationPanel({
     (i) => i.severity === 'info' || i.severity === 'success'
   ).length;
 
+  const categoryCounts = allItems.reduce<Partial<Record<NotificationItem['category'], number>>>(
+    (acc, item) => {
+      acc[item.category] = (acc[item.category] ?? 0) + 1;
+      return acc;
+    },
+    {}
+  );
+  const categoryOptions = Object.keys(categoryCounts) as Array<NotificationItem['category']>;
+  const activeCategory = category !== 'ALL' && !categoryCounts[category] ? 'ALL' : category;
+
   const filteredItems = allItems.filter((item) => {
-    if (filter === 'ACTION') return item.severity === 'error' || item.severity === 'warning';
-    if (filter === 'INFO') return item.severity === 'info' || item.severity === 'success';
+    if (filter === 'ACTION' && item.severity !== 'error' && item.severity !== 'warning') return false;
+    if (filter === 'INFO' && item.severity !== 'info' && item.severity !== 'success') return false;
+    if (activeCategory !== 'ALL' && item.category !== activeCategory) return false;
     return true;
   });
 
-  const displayedItems = expanded ? filteredItems : filteredItems.slice(0, 3);
+  // Error tidak boleh tersembunyi oleh batas 3 item.
+  const hasError = filteredItems.some((item) => item.severity === 'error');
+  const displayedItems = expanded || hasError ? filteredItems : filteredItems.slice(0, 3);
   const hiddenCount = Math.max(0, filteredItems.length - displayedItems.length);
-  const dismissedCount = Object.keys(dismissedIds).length;
+  const dismissedCount = Object.keys(dismissedIds).filter((id) => (dismissedIds[id] ?? 0) > nowMs)
+    .length;
 
   return (
     <section
@@ -621,7 +937,7 @@ export function HomeNotificationPanel({
           {dismissedCount > 0 && (
             <button
               type="button"
-              onClick={() => setDismissedIds({})}
+              onClick={restoreNotifications}
               className="text-[11px] font-bold text-[#0B2453] hover:underline cursor-pointer"
             >
               Tampilkan lagi ({dismissedCount})
@@ -703,6 +1019,22 @@ export function HomeNotificationPanel({
               );
             })}
           </div>
+          {r2Health?.hint && (
+            <p
+              className={`rounded-lg border px-2.5 py-2 text-[10px] leading-relaxed ${
+                r2Health.status === 'disconnected'
+                  ? 'border-rose-200 bg-rose-50 text-rose-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <span className="font-extrabold">
+                {r2Health.status === 'disconnected'
+                  ? 'Kenapa bisa terputus? '
+                  : 'Belum aktif: '}
+              </span>
+              {r2Health.hint}
+            </p>
+          )}
         </div>
       )}
 
@@ -734,9 +1066,40 @@ export function HomeNotificationPanel({
         </div>
       )}
 
+      {categoryOptions.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-extrabold uppercase tracking-wide text-slate-400">
+            Kategori
+          </span>
+          {[{ id: 'ALL' as const, label: 'Semua' }, ...categoryOptions.map((cat) => ({ id: cat, label: cat }))].map((tab) => {
+            const count = tab.id === 'ALL' ? allItems.length : (categoryCounts[tab.id] ?? 0);
+            const active = activeCategory === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategory(tab.id)}
+                aria-pressed={active}
+                className={`h-6 px-2 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#C69214] text-white border-[#C69214]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {displayedItems.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-500 text-center">
-          Tidak ada notifikasi pada kategori ini.
+          {allDismissed
+            ? 'Semua notifikasi sudah disembunyikan. Pakai "Tampilkan lagi" untuk memunculkannya kembali.'
+            : allItems.length === 0
+              ? 'Tidak ada notifikasi yang perlu diperhatikan — semua aman.'
+              : 'Tidak ada notifikasi pada kategori ini.'}
         </div>
       ) : (
         <div className="space-y-2">
@@ -794,12 +1157,23 @@ export function HomeNotificationPanel({
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  {item.dismissible && item.severity === 'info' && (
+                    <button
+                      type="button"
+                      onClick={() => hideNotification(item.id, SNOOZE_TTL_MS)}
+                      aria-label={`Tunda notifikasi ${item.title} selama 1 hari`}
+                      title="Tunda 1 hari"
+                      className="w-8 h-8 rounded-xl bg-white/60 hover:bg-white text-slate-500 hover:text-slate-800 grid place-items-center cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {item.dismissible && (
                     <button
                       type="button"
-                      onClick={() => setDismissedIds((prev) => ({ ...prev, [item.id]: true }))}
+                      onClick={() => hideNotification(item.id, DISMISS_TTL_MS)}
                       aria-label={`Sembunyikan notifikasi ${item.title}`}
-                      title="Sembunyikan sementara"
+                      title="Sembunyikan 7 hari"
                       className="w-8 h-8 rounded-xl bg-white/60 hover:bg-white text-slate-500 hover:text-slate-800 grid place-items-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />

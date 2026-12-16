@@ -44,6 +44,12 @@ export interface ShiftTemplate {
   lateOutMinutes: number;
   /** true = shift buatan HRD pada katalog (bisa diubah/dihapus), false/undefined = bawaan. */
   custom?: boolean;
+  /**
+   * true = shift sudah "dihapus" HRD tetapi barisnya sengaja dipertahankan agar absensi,
+   * jadwal, dan slip gaji lama tetap punya jam kerjanya. Hilang dari katalog & pilihan
+   * divisi, dan bisa dipulihkan kapan saja.
+   */
+  hidden?: boolean;
 }
 
 /** Isian form "Tambah/Ubah Shift" pada halaman Kelola Divisi. */
@@ -239,13 +245,15 @@ export type HrdEditableEmployeeFields = EmployeePersonalData &
     | 'contractSigned'
     | 'contractSignedAt'
     | 'baseSalary'
-    | 'positionAllowance'
-    | 'mealTransportAllowance'
     | 'leaveQuota'
   >;
 
-/** Jenis dokumen gambar karyawan (satu dokumen Firestore per gambar). */
-export type EmployeeDocumentKind = 'ktp' | 'kk';
+/**
+ * Jenis dokumen karyawan (satu dokumen tersimpan per jenis).
+ * `ktp` dan `kk` berupa foto terkompresi; `ijazah`, `sertifikat`, dan `lainnya`
+ * boleh PDF/Word/Excel yang disimpan di Cloudflare R2 sebagai object key.
+ */
+export type EmployeeDocumentKind = 'ktp' | 'kk' | 'ijazah' | 'sertifikat' | 'lainnya';
 
 /** Status validasi dokumen KTP/KK oleh Admin HRD. */
 export type DocumentValidationStatus = 'Menunggu' | 'Valid' | 'Ditolak';
@@ -276,8 +284,13 @@ export interface Employee extends EmployeePersonalData {
   contractSigned: boolean;
   contractSignedAt: string;
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
+  /**
+   * Kolom tunjangan lama (sebelum ada `payslip_components`). Masih dibaca sebagai
+   * tunjangan tetap sampai migrasi `06-migrate-allowances-to-components.sql`
+   * dijalankan — kalau tidak dibaca, tunjangan karyawan tidak pernah masuk slip.
+   */
+  positionAllowance?: number;
+  mealTransportAllowance?: number;
   leaveQuota: number;
   active: boolean;
   /**
@@ -292,13 +305,62 @@ export interface Employee extends EmployeePersonalData {
   photoUrl?: string;
 }
 
-/** Konten surat dan pasal-pasal perjanjian kerja (PKO/PKWT/PKWTT) per karyawan. */
+/** Template PKO/PKWT/PKWTT buatan HRD yang dapat disebarkan ke banyak karyawan. */
+export interface ContractTemplate {
+  id: string;
+  title: string;
+  contractType: Employee['contractType'];
+  contractNumber: string;
+  introText: string;
+  clauses: string[];
+  notes: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Input pembuatan/perubahan template; `id` kosong berarti template baru. */
+export type ContractTemplateInput = Omit<
+  ContractTemplate,
+  'id' | 'createdBy' | 'createdAt' | 'updatedAt'
+> & { id?: string };
+
+/**
+ * Konten surat dan pasal-pasal perjanjian kerja (PKO/PKWT/PKWTT) per karyawan.
+ * Bila dokumen berasal dari template HRD, `templateId`/`templateTitle` ikut dicatat.
+ * `signatureDataUrl` adalah coretan tanda tangan (PNG Data URL) dan `consentAt`
+ * menandai tombol "Saya Sudah Membaca dan Setuju" ditekan saat menandatangani.
+ */
+export type ContractScanReviewStatus = 'Belum' | 'Menunggu' | 'Valid' | 'Ditolak';
+
 export interface EmployeeContractDocument {
   uid: string;
   contractNumber: string;
   introText: string;
   clauses: string[];
   notes: string;
+  templateId?: string;
+  templateTitle?: string;
+  contractType?: Employee['contractType'];
+  assignedAt?: string;
+  assignedBy?: string;
+  signatureDataUrl?: string;
+  consentAt?: string;
+  signedAt?: string;
+  /** Object key Cloudflare R2 (`contracts/<uid>/...`) hasil pindaian kontrak bertanda tangan basah & bermaterai. */
+  signedScanUrl?: string;
+  /** Waktu hasil pindaian diunggah ("YYYY-MM-DD HH:mm WIB"). */
+  signedScanUploadedAt?: string;
+  /** Status verifikasi HRD atas hasil pindaian. */
+  signedScanReviewStatus?: ContractScanReviewStatus;
+  /** Alasan HRD bila hasil pindaian ditolak (maks. 300 karakter). */
+  signedScanReviewNotes?: string;
+  /** Nama Admin HRD yang memverifikasi hasil pindaian. */
+  signedScanReviewedBy?: string;
+  /** Waktu Admin HRD memverifikasi hasil pindaian. */
+  signedScanReviewedAt?: string;
+  /** Aktor pengunggah hasil pindaian: Karyawan atau Admin HRD. */
+  signedScanUploadedBy?: string;
   updatedAt?: string;
 }
 
@@ -360,7 +422,7 @@ export interface LeaveRequest {
   supervisorReviewedAt?: string;
   hrdStatus?: ApprovalStatus;
   hrdReviewedBy?: string;
-  /** Gambar lampiran (surat dokter / bukti izin), data URL JPEG atau tautan Google Drive. */
+  /** Gambar lampiran (surat dokter / bukti izin), data URL JPEG atau object key Cloudflare R2. */
   attachmentUrl?: string;
   /** UID rekan/backup pengganti saat izin/cuti (otomatis dari jadwal atau pilihan divisi). */
   backupUid?: string;
@@ -467,6 +529,65 @@ export interface ExitClearanceItem {
   cleared: boolean;
 }
 
+/** Status fisik barang inventaris yang dipegang karyawan. */
+export type EmployeeInventoryStatus = 'Dipegang' | 'Dikembalikan' | 'Hilang' | 'Rusak';
+
+/** Kondisi barang saat diserahkan pertama kali. */
+export type InventoryCondition = 'Baik' | 'Rusak Ringan' | 'Rusak Berat';
+
+/** Master jenis barang inventaris (dibuat/diubah HRD). */
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  /** true = wajib dikembalikan saat karyawan keluar. */
+  requiresReturn: boolean;
+  active: boolean;
+  notes: string;
+  createdBy?: string;
+  createdLabel?: string;
+}
+
+/**
+ * Satu baris barang yang diserahkan ke karyawan. Nama/kategori/satuan/flag
+ * kembali disalin dari master saat serah terima agar riwayat tetap utuh bila
+ * master diubah atau dihapus.
+ */
+export interface EmployeeInventory {
+  id: string;
+  uid: string;
+  nik: string;
+  employeeName: string;
+  itemId: string;
+  itemName: string;
+  category: string;
+  unit: string;
+  requiresReturn: boolean;
+  quantity: number;
+  issuedDate: string;
+  condition: InventoryCondition;
+  status: EmployeeInventoryStatus;
+  returnedAt: string;
+  notes: string;
+  recordedBy: string;
+  createdLabel: string;
+}
+
+/** Snapshot barang pada satu pengajuan Exit Clearance. */
+export interface ExitClearanceAsset {
+  inventoryId: string;
+  itemName: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  requiresReturn: boolean;
+  status: EmployeeInventoryStatus;
+  checkedAt: string;
+  checkedBy: string;
+  note: string;
+}
+
 export interface ExitClearanceRequest {
   id: string;
   uid: string;
@@ -479,6 +600,8 @@ export interface ExitClearanceRequest {
   lastWorkingDate: string;
   reason: string;
   checklist: ExitClearanceItem[];
+  /** Barang inventaris yang harus dikembalikan sebelum finalisasi. */
+  assets: ExitClearanceAsset[];
   status: ApprovalStatus;
   createdLabel: string;
   reviewedBy: string;
@@ -512,20 +635,14 @@ export interface PayslipBreakdown {
   periodEndDate?: string;
   /** Target gaji pokok bulanan (untuk workDaysTarget hari kerja). */
   baseSalary: number;
-  positionAllowance: number;
-  mealTransportAllowance: number;
+  /** Total komponen tunjangan (earning) yang berlaku untuk karyawan ini bulan ini. */
+  allowanceTotal: number;
   /** Target hari kerja per bulan user ini (bawaan 26 hari). */
   workDaysTarget: number;
   /** Gaji pokok per 1x absen hadir (baseSalary / workDaysTarget). */
   dailyBaseRate: number;
-  /** Total gaji + tunjangan per 1x absen hadir. */
-  dailyTotalRate: number;
   /** Gaji pokok yang dibayarkan sesuai absen hadir di periode ini. */
   earnedBasePay: number;
-  /** Tunjangan jabatan proporsional kehadiran. */
-  earnedPositionAllowance: number;
-  /** Tunjangan makan & transport proporsional kehadiran. */
-  earnedMealAllowance: number;
   overtimeHours: number;
   overtimePay: number;
   grossPay: number;
@@ -538,6 +655,10 @@ export interface PayslipBreakdown {
   /** Premi BPJS porsi perusahaan (menambah penghasilan bruto pajak, bukan uang diterima karyawan). */
   employerBpjsKes?: number;
   employerBpjsTk?: number;
+  /** Premi JKK porsi pemberi kerja (bagian dari BPJS TK). */
+  employerBpjsJkk?: number;
+  /** Premi JKM porsi pemberi kerja (bagian dari BPJS TK). */
+  employerBpjsJkm?: number;
   /** Jumlah premi pemberi kerja yang dipakai sebagai dasar PPh 21 periode ini. */
   employerPremiums?: number;
   /** Total penghasilan periodik (THR/bonus/insentif) pada periode ini. */
@@ -552,6 +673,17 @@ export interface PayslipBreakdown {
   pph21Ter?: 'TER A' | 'TER B' | 'TER C';
   /** PTKP karyawan yang menjadi dasar kategori TER tersebut. */
   pph21Ptkp?: PtkpStatus;
+  /** Hari cuti/izin berbayar yang ikut dibayar pada periode ini (di luar hari presensi). */
+  paidLeaveDays?: number;
+  /**
+   * true = PPh 21 bulan ini dihitung sebagai masa pajak terakhir
+   * (`PPh setahun − yang sudah dipotong Jan–Nov`), bukan TER bulanan.
+   */
+  pph21DecemberReconciliation?: boolean;
+  /** PPh 21 terutang satu tahun (dasar rekonsiliasi Desember). */
+  pph21SetahunTerutang?: number;
+  /** PPh 21 yang sudah dipotong Jan–Nov pada tahun yang sama. */
+  pph21WithheldBefore?: number;
   lateMinutesTotal: number;
   lateDeduction: number;
   totalDeductions: number;
@@ -599,6 +731,52 @@ export interface EmployeePeriodIncome {
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/**
+ * Bukti transfer gaji bulanan. Satu baris = gaji periode tersebut sudah
+ * ditransfer; tidak ada baris = belum. Nominal, rekening, dan tanggal
+ * di-snapshot saat HRD menandai agar perubahan slip setelahnya tidak
+ * menghapus bukti.
+ */
+export interface PayrollPayout {
+  id: string;
+  /** uid karyawan penerima. */
+  uid: string;
+  /** Periode payroll YYYY-MM. */
+  periodKey: string;
+  /** Take Home Pay yang ditransfer saat baris dibuat. */
+  amount: number;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountName: string;
+  /** Tanggal transfer YYYY-MM-DD (WIB). */
+  paidDate: string;
+  /** Nomor referensi / berita transfer dari bank. */
+  transferRef: string;
+  /** Object key R2 screenshot bukti transfer; '' bila tidak ada. */
+  proofUrl: string;
+  note: string;
+  /** Nama HRD yang mencatat transfer (diisi trigger database). */
+  recordedBy: string;
+  /** UID HRD yang mencatat transfer (diisi trigger database). */
+  recordedByUid?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Satu baris riwayat audit bukti transfer (insert/update/delete). */
+export interface PayrollPayoutAudit {
+  id: string;
+  payoutId: string;
+  uid: string;
+  periodKey: string;
+  action: 'INSERT' | 'UPDATE' | 'DELETE';
+  actorUid: string;
+  actorName: string;
+  oldRow: Record<string, unknown> | null;
+  newRow: Record<string, unknown> | null;
+  createdAt?: string;
 }
 
 export type PayslipComponentKind = 'earning' | 'deduction';
@@ -651,6 +829,27 @@ export interface SalaryAcuanTemplate {
   bpjsBpuAmount: number;
 }
 
+/** Baris nota tambahan non-payroll pada invoice klien (mis. peminjaman seragam perusahaan klien). */
+export interface InvoiceAdditionalCharge {
+  id: string;
+  /** Deskripsi baris nota, mis. "Peminjaman Seragam (Sewa)". */
+  description: string;
+  /** Kuantitas, mis. 12 (boleh pecahan, mis. 1,5 bulan). */
+  qty: number;
+  /** Satuan, mis. "pcs", "set", "orang", "bulan". */
+  unit: string;
+  /** Harga satuan dalam Rupiah. */
+  unitPrice: number;
+}
+
+/** Nota tambahan pada satu periode invoice (key periode = YYYY-MM). */
+export interface InvoicePeriodExtras {
+  /** Baris tagihan tambahan di luar biaya tenaga kerja & management fee. */
+  charges: InvoiceAdditionalCharge[];
+  /** Catatan bebas yang ikut dicetak di invoice periode ini. */
+  note: string;
+}
+
 /** Pengaturan tagihan invoice outsourcing ke klien (hanya untuk Admin). */
 export interface InvoiceSettings {
   vendorName: string;
@@ -686,6 +885,13 @@ export interface InvoiceSettings {
   employerBpjsTkRate: number;
   /** Apakah BPU (mis. 16.800/orang) digabung ke invoice utama atau dipisah ke rekap Saltab BPJS. */
   includeBpuInMainInvoice: boolean;
+  /**
+   * Nota tambahan per periode invoice (key = periode `YYYY-MM`), mis. biaya peminjaman
+   * seragam oleh perusahaan klien. Disimpan per periode agar tidak ikut tertagih bulan berikutnya.
+   * Baris nota tidak dikenakan Management Fee, tetapi ikut dalam Subtotal Tagihan, DPP/PPN,
+   * dan (bila Basis PPh 23 = Subtotal) PPh 23.
+   */
+  periodExtras?: Record<string, InvoicePeriodExtras>;
 }
 
 /** Pengaturan payroll global yang dapat diubah Admin HRD. */
@@ -841,6 +1047,16 @@ export interface InvoiceSummary {
   totalBpuSeparate: number;
   totalBiayaTenagaKerja: number;
   managementFee: number;
+  /** Subtotal biaya tenaga kerja + management fee (tanpa nota tambahan). */
+  subtotalBiayaTenagaKerja: number;
+  /** Baris nota tambahan non-payroll periode ini (mis. peminjaman seragam), sudah tersaring & bernilai. */
+  additionalCharges: Array<InvoiceAdditionalCharge & { amount: number }>;
+  totalAdditionalCharges: number;
+  /** Porsi DPP Nilai Lain dari nota tambahan (untuk PPN). */
+  dppAdditionalCharges: number;
+  /** Catatan bebas nota tambahan periode ini ('' bila tidak diisi). */
+  additionalNote: string;
+  /** Subtotal biaya tenaga kerja + management fee + nota tambahan. */
   subtotalTagihan: number;
   dppNilaiLain: number;
   ppnAmount: number;
@@ -879,6 +1095,7 @@ export type MainTab =
   | 'pengajuan'
   | 'dokumen'
   | 'hrd'
+  | 'ai'
   | 'pengaturan';
 export type SubmissionSubTab = 'izin' | 'lembur' | 'shift' | 'exit';
 export type DocumentSubTab = 'slip' | 'pkwt';

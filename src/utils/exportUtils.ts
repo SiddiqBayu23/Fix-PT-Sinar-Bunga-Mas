@@ -6,6 +6,7 @@ import type {
   InvoiceSummary,
   LeaveRequest,
   OvertimeRequest,
+  PayrollPayout,
   PayrollSettings,
   PayslipComponent,
   ScheduleEntry,
@@ -21,13 +22,13 @@ import {
 } from './hrisLogic';
 import { DATA_GAP_LABELS, checkEmployeeData } from './pph21DataCheck';
 import { resolveEmployeePtkp } from './pph21';
-import {
-  summarizeKertasKerjaPph21,
-  type KertasKerjaPph21Row,
-} from './pph21KertasKerja';
+import { formatPayrollPayoutStatus } from './payrollPayout';
 
 /** MIME SpreadsheetML; dipakai semua unduhan agar Excel langsung membuka berkas .xls. */
 export const EXCEL_MIME = 'application/vnd.ms-excel;charset=utf-8;';
+
+/** Jumlah worksheet pada ekspor lengkap; label UI mengikuti angka ini. */
+export const FULL_WORKBOOK_SHEET_COUNT = 8;
 
 /** Label peran pada berkas ekspor (3 peran aplikasi). */
 const ROLE_EXPORT_LABELS: Record<UserRole, string> = {
@@ -44,8 +45,31 @@ export interface ExcelSheet {
   columnWidths?: number[];
 }
 
+/**
+ * Buang karakter yang tidak sah di XML 1.0 (mis. kontrol dari copy-paste)
+ * supaya Excel tidak menolak berkas sebagai rusak. Surrogate pair valid
+ * (emoji) tetap dipertahankan.
+ */
+function stripInvalidXmlChars(value: string): string {
+  let out = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (
+      code === 0x9 ||
+      code === 0xa ||
+      code === 0xd ||
+      (code >= 0x20 && code <= 0xd7ff) ||
+      (code >= 0xe000 && code <= 0xfffd) ||
+      (code >= 0x10000 && code <= 0x10ffff)
+    ) {
+      out += char;
+    }
+  }
+  return out;
+}
+
 function xmlEscape(val: string | number | boolean | undefined | null): string {
-  return String(val ?? '')
+  return stripInvalidXmlChars(String(val ?? ''))
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -232,6 +256,17 @@ ${sheets.map(renderExcelWorksheet).join('\n')}
 </Workbook>`;
 }
 
+/** Bungkus nilai sel CSV: kutip bila mengandung pemisah/kutip/baris baru. */
+export function csvCell(value: string | number): string {
+  const text = String(value ?? '');
+  return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** CSV siap dibuka Excel Indonesia: pemisah `;`, BOM UTF-8, akhir baris CRLF. */
+export function renderCsvRows(rows: Array<Array<string | number>>): string {
+  return `\ufeff${rows.map((row) => row.map(csvCell).join(';')).join('\r\n')}\r\n`;
+}
+
 export function buildAttendanceExcel(records: AttendanceRecord[]): string {
   return renderExcelWorkbook([
     {
@@ -270,54 +305,178 @@ export function buildAttendanceExcel(records: AttendanceRecord[]): string {
   ]);
 }
 
-export function buildEmployeesExcel(employees: Employee[]): string {
-  return renderExcelWorkbook([
-    {
-      name: 'Karyawan',
-      headers: [
-        'NIK',
-        'Nama Lengkap',
-        'Jabatan',
-        'Divisi',
-        'Peran',
-        'Shift',
-        'Email',
-        'No HP',
-        'Tanggal Gabung',
-        'Jenis Kontrak',
-        'Akhir Kontrak',
-        'Kontrak Ditandatangani',
-        'Gaji Pokok',
-        'Tunjangan Jabatan',
-        'Tunjangan Makan & Transport',
-        'Sisa Cuti',
-        'Status Aktif',
-        'PTKP',
-        'NPWP',
-      ],
-      rows: employees.map((e) => [
-        e.nik,
-        e.name,
-        e.position,
-        e.division,
-        ROLE_EXPORT_LABELS[e.role] ?? 'Karyawan',
-        e.shiftCode,
-        e.email,
-        e.phone,
-        e.joinDate,
-        e.contractType,
-        e.contractEnd,
-        e.contractSigned ? 'Sudah' : 'Belum',
-        e.baseSalary,
-        e.positionAllowance,
-        e.mealTransportAllowance,
-        e.leaveQuota,
-        e.active ? 'Aktif' : 'Nonaktif',
-        e.ptkpStatus ?? '',
-        e.npwpNumber ?? '',
-      ]),
-    },
-  ]);
+export const EMPLOYEE_EXPORT_GROUPS = [
+  'Identitas & Kontak',
+  'Kepegawaian',
+  'Kontrak & Gaji',
+  'Pajak & Bank',
+] as const;
+
+export type EmployeeExportGroup = (typeof EMPLOYEE_EXPORT_GROUPS)[number];
+
+export interface EmployeeExportColumn {
+  id: string;
+  label: string;
+  group: EmployeeExportGroup;
+  /** Ikut tercentang saat dialog ekspor dibuka; kolom lain hanya bila dipilih HRD. */
+  defaultOn: boolean;
+  /** `nameOf(uid)` menghasilkan nama atasan langsung baris terkait. */
+  value: (emp: Employee, nameOf: (uid: string) => string) => string | number;
+}
+
+/**
+ * Katalog kolom Data Karyawan: satu-satunya sumber header & nilai untuk ekspor
+ * Excel maupun CSV, sehingga kedua berkas selalu memuat isi yang sama.
+ */
+export const EMPLOYEE_EXPORT_COLUMNS: EmployeeExportColumn[] = [
+  { id: 'nik', label: 'NIK', group: 'Identitas & Kontak', defaultOn: true, value: (e) => e.nik },
+  { id: 'nama', label: 'Nama Lengkap', group: 'Identitas & Kontak', defaultOn: true, value: (e) => e.name },
+  { id: 'jabatan', label: 'Jabatan', group: 'Identitas & Kontak', defaultOn: true, value: (e) => e.position },
+  { id: 'divisi', label: 'Divisi', group: 'Kepegawaian', defaultOn: true, value: (e) => e.division },
+  {
+    id: 'peran',
+    label: 'Peran',
+    group: 'Kepegawaian',
+    defaultOn: true,
+    value: (e) => ROLE_EXPORT_LABELS[e.role] ?? 'Karyawan',
+  },
+  { id: 'shift', label: 'Shift', group: 'Kepegawaian', defaultOn: true, value: (e) => e.shiftCode },
+  { id: 'email', label: 'Email', group: 'Identitas & Kontak', defaultOn: true, value: (e) => e.email },
+  { id: 'telepon', label: 'No HP', group: 'Identitas & Kontak', defaultOn: true, value: (e) => e.phone },
+  {
+    id: 'tanggalGabung',
+    label: 'Tanggal Gabung',
+    group: 'Kepegawaian',
+    defaultOn: true,
+    value: (e) => e.joinDate,
+  },
+  {
+    id: 'jenisKontrak',
+    label: 'Jenis Kontrak',
+    group: 'Kontrak & Gaji',
+    defaultOn: true,
+    value: (e) => e.contractType,
+  },
+  {
+    id: 'akhirKontrak',
+    label: 'Akhir Kontrak',
+    group: 'Kontrak & Gaji',
+    defaultOn: true,
+    value: (e) => e.contractEnd,
+  },
+  {
+    id: 'ttdKontrak',
+    label: 'Kontrak Ditandatangani',
+    group: 'Kontrak & Gaji',
+    defaultOn: true,
+    value: (e) => (e.contractSigned ? 'Sudah' : 'Belum'),
+  },
+  { id: 'gajiPokok', label: 'Gaji Pokok', group: 'Kontrak & Gaji', defaultOn: true, value: (e) => e.baseSalary },
+  { id: 'sisaCuti', label: 'Sisa Cuti', group: 'Kepegawaian', defaultOn: true, value: (e) => e.leaveQuota },
+  {
+    id: 'statusAktif',
+    label: 'Status Aktif',
+    group: 'Kepegawaian',
+    defaultOn: true,
+    value: (e) => (e.active ? 'Aktif' : 'Nonaktif'),
+  },
+  { id: 'ptkp', label: 'PTKP', group: 'Pajak & Bank', defaultOn: true, value: (e) => e.ptkpStatus ?? '' },
+  { id: 'npwp', label: 'NPWP', group: 'Pajak & Bank', defaultOn: true, value: (e) => e.npwpNumber ?? '' },
+  {
+    id: 'atasan',
+    label: 'Atasan Langsung',
+    group: 'Kepegawaian',
+    defaultOn: false,
+    value: (e, nameOf) => (e.supervisorUid ? nameOf(e.supervisorUid) : ''),
+  },
+  {
+    id: 'statusPresensi',
+    label: 'Kewajiban Presensi',
+    group: 'Kepegawaian',
+    defaultOn: false,
+    value: (e) => (e.attendanceExempt ? 'Bebas Absen' : 'Wajib Absen'),
+  },
+  { id: 'alamat', label: 'Alamat', group: 'Identitas & Kontak', defaultOn: false, value: (e) => e.address },
+  { id: 'nikKtp', label: 'NIK KTP', group: 'Identitas & Kontak', defaultOn: false, value: (e) => e.ktpNumber ?? '' },
+  {
+    id: 'noKk',
+    label: 'No Kartu Keluarga',
+    group: 'Identitas & Kontak',
+    defaultOn: false,
+    value: (e) => e.kkNumber ?? '',
+  },
+  {
+    id: 'tanggalLahir',
+    label: 'Tanggal Lahir',
+    group: 'Identitas & Kontak',
+    defaultOn: false,
+    value: (e) => e.birthDate ?? '',
+  },
+  { id: 'bank', label: 'Bank', group: 'Pajak & Bank', defaultOn: false, value: (e) => e.bankName ?? '' },
+  {
+    id: 'noRekening',
+    label: 'No Rekening',
+    group: 'Pajak & Bank',
+    defaultOn: false,
+    value: (e) => e.bankAccountNumber ?? '',
+  },
+];
+
+/** Kolom bawaan ekspor Data Karyawan (kolom katalog yang `defaultOn`). */
+export const DEFAULT_EMPLOYEE_EXPORT_COLUMNS = EMPLOYEE_EXPORT_COLUMNS.filter(
+  (column) => column.defaultOn
+).map((column) => column.id);
+
+/** Kolom terpilih dalam urutan katalog, supaya Excel dan CSV sama urutannya. */
+export function employeeExportColumns(
+  columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS
+): EmployeeExportColumn[] {
+  const wanted = new Set(columnIds);
+  return EMPLOYEE_EXPORT_COLUMNS.filter((column) => wanted.has(column.id));
+}
+
+export interface EmployeeExportTable {
+  headers: string[];
+  rows: Array<Array<string | number>>;
+}
+
+/**
+ * Susun header + baris Data Karyawan. `lookup` adalah sumber nama atasan langsung:
+ * saat yang diekspor hanya sebagian karyawan, isi `lookup` dengan daftar penuh.
+ */
+export function buildEmployeeExportTable(
+  employees: Employee[],
+  columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
+  lookup: Employee[] = employees
+): EmployeeExportTable {
+  const columns = employeeExportColumns(columnIds);
+  const names = new Map(lookup.map((emp) => [emp.uid, emp.name]));
+  return {
+    headers: columns.map((column) => column.label),
+    rows: employees.map((emp) =>
+      columns.map((column) => column.value(emp, (uid) => names.get(uid) ?? ''))
+    ),
+  };
+}
+
+/** Excel Data Karyawan (.xls satu sheet) dengan kolom pilihan HRD. */
+export function buildEmployeesExcel(
+  employees: Employee[],
+  columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
+  lookup?: Employee[]
+): string {
+  const table = buildEmployeeExportTable(employees, columnIds, lookup);
+  return renderExcelWorkbook([{ name: 'Karyawan', headers: table.headers, rows: table.rows }]);
+}
+
+/** CSV Data Karyawan (pemisah `;`, BOM UTF-8) dengan kolom pilihan HRD. */
+export function buildEmployeesCsv(
+  employees: Employee[],
+  columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
+  lookup?: Employee[]
+): string {
+  const table = buildEmployeeExportTable(employees, columnIds, lookup);
+  return renderCsvRows([table.headers, ...table.rows]);
 }
 
 /** Daftar kelengkapan data karyawan aplikasi untuk PPh 21 (satu baris per karyawan). */
@@ -338,8 +497,6 @@ export function buildPph21GapExcel(employees: Employee[]): string {
         'PTKP',
         'PTKP Seharusnya',
         'Gaji Pokok',
-        'Tunjangan Jabatan',
-        'Tunjangan Makan & Transport',
         'Kekurangan Data',
       ],
       rows: employees.map((e) => [
@@ -355,141 +512,10 @@ export function buildPph21GapExcel(employees: Employee[]): string {
         e.ptkpStatus ?? '',
         resolveEmployeePtkp(e),
         e.baseSalary,
-        e.positionAllowance,
-        e.mealTransportAllowance,
         checkEmployeeData(e)
           .map((key) => DATA_GAP_LABELS[key])
           .join('; '),
       ]),
-    },
-  ]);
-}
-
-/**
- * Workbook "Kertas Kerja PPh 21" (SpreadsheetML .xls) dari data aplikasi:
- * sheet perhitungan per karyawan + sheet rekap per PTKP/TER.
- */
-export function buildKertasKerjaPph21Excel(
-  rows: KertasKerjaPph21Row[],
-  periodLabel: string
-): string {
-  const totals = summarizeKertasKerjaPph21(rows);
-  const percent = (rate: number) => `${Number((rate * 100).toFixed(4))}%`;
-
-  const perPtkp = new Map<string, { jumlah: number; bruto: number; pph: number }>();
-  rows.forEach((row) => {
-    const key = `${row.ptkp} / ${row.ter}`;
-    const current = perPtkp.get(key) ?? { jumlah: 0, bruto: 0, pph: 0 };
-    current.jumlah += 1;
-    current.bruto += row.brutoBulan;
-    current.pph += row.pphBulan;
-    perPtkp.set(key, current);
-  });
-
-  return renderExcelWorkbook([
-    {
-      name: 'Kertas Kerja PPh 21',
-      title: `Kertas Kerja PPh 21 — ${periodLabel} (data aplikasi)`,
-      headers: [
-        'No',
-        'NIK Pegawai',
-        'NPWP/NIK',
-        'Nama Karyawan',
-        'Jabatan',
-        'Divisi',
-        'Status',
-        'PTKP',
-        'TER',
-        'Metode',
-        'Tarif TER',
-        'Hadir',
-        'Target HK',
-        'Gaji Pokok/bln',
-        'Tunjangan/bln',
-        'Penghasilan Lain/bln',
-        'Bruto/bln',
-        'Premi Pemberi Kerja',
-        'Bruto Pajak/bln',
-        'Bruto/setahun',
-        'PPh 21/bln',
-        'PPh 21/setahun',
-        'BPJS Kesehatan',
-        'JHT',
-        'JP',
-        'Potongan Lain',
-        'Take Home/bln',
-      ],
-      rows: [
-        ...rows.map((row) => [
-          row.no,
-          row.emp.nik,
-          row.identitasPajak,
-          row.emp.name,
-          row.emp.position,
-          row.emp.division,
-          row.emp.active ? 'Aktif' : 'Nonaktif',
-          row.ptkp,
-          row.ter,
-          row.metode === 'pasal17' ? 'Pasal 17' : 'TER',
-          row.metode === 'pasal17' ? '-' : percent(row.rate),
-          row.attendanceDays,
-          row.workDaysTarget,
-          row.gajiPokokBulan,
-          row.tunjanganBulan,
-          row.penghasilanLainBulan,
-          row.brutoBulan,
-          row.premiPemberiKerjaBulan,
-          row.brutoPajakBulan,
-          row.brutoSetahun,
-          row.pphBulan,
-          row.pphSetahun,
-          row.bpjsKesBulan,
-          row.jhtBulan,
-          row.jpBulan,
-          row.potonganLainBulan,
-          row.diterimaBulan,
-        ]),
-        [
-          'TOTAL',
-          `${totals.karyawan} karyawan`,
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          totals.gajiPokokBulan,
-          totals.tunjanganBulan,
-          totals.penghasilanLainBulan,
-          totals.brutoBulan,
-          totals.premiPemberiKerjaBulan,
-          totals.brutoPajakBulan,
-          totals.brutoSetahun,
-          totals.pphBulan,
-          totals.pphSetahun,
-          totals.bpjsKesBulan,
-          totals.jhtBulan,
-          totals.jpBulan,
-          totals.potonganLainBulan,
-          totals.diterimaBulan,
-        ],
-      ],
-    },
-    {
-      name: 'Rekap PTKP dan TER',
-      title: `Rekap PTKP & TER — ${periodLabel}`,
-      headers: ['PTKP / TER', 'Jumlah Karyawan', 'Bruto/bln', 'PPh 21/bln'],
-      rows: [
-        ...[...perPtkp.entries()]
-          .sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([key, value]) => [key, value.jumlah, value.bruto, value.pph]),
-        ['TOTAL', totals.karyawan, totals.brutoBulan, totals.pphBulan],
-      ],
     },
   ]);
 }
@@ -543,7 +569,7 @@ export function buildOvertimesExcel(overtimes: OvertimeRequest[]): string {
         'Jam Mulai',
         'Jam Selesai',
         'Durasi (Jam)',
-        'Estimasi Insentif (Rp)',
+        'Perkiraan Insentif (Rp, belum final)',
         'Uraian Pekerjaan',
         'Status',
         'Diproses Oleh',
@@ -613,12 +639,21 @@ export function buildExitClearancesExcel(exits: ExitClearanceRequest[]): string 
         'Hari Kerja Terakhir',
         'Alasan',
         'Checklist Selesai',
+        'Barang Inventaris',
         'Status',
         'Diajukan Pada',
         'Diproses Oleh',
       ],
       rows: exits.map((ex) => {
         const done = ex.checklist.filter((c) => c.cleared).length;
+        const assets = ex.assets ?? [];
+        const assetsDone = assets.filter((asset) => asset.status !== 'Dipegang').length;
+        const assetsLabel =
+          assets.length > 0
+            ? `${assetsDone}/${assets.length} selesai: ${assets
+                .map((asset) => `${asset.itemName} x${asset.quantity}`)
+                .join(', ')}`
+            : '-';
         return [
           ex.id,
           ex.nik,
@@ -628,6 +663,7 @@ export function buildExitClearancesExcel(exits: ExitClearanceRequest[]): string 
           ex.lastWorkingDate,
           ex.reason,
           `${done}/${ex.checklist.length}`,
+          assetsLabel,
           ex.status,
           ex.createdLabel,
           ex.reviewedBy || '-',
@@ -663,8 +699,15 @@ export function buildPayrollRecapExcel(
   components: PayslipComponent[] = [],
   settings: PayrollSettings = DEFAULT_PAYROLL_SETTINGS,
   userConfigs: Record<string, UserPayrollConfig> = {},
-  periodIncomes: EmployeePeriodIncome[] = []
+  periodIncomes: EmployeePeriodIncome[] = [],
+  payouts: PayrollPayout[] = [],
+  leaves: LeaveRequest[] = []
 ): string {
+  const payoutByUid = new Map(
+    payouts
+      .filter((payout) => payout.periodKey === periodKey)
+      .map((payout) => [payout.uid, payout])
+  );
   return renderExcelWorkbook([
     {
       name: 'Rekap Gaji',
@@ -676,12 +719,16 @@ export function buildPayrollRecapExcel(
         'Jabatan',
         'Cabang / Divisi',
         'Status Payout',
-        'Hari Hadir',
+        'Status Transfer',
+        'Nominal Ditransfer',
+        'Tanggal Transfer',
+        'Ref Transfer',
+        'Dicatat Oleh',
+        'Hari Dibayar',
         'Target Hari Kerja',
         'Gaji per Absen',
         'Gaji Kehadiran',
-        'Tunjangan Jabatan',
-        'Tunjangan Makan & Transport',
+        'Tunjangan (Komponen)',
         'Jam Lembur Disetujui',
         'Insentif Lembur',
         'Tambahan BOS (+)',
@@ -705,7 +752,8 @@ export function buildPayrollRecapExcel(
           components,
           settings,
           cfg,
-          periodIncomes
+          periodIncomes,
+          leaves
         );
         return [
           slip.periodLabel,
@@ -713,14 +761,18 @@ export function buildPayrollRecapExcel(
           emp.nik,
           emp.name,
           emp.position,
-          cfg?.workBranch || emp.workRegion || emp.division,
-          PAYOUT_STATUS_LABELS[slip.payoutStatus ?? 'active'],
-          slip.attendanceDays,
+           cfg?.workBranch || emp.workRegion || emp.division,
+           PAYOUT_STATUS_LABELS[slip.payoutStatus ?? 'active'],
+           formatPayrollPayoutStatus(payoutByUid.get(emp.uid), slip),
+           payoutByUid.get(emp.uid)?.amount ?? '',
+           payoutByUid.get(emp.uid)?.paidDate ?? '',
+           payoutByUid.get(emp.uid)?.transferRef ?? '',
+           payoutByUid.get(emp.uid)?.recordedBy ?? '',
+           slip.attendanceDays,
           slip.workDaysTarget,
           slip.dailyBaseRate,
           slip.earnedBasePay,
-          slip.earnedPositionAllowance,
-          slip.earnedMealAllowance,
+          slip.allowanceTotal,
           slip.overtimeHours,
           slip.overtimePay,
           slip.bosAddition ?? 0,
@@ -767,7 +819,12 @@ export function buildInvoiceExcel(summary: InvoiceSummary): string {
       summary.totalBiayaTenagaKerja,
     ],
     [`Manajemen Fee (${mgmtPct}%)`, '', summary.managementFee],
-    ['Subtotal Tagihan', '', summary.subtotalTagihan],
+    ...summary.additionalCharges.map((charge) => [
+      charge.description,
+      `${charge.qty}${charge.unit ? ` ${charge.unit}` : ''} x ${formatRupiah(charge.unitPrice)}`,
+      charge.amount,
+    ]),
+    ['Subtotal Tagihan', summary.totalAdditionalCharges > 0 ? 'termasuk nota tambahan' : '', summary.subtotalTagihan],
     [
       s.useDppNilaiLain
         ? `DPP Nilai Lain (${s.dppRatioNumerator}/${s.dppRatioDenominator} x Manajemen Fee)`
@@ -782,6 +839,9 @@ export function buildInvoiceExcel(summary: InvoiceSummary): string {
       summary.pph23Amount,
     ],
     ['GRAND TOTAL TAGIHAN', '', summary.grandTotal],
+    ...(summary.additionalNote
+      ? ([['Catatan Nota Tambahan', summary.additionalNote, '']] as Array<Array<string | number>>)
+      : []),
     ['', '', ''],
     ['Penandatangan', s.vendorSignatoryName, s.vendorSignatoryTitle],
   ];
@@ -819,7 +879,7 @@ export function buildInvoiceExcel(summary: InvoiceSummary): string {
       summary.totalBpuInInvoice,
       summary.totalBiayaTenagaKerja,
       summary.managementFee,
-      summary.subtotalTagihan,
+      summary.subtotalBiayaTenagaKerja,
     ],
   ];
 
@@ -945,13 +1005,20 @@ export interface FullExportDataset {
   userPayrollConfigs?: Record<string, UserPayrollConfig>;
   /** THR/bonus/insentif periode terpilih agar rekap & ekspor sama dengan tampilan. */
   periodIncomes?: EmployeePeriodIncome[];
+  /** Bukti transfer periode terpilih (status, nominal, tanggal, referensi, pencatat). */
+  payrollPayouts: PayrollPayout[];
 }
 
 /**
  * Generates a single Microsoft Excel SpreadsheetML (.xls) workbook containing
- * ALL HRIS & Attendance result tables across 7 dedicated worksheets.
+ * ALL HRIS & Attendance result tables across 8 dedicated worksheets.
  */
 export function buildExcelWorkbookXml(data: FullExportDataset): string {
+  const payoutByUid = new Map(
+    (data.payrollPayouts ?? [])
+      .filter((payout) => payout.periodKey === data.periodKey)
+      .map((payout) => [payout.uid, payout])
+  );
   const payrollRows = data.employees.map((emp) => {
     const slip = calculatePayslip(
       emp,
@@ -962,7 +1029,8 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       data.payslipComponents ?? [],
       data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
       data.userPayrollConfigs?.[emp.uid],
-      data.periodIncomes ?? []
+      data.periodIncomes ?? [],
+      data.leaves
     );
     return [
       slip.periodLabel,
@@ -971,14 +1039,18 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       emp.division,
       slip.attendanceDays,
       slip.earnedBasePay,
-      slip.earnedPositionAllowance,
-      slip.earnedMealAllowance,
+      slip.allowanceTotal,
       slip.overtimeHours,
       slip.overtimePay,
       slip.grossPay,
       slip.totalDeductions,
       slip.netPay,
       formatRupiah(slip.netPay),
+      formatPayrollPayoutStatus(payoutByUid.get(emp.uid), slip),
+      payoutByUid.get(emp.uid)?.amount ?? '',
+      payoutByUid.get(emp.uid)?.paidDate ?? '',
+      payoutByUid.get(emp.uid)?.transferRef ?? '',
+      payoutByUid.get(emp.uid)?.recordedBy ?? '',
     ];
   });
 
@@ -1054,16 +1126,20 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
         'NIK',
         'Nama',
         'Divisi',
-        'Hari Hadir',
+        'Hari Dibayar',
         'Gaji Pokok',
-        'Tunj. Jabatan',
-        'Tunj. Makan/Transp',
+        'Tunjangan (Komponen)',
         'Lembur (Jam)',
         'Insentif Lembur',
         'Gaji Kotor',
         'Total Potongan',
         'Take Home Pay',
         'Format Rupiah',
+        'Status Transfer',
+        'Nominal Ditransfer',
+        'Tanggal Transfer',
+        'Ref Transfer',
+        'Dicatat Oleh',
       ],
       rows: payrollRows,
     },
@@ -1085,7 +1161,7 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
     },
     {
       name: 'Lembur',
-      headers: ['ID', 'NIK', 'Nama', 'Divisi', 'Tanggal', 'Mulai', 'Selesai', 'Jam', 'Insentif (Rp)', 'Alasan', 'Status'],
+      headers: ['ID', 'NIK', 'Nama', 'Divisi', 'Tanggal', 'Mulai', 'Selesai', 'Jam', 'Perkiraan Insentif (Rp)', 'Alasan', 'Status'],
       rows: data.overtimes.map((o) => [
         o.id,
         o.nik,
@@ -1116,6 +1192,27 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
       ]),
     },
     {
+      name: 'Jadwal',
+      headers: [
+        'ID',
+        'NIK',
+        'Tanggal',
+        'Shift',
+        'Lokasi',
+        'Catatan',
+        'Status Tugas',
+      ],
+      rows: data.schedules.map((schedule) => [
+        schedule.id,
+        schedule.nik,
+        schedule.date,
+        schedule.shiftCode,
+        schedule.location,
+        schedule.notes || '-',
+        schedule.patrolCompleted ? 'Selesai' : 'Terjadwal',
+      ]),
+    },
+    {
       name: 'Exit Clearance',
       headers: ['ID', 'NIK', 'Nama', 'Divisi', 'Hari Terakhir', 'Checklist', 'Alasan', 'Status'],
       rows: data.exitClearances.map((ex) => [
@@ -1135,57 +1232,7 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
 }
 
 /**
- * Generates a complete JSON export archive of all HRIS records and payroll recap.
- */
-export function buildFullJsonExport(data: FullExportDataset): string {
-  const payrollSummary = data.employees.map((emp) => ({
-    nik: emp.nik,
-    name: emp.name,
-    division: emp.division,
-    ...calculatePayslip(
-      emp,
-      data.periodKey,
-      data.periodLabel,
-      data.attendance,
-      data.overtimes,
-      data.payslipComponents ?? [],
-      data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
-      data.userPayrollConfigs?.[emp.uid],
-      data.periodIncomes ?? []
-    ),
-  }));
-
-  const payload = {
-    company: 'PT Sinar Bunga Mas (One Stop Business Services)',
-    exportedAtWib: data.exportedAtWib,
-    scope: data.scopeLabel,
-    payrollPeriod: data.periodLabel,
-    totals: {
-      employees: data.employees.length,
-      attendance: data.attendance.length,
-      leaves: data.leaves.length,
-      overtimes: data.overtimes.length,
-      shiftSwaps: data.shiftSwaps.length,
-      exitClearances: data.exitClearances.length,
-      schedules: data.schedules.length,
-    },
-    data: {
-      employees: data.employees,
-      attendance: data.attendance,
-      leaves: data.leaves,
-      overtimes: data.overtimes,
-      shiftSwaps: data.shiftSwaps,
-      exitClearances: data.exitClearances,
-      schedules: data.schedules,
-      payrollSummary,
-    },
-  };
-
-  return JSON.stringify(payload, null, 2);
-}
-
-/**
- * Triggers a browser file download cleanly for any text/XML/CSV/JSON export.
+ * Triggers a browser file download cleanly for any text/XML/CSV export.
  */
 export function downloadTextFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -1193,8 +1240,11 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  link.remove();
+  // Jangan cabut URL sebelum peramban sempat memulai unduhan (Safari/Firefox).
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

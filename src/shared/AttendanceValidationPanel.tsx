@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Download,
@@ -12,6 +12,13 @@ import { R2Image } from './R2Image';
 import { AttendanceLocationMap } from './AttendanceLocationMap';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../utils/exportUtils';
 import { formatDuration, isIsoDateWithinRange } from '../utils/hrisLogic';
+
+/**
+ * Jumlah baris absensi yang dirender per tahap. Riwayat absensi bisa memuat
+ * ribuan baris (satu baris per absensi karyawan); merender semuanya sekaligus
+ * memblokir main thread sehingga tabel dimuat bertahap.
+ */
+const ROW_PAGE_SIZE = 60;
 
 interface AttendanceValidationPanelProps {
   onShowToast?: (message: string) => void;
@@ -45,6 +52,7 @@ export function AttendanceValidationPanel({
     distanceMeters: number;
     address: string;
   } | null>(null);
+  const [visibleCount, setVisibleCount] = useState(ROW_PAGE_SIZE);
 
   const isSupervisorScoped = Boolean(supervisorUid) || currentUser?.role === 'supervisor';
   const scopeOwnerUid = supervisorUid ?? currentUser?.uid ?? '';
@@ -91,6 +99,24 @@ export function AttendanceValidationPanel({
     [scopedAttendance, filter]
   );
 
+  // Kembali ke tahap pertama saat filter atau cakupan berubah.
+  useEffect(() => {
+    setVisibleCount(ROW_PAGE_SIZE);
+  }, [filter, isSupervisorScoped, scopeOwnerUid]);
+
+  /** Urut absensi terbaru lebih dulu supaya antrean validasi langsung terlihat. */
+  const sortedRecords = useMemo(
+    () =>
+      [...filteredRecords].sort((a, b) =>
+        a.date === b.date
+          ? (b.clockInTime ?? '').localeCompare(a.clockInTime ?? '')
+          : b.date.localeCompare(a.date)
+      ),
+    [filteredRecords]
+  );
+
+  const visibleRecords = sortedRecords.slice(0, visibleCount);
+
   const handleExportExcel = () => {
     const xml = buildAttendanceExcel(scopedAttendance);
     downloadTextFile(`rekap-absensi-sbum-${wibNow.isoDate}.xls`, xml, EXCEL_MIME);
@@ -105,13 +131,36 @@ export function AttendanceValidationPanel({
     status: 'Valid' | 'Ditolak'
   ) => {
     if (busyId) return;
+    const record = attendance.find((item) => item.id === recordId);
+    if (record && (record.adminValidationStatus ?? 'Menunggu') !== 'Menunggu') {
+      onShowToast?.('Validasi absensi ini sudah final dan tidak bisa diubah lagi.');
+      return;
+    }
+    if (status === 'Valid') {
+      const lanjut = window.confirm(
+        `Validasi absensi ${employeeName} sebagai Valid? Foto selfie masuk/pulang (termasuk thumbnail) akan DIHAPUS PERMANEN dari Cloudflare R2 dan keputusan ini tidak bisa dibatalkan.`
+      );
+      if (!lanjut) return;
+    } else {
+      const alasan = window.prompt(
+        `Alasan menolak absensi ${employeeName}:`,
+        'Foto atau GPS tidak sesuai'
+      );
+      if (alasan === null) return;
+      setBusyId(recordId);
+      try {
+        await validateAttendance(recordId, status, alasan.trim() || 'Foto atau GPS tidak sesuai');
+        onShowToast?.(`Absensi ${employeeName} ditolak.`);
+      } catch (err) {
+        onShowToast?.(err instanceof Error ? err.message : 'Gagal menyimpan validasi absensi.');
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
     setBusyId(recordId);
     try {
-      await validateAttendance(
-        recordId,
-        status,
-        status === 'Ditolak' ? 'Foto atau GPS tidak sesuai' : undefined
-      );
+      await validateAttendance(recordId, status, undefined);
       onShowToast?.(
         status === 'Valid'
           ? `Absensi ${employeeName} divalidasi Valid.`
@@ -138,6 +187,9 @@ export function AttendanceValidationPanel({
               {isSupervisorScoped
                 ? 'Verifikasi foto selfie dan koordinat GPS absensi masuk dan pulang anggota tim Anda'
                 : 'Verifikasi foto selfie dan koordinat GPS absensi masuk dan pulang karyawan'}
+            </p>
+            <p className="mt-1 text-[11px] font-semibold text-amber-700">
+              Foto selfie (asli + thumbnail) dihapus permanen dari Cloudflare R2 setelah absensi divalidasi Valid.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -246,14 +298,14 @@ export function AttendanceValidationPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRecords.length === 0 ? (
+              {sortedRecords.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-6 text-center text-slate-500">
                     Belum ada data absensi tercatat.
                   </td>
                 </tr>
               ) : (
-                filteredRecords.map((rec) => {
+                visibleRecords.map((rec) => {
                   const photos = localPhotos[rec.id];
                   const inPhoto = rec.clockInPhotoUrl || photos?.in;
                   const outPhoto = rec.clockOutPhotoUrl || photos?.out;
@@ -296,6 +348,7 @@ export function AttendanceValidationPanel({
                             >
                               <R2Image
                                 src={inPhoto}
+                                variant="thumb"
                                 alt="Foto Masuk"
                                 className="w-full h-full object-cover"
                               />
@@ -320,6 +373,7 @@ export function AttendanceValidationPanel({
                             >
                               <R2Image
                                 src={outPhoto}
+                                variant="thumb"
                                 alt="Foto Pulang"
                                 className="w-full h-full object-cover"
                               />
@@ -396,7 +450,12 @@ export function AttendanceValidationPanel({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || (valStatus ?? 'Menunggu') !== 'Menunggu'}
+                            title={
+                              (valStatus ?? 'Menunggu') !== 'Menunggu'
+                                ? 'Validasi sudah final'
+                                : undefined
+                            }
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Valid')}
                             className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
                               valStatus === 'Valid'
@@ -408,7 +467,12 @@ export function AttendanceValidationPanel({
                           </button>
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || (valStatus ?? 'Menunggu') !== 'Menunggu'}
+                            title={
+                              (valStatus ?? 'Menunggu') !== 'Menunggu'
+                                ? 'Validasi sudah final'
+                                : undefined
+                            }
                             onClick={() => void handleValidate(rec.id, rec.employeeName, 'Ditolak')}
                             className={`h-7 px-2.5 rounded-lg text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60 cursor-pointer ${
                               valStatus === 'Ditolak'
@@ -427,6 +491,22 @@ export function AttendanceValidationPanel({
             </tbody>
           </table>
         </div>
+
+        {visibleRecords.length < sortedRecords.length && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <p className="text-[11px] text-slate-500">
+              Menampilkan {visibleRecords.length} dari {sortedRecords.length} baris terbaru
+              (urut tanggal terbaru). Gunakan tombol di samping untuk memuat berikutnya.
+            </p>
+            <button
+              type="button"
+              onClick={() => setVisibleCount((count) => count + ROW_PAGE_SIZE)}
+              className="h-9 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0B2453] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            >
+              Tampilkan {ROW_PAGE_SIZE} baris lagi
+            </button>
+          </div>
+        )}
       </section>
 
       {photoPreview && (

@@ -16,7 +16,6 @@ import {
 import { useHris } from '../../context/HrisContext';
 import type { ShiftCode, ShiftTolerance } from '../../types/hris';
 import {
-  SHIFT_TEMPLATES,
   resolveDivisionShiftRule,
   resolveShiftTolerance,
   shiftTemplateName,
@@ -61,15 +60,19 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
     setDivisionShiftSwapAllowed,
     shiftTemplates,
     shiftTemplateFor,
-    hiddenShiftCodes,
+    hiddenShiftTemplates,
     addShiftTemplate,
     updateShiftTemplate,
     deleteShiftTemplate,
+    permanentDeleteShiftTemplate,
     restoreShiftTemplate,
   } = useHris();
 
   const [newDivName, setNewDivName] = useState('');
   const [submittingDiv, setSubmittingDiv] = useState(false);
+  const [confirmClearDivisions, setConfirmClearDivisions] = useState(false);
+  const [confirmDeleteDivision, setConfirmDeleteDivision] = useState<string | null>(null);
+  const [deletingDivBusy, setDeletingDivBusy] = useState(false);
   /** Divisi yang sedang membuka panel pengaturan shift (null = semua tertutup). */
   const [expandedDivision, setExpandedDivision] = useState<string | null>(null);
   /** Divisi yang sedang membuka form "+ Tambah shift" (null = tertutup). */
@@ -84,6 +87,13 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
     { mode: 'add' } | { mode: 'edit'; code: string } | null
   >(null);
   const [catalogDraft, setCatalogDraft] = useState(EMPTY_CATALOG_DRAFT);
+  const [confirmDeleteShiftCode, setConfirmDeleteShiftCode] = useState<string | null>(null);
+  const [confirmPermanentCode, setConfirmPermanentCode] = useState<string | null>(null);
+  const [catalogBusyCode, setCatalogBusyCode] = useState<string | null>(null);
+  const [catalogFeedback, setCatalogFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   /** Katalog shift aktif (bawaan yang belum dihapus + buatan HRD) dari context. */
   const shiftCatalog = shiftTemplates;
@@ -107,25 +117,54 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
     setCatalogDraft(EMPTY_CATALOG_DRAFT);
   };
 
-  const removeCatalogShift = (code: ShiftCode, name: string) => {
-    const builtin = Boolean(SHIFT_TEMPLATES[code]);
-    if (
-      !window.confirm(
-        builtin
-          ? `Hapus shift bawaan "${name}" dari katalog? Shift ini berhenti ditawarkan ke divisi/karyawan baru; karyawan yang masih memakainya harus dipindah lebih dulu. Bisa dipulihkan lewat "Pulihkan shift".`
-          : `Hapus shift "${name}" dari katalog? Shift yang masih dipakai karyawan tidak bisa dihapus.`
-      )
-    ) {
-      return;
-    }
-    const res = deleteShiftTemplate(code);
-    onShowToast(res.ok ? `Shift "${name}" dihapus dari katalog.` : res.error);
-    if (res.ok && catalogForm?.mode === 'edit' && catalogForm.code === code) setCatalogForm(null);
+  const notifyCatalog = (ok: boolean, message: string) => {
+    setCatalogFeedback({ ok, message });
+    onShowToast(message);
   };
 
-  const restoreCatalogShift = (code: ShiftCode, name: string) => {
-    const res = restoreShiftTemplate(code);
-    onShowToast(
+  const hideCatalogShift = async (code: ShiftCode, name: string) => {
+    setCatalogBusyCode(code);
+    const res = await deleteShiftTemplate(code);
+    setCatalogBusyCode(null);
+    if (!res.ok) {
+      notifyCatalog(false, res.error);
+      return;
+    }
+    const movedNote =
+      res.movedEmployees && res.movedEmployees > 0
+        ? ` ${res.movedEmployees} karyawan otomatis dipindahkan ke shift bawaan divisinya.`
+        : '';
+    notifyCatalog(true, `Shift "${name}" dihapus dari katalog.${movedNote}`);
+    setConfirmDeleteShiftCode(null);
+    if (catalogForm?.mode === 'edit' && catalogForm.code === code) setCatalogForm(null);
+  };
+
+  const eraseCatalogShiftPermanently = async (code: ShiftCode, name: string) => {
+    setCatalogBusyCode(code);
+    const res = await permanentDeleteShiftTemplate(code);
+    setCatalogBusyCode(null);
+    if (!res.ok) {
+      notifyCatalog(false, res.error);
+      setConfirmDeleteShiftCode(null);
+      setConfirmPermanentCode(null);
+      return;
+    }
+    const movedNote =
+      res.movedEmployees && res.movedEmployees > 0
+        ? ` ${res.movedEmployees} karyawan dipindahkan ke shift bawaan divisinya.`
+        : '';
+    notifyCatalog(true, `Shift "${name}" dihapus permanen.${movedNote}`);
+    setConfirmDeleteShiftCode(null);
+    setConfirmPermanentCode(null);
+    if (catalogForm?.mode === 'edit' && catalogForm.code === code) setCatalogForm(null);
+  };
+
+  const restoreCatalogShift = async (code: ShiftCode, name: string) => {
+    setCatalogBusyCode(code);
+    const res = await restoreShiftTemplate(code);
+    setCatalogBusyCode(null);
+    notifyCatalog(
+      res.ok,
       res.ok ? `Shift "${name}" dipulihkan ke katalog.` : res.error ?? 'Gagal memulihkan shift.'
     );
   };
@@ -248,37 +287,53 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
               bawaannya. Security bisa 24 jam, Cleaning Service cukup sampai sore.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={divisions.length === 0}
-            onClick={async () => {
-              const assigned = employees.filter((emp) =>
-                divisions.some((div) => div.toLowerCase() === emp.division.toLowerCase())
-              ).length;
-              const warn =
-                assigned > 0
-                  ? `\n\nPerhatian: ${assigned} karyawan masih memakai divisi ini. Label divisi mereka tetap tersimpan, tetapi menambah/memindah karyawan perlu divisi baru.`
-                  : '';
-              if (
-                !window.confirm(
-                  `Hapus SEMUA ${divisions.length} divisi beserta aturan jam kerjanya?${warn}`
-                )
-              ) {
-                return;
-              }
-              const res = await clearAllDivisions();
-              setExpandedDivision(null);
-              onShowToast(
-                res.ok
-                  ? `Semua divisi (${divisions.length}) beserta aturan shift dihapus.`
-                  : res.error ?? 'Gagal menghapus divisi.'
-              );
-            }}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 font-extrabold text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed self-start"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Hapus Semua Divisi</span>
-          </button>
+          {confirmClearDivisions ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 self-start">
+              <span className="text-[11px] font-bold text-rose-800">
+                Hapus semua {divisions.length} divisi?{' '}
+                {employees.filter((emp) => emp.active).length} karyawan aktif masih memakai divisi
+                ini dan label divisinya tidak ikut diubah.
+              </span>
+              <button
+                type="button"
+                disabled={deletingDivBusy}
+                onClick={async () => {
+                  setDeletingDivBusy(true);
+                  const total = divisions.length;
+                  const res = await clearAllDivisions();
+                  setDeletingDivBusy(false);
+                  setConfirmClearDivisions(false);
+                  setExpandedDivision(null);
+                  onShowToast(
+                    res.ok
+                      ? `Semua divisi (${total}) beserta aturan shift dihapus.`
+                      : res.error ?? 'Gagal menghapus divisi.'
+                  );
+                }}
+                className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {deletingDivBusy ? 'Menghapus...' : 'Ya, Hapus Semua'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingDivBusy}
+                onClick={() => setConfirmClearDivisions(false)}
+                className="h-7 px-2.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={divisions.length === 0}
+              onClick={() => setConfirmClearDivisions(true)}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 font-extrabold text-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed self-start"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus Semua Divisi</span>
+            </button>
+          )}
         </div>
 
         {/* Tambah divisi */}
@@ -417,31 +472,51 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
                         )}
                         <span>{expanded ? 'Tutup' : 'Atur shift'}</span>
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Hapus divisi ${div}`}
-                        onClick={async () => {
-                          const warn =
-                            memberCount > 0
-                              ? `\n\nPerhatian: ${memberCount} karyawan masih terdaftar di divisi ini. Label divisi mereka tetap tersimpan.`
-                              : '';
-                          if (
-                            !window.confirm(
-                              `Hapus divisi "${div}" beserta aturan jam kerjanya?${warn}`
-                            )
-                          ) {
-                            return;
-                          }
-                          const res = await deleteDivision(div);
-                          if (expandedDivision === div) setExpandedDivision(null);
-                          onShowToast(
-                            res.ok ? `Divisi "${div}" dihapus.` : res.error ?? 'Gagal menghapus divisi.'
-                          );
-                        }}
-                        className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteDivision === div ? (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1">
+                          <span className="text-[10px] font-bold text-rose-800">
+                            Hapus {div}?{' '}
+                            {employees.filter((emp) => emp.active && emp.division === div).length}{' '}
+                            karyawan aktif terdampak
+                          </span>
+                          <button
+                            type="button"
+                            disabled={deletingDivBusy}
+                            onClick={async () => {
+                              setDeletingDivBusy(true);
+                              const res = await deleteDivision(div);
+                              setDeletingDivBusy(false);
+                              setConfirmDeleteDivision(null);
+                              if (expandedDivision === div) setExpandedDivision(null);
+                              onShowToast(
+                                res.ok
+                                  ? `Divisi "${div}" dihapus.`
+                                  : res.error ?? 'Gagal menghapus divisi.'
+                              );
+                            }}
+                            className="h-6 px-2 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                          >
+                            Hapus
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingDivBusy}
+                            onClick={() => setConfirmDeleteDivision(null)}
+                            className="h-6 px-1.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-600 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Hapus divisi ${div}`}
+                          onClick={() => setConfirmDeleteDivision(div)}
+                          className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1086,8 +1161,8 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {shiftCatalog.length} shift tersedia. Shift buatan HRD bisa dipakai divisi mana pun
-              lewat &ldquo;Tambah shift&rdquo;. Shift bawaan boleh dihapus &amp; dipulihkan kapan
-              saja.
+              lewat &ldquo;Tambah shift&rdquo;. Semua shift bisa diubah jamnya per divisi, dihapus,
+              dan dipulihkan kapan saja.
             </p>
           </div>
           <button
@@ -1102,6 +1177,27 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
             <span>Tambah Shift</span>
           </button>
         </div>
+
+        {catalogFeedback && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 ${
+              catalogFeedback.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            }`}
+          >
+            <span>{catalogFeedback.message}</span>
+            <button
+              type="button"
+              aria-label="Tutup pesan katalog"
+              onClick={() => setCatalogFeedback(null)}
+              className="shrink-0 opacity-60 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {catalogForm?.mode === 'add' && (
           <form
@@ -1210,10 +1306,15 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
                               aria-label={`Hapus shift ${tpl.name}`}
                               title={
                                 tpl.custom
-                                  ? 'Hapus shift dari katalog'
+                                  ? 'Hapus shift dari katalog atau hapus permanen'
                                   : 'Hapus shift bawaan dari katalog (bisa dipulihkan)'
                               }
-                              onClick={() => removeCatalogShift(tpl.code, tpl.name)}
+                              onClick={() => {
+                                setCatalogFeedback(null);
+                                setConfirmDeleteShiftCode(
+                                  confirmDeleteShiftCode === tpl.code ? null : tpl.code
+                                );
+                              }}
                               className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1222,6 +1323,56 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
                         )}
                       </td>
                     </tr>
+                    {confirmDeleteShiftCode === tpl.code && (
+                      <tr>
+                        <td colSpan={6} className="pb-3">
+                          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div className="text-[11px] text-rose-900 space-y-0.5">
+                              <div className="font-extrabold">
+                                Hapus shift &ldquo;{tpl.name}&rdquo;?
+                              </div>
+                              <p className="text-rose-700">
+                                {usedByEmployees > 0
+                                  ? `${usedByEmployees} karyawan memakai shift ini dan akan otomatis dipindahkan ke shift bawaan divisinya.`
+                                  : 'Shift akan disembunyikan dari pilihan divisi & karyawan baru. Riwayat lama tetap terbaca.'}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={catalogBusyCode === tpl.code}
+                                onClick={() => void hideCatalogShift(tpl.code, tpl.name)}
+                                className="h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                              >
+                                {catalogBusyCode === tpl.code
+                                  ? 'Menghapus...'
+                                  : 'Hapus dari Katalog'}
+                              </button>
+                              {tpl.custom && (
+                                <button
+                                  type="button"
+                                  disabled={catalogBusyCode === tpl.code}
+                                  onClick={() =>
+                                    void eraseCatalogShiftPermanently(tpl.code, tpl.name)
+                                  }
+                                  className="h-8 px-3 rounded-lg border border-rose-300 bg-white text-rose-700 hover:bg-rose-100 text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                                >
+                                  Hapus Permanen
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={catalogBusyCode === tpl.code}
+                                onClick={() => setConfirmDeleteShiftCode(null)}
+                                className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                     {editing && (
                       <tr>
                         <td colSpan={6} className="pb-3">
@@ -1257,43 +1408,77 @@ export function DivisiShiftPanel({ onShowToast }: DivisiShiftPanelProps) {
           </table>
         </div>
 
-        {hiddenShiftCodes.length > 0 && (
+        {hiddenShiftTemplates.length > 0 && (
           <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-2">
             <div className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">
-              Shift bawaan yang dihapus ({hiddenShiftCodes.length})
+              Shift yang dihapus ({hiddenShiftTemplates.length})
             </div>
             <p className="text-[11px] text-slate-500">
               Shift ini tidak lagi ditawarkan ke divisi/karyawan baru. Absensi &amp; jadwal lama
-              yang memakainya tetap terbaca.
+              yang memakainya tetap terbaca, dan shift bisa dipulihkan kapan saja.
             </p>
             <div className="flex flex-wrap gap-1.5">
-              {hiddenShiftCodes.map((code) => {
-                const tpl = SHIFT_TEMPLATES[code];
-                if (!tpl) return null;
-                return (
-                  <div
-                    key={code}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white pl-2.5 pr-1.5 py-1"
-                  >
-                    <span className="text-[11px] font-bold text-slate-700">
-                      {tpl.name}{' '}
-                      <span className="font-mono font-normal text-slate-500">
-                        {tpl.startTime}–{tpl.endTime}
-                      </span>
+              {hiddenShiftTemplates.map((tpl) => (
+                <div
+                  key={tpl.code}
+                  className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white pl-2.5 pr-1.5 py-1"
+                >
+                  <span className="text-[11px] font-bold text-slate-700">
+                    {tpl.name}{' '}
+                    <span className="font-mono font-normal text-slate-500">
+                      {tpl.startTime}–{tpl.endTime}
                     </span>
-                    <button
-                      type="button"
-                      aria-label={`Pulihkan shift ${tpl.name}`}
-                      title="Pulihkan shift ke katalog"
-                      onClick={() => restoreCatalogShift(code, tpl.name)}
-                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[10px] font-extrabold cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      Pulihkan
-                    </button>
-                  </div>
-                );
-              })}
+                    <span className="ml-1.5 text-[9px] font-extrabold text-slate-500">
+                      {tpl.custom ? 'Buatan HRD' : 'Bawaan'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={catalogBusyCode === tpl.code}
+                    aria-label={`Pulihkan shift ${tpl.name}`}
+                    title="Pulihkan shift ke katalog"
+                    onClick={() => void restoreCatalogShift(tpl.code, tpl.name)}
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Pulihkan
+                  </button>
+                  {tpl.custom && (
+                    confirmPermanentCode === tpl.code ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={catalogBusyCode === tpl.code}
+                          onClick={() => void eraseCatalogShiftPermanently(tpl.code, tpl.name)}
+                          className="h-7 px-2 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                        >
+                          {catalogBusyCode === tpl.code ? 'Menghapus...' : 'Ya, Permanen'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={catalogBusyCode === tpl.code}
+                          onClick={() => setConfirmPermanentCode(null)}
+                          className="h-7 px-2 rounded-md border border-slate-200 bg-white text-[10px] font-bold text-slate-600 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={catalogBusyCode === tpl.code}
+                        aria-label={`Hapus permanen shift ${tpl.name}`}
+                        title="Hapus permanen jika belum dipakai di riwayat absensi/jadwal"
+                        onClick={() => setConfirmPermanentCode(tpl.code)}
+                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Hapus Permanen
+                      </button>
+                    )
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         )}

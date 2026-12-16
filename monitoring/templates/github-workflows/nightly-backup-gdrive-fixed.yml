@@ -1,0 +1,47 @@
+# PERBAIKAN WORKFLOW BACKUP R2 -> GOOGLE DRIVE
+# Salin ke: frontend/.github/workflows/nightly-backup-gdrive.yml lalu push ke branch main.
+#
+# PENTING (Alasan perubahan dari versi lama):
+# File lama memakai `rclone move r2:sbe-hris-media/attendance ...` tanpa `--min-age`.
+# Di aplikasi ini:
+#   1. Shift MALAM (22:00-06:00) & SECURITY24 (07:00-07:00) masih berjalan melewati 00:00 WIB.
+#   2. HRD memvalidasi foto presensi keesokan hari / beberapa hari kemudian di panel Validasi.
+# Jika `rclone move` langsung memindahkan seluruh `attendance/` tiap tengah malam, foto absensi
+# yang masih berstatus "Menunggu" akan hilang (HTTP 404 di R2) sebelum sempat dilihat HRD!
+#
+# Pola yang aman:
+#   Tahap 1: `rclone copy` objek berumur >= 1 hari ke Google Drive (arsip aman, tidak menghapus R2).
+#   Tahap 2: `rclone move` hanya untuk sisa objek yang sudah berumur >= 30 hari (atau biarkan
+#            R2 Lifecycle Rule yang menghapus objek > 30 hari setelah sudah ter-copy ke Drive).
+
+name: Nightly Backup R2 Attendance to Google Drive
+
+on:
+  schedule:
+    # 18:00 UTC = 01:00 WIB (setiap hari)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup-attendance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup rclone
+        uses: AnimMouse/setup-rclone@v1
+        with:
+          rclone_config: ${{ secrets.RCLONE_CONFIG }}
+
+      - name: Salin arsip foto presensi (umur >= 24 jam) ke Google Drive
+        run: |
+          TANGGAL=$(TZ="Asia/Jakarta" date -d "yesterday" +"%Y/%m/%d")
+          rclone copy r2:sbe-hris-media/attendance gdrive:SBUM_HRIS_Backup/attendance/$TANGGAL \
+            --min-age 24h --max-age 48h --transfers=8 --checkers=16 --stats=30s
+
+      - name: Salin dokumen permanen (profiles & documents) secara inkremental
+        run: |
+          rclone sync r2:sbe-hris-media/profiles gdrive:SBUM_HRIS_Backup/profiles --transfers=8 --checkers=16
+          rclone sync r2:sbe-hris-media/documents gdrive:SBUM_HRIS_Backup/documents --transfers=8 --checkers=16
+
+      - name: Bersihkan foto presensi lama di R2 (umur >= 30 hari) setelah terbackup
+        run: |
+          rclone delete r2:sbe-hris-media/attendance --min-age 30d --rmdirs

@@ -371,6 +371,7 @@ export function PresensiView({ onOpenAttendance, onNavigateToSettings }: Presens
                     {inPhoto ? (
                       <R2Image
                         src={inPhoto}
+                        variant="thumb"
                         alt="Selfie Masuk"
                         className="w-full h-24 object-cover rounded-xl border border-slate-200 bg-slate-100"
                       />
@@ -386,6 +387,7 @@ export function PresensiView({ onOpenAttendance, onNavigateToSettings }: Presens
                     {outPhoto ? (
                       <R2Image
                         src={outPhoto}
+                        variant="thumb"
                         alt="Selfie Pulang"
                         className="w-full h-24 object-cover rounded-xl border border-slate-200 bg-slate-100"
                       />

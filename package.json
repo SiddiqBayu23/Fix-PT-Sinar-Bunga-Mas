@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,22 +10,31 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "node scripts/run-utils-tests.mjs"
+    "test": "node scripts/run-utils-tests.mjs",
+    "vapid:generate": "node scripts/generate-vapid-keys.mjs",
+    "versi": "node scripts/rilis.mjs status",
+    "rilis": "node scripts/rilis.mjs rilis",
+    "rollback": "node scripts/rilis.mjs rollback"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.2",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/leaflet": "^1.9.23",
     "@vitejs/plugin-react": "^6.1.1",
     "eslint": "^10.15.0",
+    "jspdf": "^4.2.1",
     "jsqr": "^1.4.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.546.0",
+    "mammoth": "^1.13.1",
     "motion": "^12.23.24",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

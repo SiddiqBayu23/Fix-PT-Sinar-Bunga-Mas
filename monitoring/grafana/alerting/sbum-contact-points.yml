@@ -1,0 +1,50 @@
+# Contact point + notification policy SBUM (Telegram).
+#
+# Salin ke: /etc/grafana/provisioning/alerting/sbum-contact-points.yml (self-host)
+# Grafana Cloud: Alerting -> Contact points -> New contact point -> Telegram,
+# lalu tempel Bot Token & Chat ID (lihat tabel di grafana/README.md).
+#
+# Nilai bot token/chat id TIDAK disimpan di repo. Gunakan environment variable
+# ${TELEGRAM_BOT_TOKEN} / ${TELEGRAM_CHAT_ID} pada Grafana self-host, atau isi
+# langsung di UI Grafana Cloud (tersimpan terenkripsi, tidak masuk Git).
+
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: SBUM Telegram
+    receivers:
+      - uid: sbum-telegram
+        type: telegram
+        disableResolveMessage: false
+        settings:
+          bottoken: ${TELEGRAM_BOT_TOKEN}
+          chatid: ${TELEGRAM_CHAT_ID}
+          message: |
+            {{ if eq .Status "firing" }}🔥 <b>FIRING</b>{{ else }}✅ <b>RESOLVED</b>{{ end }}
+            {{ range .Alerts }}
+            <b>{{ .Labels.alertname }}</b>
+            {{ .Annotations.summary }}
+            {{ if .Annotations.description }}{{ .Annotations.description }}{{ end }}
+            {{ if .Labels.check }}cek: <code>{{ .Labels.check }}</code>{{ end }}
+            {{ end }}
+            Dashboard: {{ .ExternalURL }}
+
+policies:
+  - orgId: 1
+    receiver: SBUM Telegram
+    group_by: ["alertname", "check"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+    routes:
+      - receiver: SBUM Telegram
+        matchers: ['severity = critical']
+        group_wait: 10s
+        repeat_interval: 1h
+      - receiver: SBUM Telegram
+        matchers: ['severity = warning']
+        repeat_interval: 4h
+      - receiver: SBUM Telegram
+        matchers: ['severity = info']
+        repeat_interval: 24h

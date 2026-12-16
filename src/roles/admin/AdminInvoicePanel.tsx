@@ -3,17 +3,22 @@ import {
   Building2,
   Download,
   FileText,
+  Plus,
   Printer,
   Receipt,
   RotateCcw,
   Save,
   Settings2,
   ShieldAlert,
+  Shirt,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import type {
   EmployeePayoutStatus,
+  InvoiceAdditionalCharge,
+  InvoicePeriodExtras,
   InvoiceSettings,
   Pph23Basis,
 } from '../../types/hris';
@@ -25,6 +30,7 @@ import {
   calculateClientInvoice,
   formatRupiah,
   mergePayrollSettings,
+  normalizeInvoiceCharges,
   resolvePayrollPeriodRange,
 } from '../../utils/hrisLogic';
 
@@ -64,7 +70,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
   const savedInv = mergedPayroll.invoiceSettings ?? DEFAULT_INVOICE_SETTINGS;
 
   const periods = useMemo(
-    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 12),
+    () => buildRecentPayslipPeriods(wibNow.year, wibNow.month + 1, 24),
     [wibNow.year, wibNow.month]
   );
   const [selectedPeriodKey, setSelectedPeriodKey] = useState(periods[0].key);
@@ -133,12 +139,71 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
 
   if (!currentUser || currentUser.role !== 'hrd') return null;
 
+  // Nota tambahan (mis. peminjaman seragam) hanya berlaku untuk periode invoice yang sedang dipilih.
+  const draftExtras: InvoicePeriodExtras = draftInv.periodExtras?.[selectedPeriodKey] ?? {
+    charges: [],
+    note: '',
+  };
+  const draftChargeTotal = draftExtras.charges.reduce(
+    (sum, c) => sum + Math.round((Number(c.qty) || 0) * (Number(c.unitPrice) || 0)),
+    0
+  );
+
+  const setDraftExtras = (next: InvoicePeriodExtras) => {
+    setDraftInv((prev) => {
+      const periodExtras = { ...(prev.periodExtras ?? {}) };
+      // Baris kosong tetap disimpan di draft (agar bisa diisi); penyaringan nilai dilakukan saat simpan.
+      if (next.charges.length === 0 && !next.note.trim()) {
+        delete periodExtras[selectedPeriodKey];
+      } else {
+        periodExtras[selectedPeriodKey] = next;
+      }
+      return { ...prev, periodExtras };
+    });
+  };
+
+  const handleAddChargeRow = () => {
+    setDraftExtras({
+      ...draftExtras,
+      charges: [
+        ...draftExtras.charges,
+        {
+          id: `chg_${Date.now()}_${draftExtras.charges.length + 1}`,
+          description: '',
+          qty: 1,
+          unit: 'pcs',
+          unitPrice: 0,
+        },
+      ],
+    });
+  };
+
+  const handleUpdateChargeRow = (id: string, patch: Partial<InvoiceAdditionalCharge>) => {
+    setDraftExtras({
+      ...draftExtras,
+      charges: draftExtras.charges.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const handleRemoveChargeRow = (id: string) => {
+    setDraftExtras({ ...draftExtras, charges: draftExtras.charges.filter((c) => c.id !== id) });
+  };
+
   const handleSaveInvoiceSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingSettings) return;
     setSavingSettings(true);
+    const periodExtras: Record<string, InvoicePeriodExtras> = {};
+    for (const [key, extras] of Object.entries(draftInv.periodExtras ?? {})) {
+      const charges = normalizeInvoiceCharges(extras?.charges).map(
+        ({ id, description, qty, unit, unitPrice }) => ({ id, description, qty, unit, unitPrice })
+      );
+      const note = String(extras?.note ?? '').trim();
+      if (charges.length > 0 || note) periodExtras[key] = { charges, note };
+    }
     const nextInv: InvoiceSettings = {
       ...draftInv,
+      periodExtras,
       managementFeeRate: parsePercentInput(mgmtFeePct, savedInv.managementFeeRate),
       ppnRate: parsePercentInput(ppnPct, savedInv.ppnRate),
       pph23Rate: parsePercentInput(pph23Pct, savedInv.pph23Rate),
@@ -153,17 +218,20 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
       onShowToast(res.error ?? 'Gagal menyimpan pengaturan invoice.');
       return;
     }
-    onShowToast('Pengaturan Invoice & Pajak Klien berhasil disimpan.');
+    setDraftInv(nextInv);
+    onShowToast('Pengaturan Invoice, Nota Tambahan & Pajak Klien berhasil disimpan.');
   };
 
   const handleResetNexaDefaults = () => {
-    setDraftInv({ ...DEFAULT_INVOICE_SETTINGS });
+    setDraftInv({ ...DEFAULT_INVOICE_SETTINGS, periodExtras: draftInv.periodExtras });
     setMgmtFeePct('8');
     setPpnPct('12');
     setPph23Pct('2');
     setEmpKesPct('4');
     setEmpTkPct('6.24');
-    onShowToast('Form diisi ulang dengan Template Project Nexa (Titan). Klik Simpan untuk menerapkan.');
+    onShowToast(
+      'Form diisi ulang dengan Template Project Nexa (Titan); nota tambahan tiap periode dibiarkan tetap. Klik Simpan untuk menerapkan.'
+    );
   };
 
   const handleExportInvoiceExcel = () => {
@@ -247,6 +315,8 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
             </div>
             <div className="text-[11px] text-[#9B710D]/80 mt-0.5">
               {invoiceSummary.lines.length} tenaga kerja ditagihkan
+              {invoiceSummary.totalAdditionalCharges > 0 &&
+                ` • Nota tambahan ${formatRupiah(invoiceSummary.totalAdditionalCharges)}`}
             </div>
           </div>
 
@@ -271,7 +341,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
               +{formatRupiah(invoiceSummary.managementFee)}
             </div>
             <div className="text-[10px] text-slate-500 mt-0.5">
-              Subtotal: {formatRupiah(invoiceSummary.subtotalTagihan)}
+              Subtotal TK + Fee: {formatRupiah(invoiceSummary.subtotalBiayaTenagaKerja)}
             </div>
           </div>
 
@@ -389,9 +459,25 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                     {formatRupiah(invoiceSummary.managementFee)}
                   </td>
                 </tr>
+                {invoiceSummary.additionalCharges.map((charge) => (
+                  <tr key={charge.id}>
+                    <td className="py-3 px-4">
+                      <div className="font-bold text-[#0B2453]">{charge.description}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {charge.qty}
+                        {charge.unit ? ` ${charge.unit}` : ' unit'} × {formatRupiah(charge.unitPrice)} &bull;
+                        Nota tambahan non-payroll
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                      {formatRupiah(charge.amount)}
+                    </td>
+                  </tr>
+                ))}
                 <tr className="bg-slate-50/80">
                   <td className="py-2.5 px-4 text-right font-extrabold text-[#0B2453]">
                     Subtotal Tagihan
+                    {invoiceSummary.totalAdditionalCharges > 0 && ' (Termasuk Nota Tambahan)'}
                   </td>
                   <td className="py-2.5 px-4 text-right font-mono font-extrabold text-[#0B2453] whitespace-nowrap">
                     {formatRupiah(invoiceSummary.subtotalTagihan)}
@@ -434,6 +520,15 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
               </tbody>
             </table>
           </div>
+
+          {invoiceSummary.additionalNote && (
+            <div className="rounded-2xl bg-[#F8FAFD] border border-slate-200/80 px-4 py-3 text-xs text-slate-700 break-inside-avoid">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#9B710D]">
+                Catatan Nota Tambahan
+              </div>
+              <p className="mt-1 whitespace-pre-line">{invoiceSummary.additionalNote}</p>
+            </div>
+          )}
 
           {invoiceSummary.totalBpuSeparate > 0 && (
             <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex items-start gap-2">
@@ -532,14 +627,31 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                             <select
                               aria-label={`Status payout ${emp.name}`}
                               value={line.payoutStatus}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextStatus = e.target.value as EmployeePayoutStatus;
+                                if (
+                                  (nextStatus === 'resign_hold' || nextStatus === 'batal_join') &&
+                                  !window.confirm(
+                                    `Ubah status ${emp.name} menjadi "${nextStatus}"? Slip periode ini akan menjadi Rp 0 dan karyawan keluar dari invoice.`
+                                  )
+                                ) {
+                                  e.target.value = line.payoutStatus;
+                                  return;
+                                }
                                 void updateUserPayrollConfig(emp.uid, {
                                   workDaysTarget: cfg?.workDaysTarget ?? 0,
-                                  payoutStatus: e.target.value as EmployeePayoutStatus,
-                                }).then(() =>
-                                  onShowToast(`Status ${emp.name} diperbarui.`)
-                                )
-                              }
+                                  payoutStatus: nextStatus,
+                                }).then((res) => {
+                                  if (res.ok) {
+                                    onShowToast(`Status ${emp.name} diperbarui.`);
+                                    return;
+                                  }
+                                  // Kembalikan pilihan ke status lama supaya UI tidak menampilkan
+                                  // perubahan yang gagal tersimpan.
+                                  e.target.value = line.payoutStatus;
+                                  onShowToast(res.error ?? `Gagal memperbarui status ${emp.name}.`);
+                                });
+                              }}
                               className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold text-[#0B2453]"
                             >
                               <option value="active">Aktif</option>
@@ -621,7 +733,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                         {formatRupiah(invoiceSummary.managementFee)}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        {formatRupiah(invoiceSummary.subtotalTagihan)}
+                        {formatRupiah(invoiceSummary.subtotalBiayaTenagaKerja)}
                       </td>
                     </tr>
                   </tfoot>
@@ -656,15 +768,25 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                       <select
                         aria-label={`Ubah status ${employee.name}`}
                         value={payoutStatus}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as EmployeePayoutStatus;
                           void updateUserPayrollConfig(employee.uid, {
                             workDaysTarget: cfg?.workDaysTarget ?? 0,
-                            payoutStatus: e.target.value as EmployeePayoutStatus,
-                            includeInInvoice: true,
-                          }).then(() =>
-                            onShowToast(`Status ${employee.name} diubah ke ${PAYOUT_STATUS_LABELS[e.target.value as EmployeePayoutStatus]}.`)
-                          )
-                        }
+                            payoutStatus: nextStatus,
+                            // Pertahankan pilihan "dikecualikan dari invoice" milik HRD;
+                            // jangan paksa karyawan kembali ke tagihan klien.
+                            includeInInvoice: cfg?.includeInInvoice !== false,
+                          }).then((res) => {
+                            if (res.ok) {
+                              onShowToast(
+                                `Status ${employee.name} diubah ke ${PAYOUT_STATUS_LABELS[nextStatus]}.`
+                              );
+                              return;
+                            }
+                            e.target.value = payoutStatus;
+                            onShowToast(res.error ?? `Gagal mengubah status ${employee.name}.`);
+                          });
+                        }}
                         className="h-8 rounded-lg border border-amber-300 bg-white px-2 text-[11px] font-bold text-[#0B2453]"
                       >
                         <option value="active">Aktifkan (Cairkan)</option>
@@ -867,6 +989,135 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
                 </label>
               </div>
             </div>
+          </section>
+
+          {/* Nota Tambahan Non-Payroll per Periode (mis. peminjaman seragam) */}
+          <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-xs border border-slate-200/80 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-start gap-2">
+                <Shirt className="w-4 h-4 text-[#C69214] mt-0.5" />
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0B2453]">
+                    Nota Tambahan Periode {selectedPeriod.label}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tagihan non-payroll, mis. <strong>peminjaman seragam</strong> oleh perusahaan klien. Baris
+                    di sini hanya masuk ke invoice periode <strong>{selectedPeriod.key}</strong>, tanpa
+                    Management Fee, tetapi ikut Subtotal Tagihan, DPP/PPN, dan PPh 23 bila basisnya Subtotal.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddChargeRow}
+                className="h-9 px-3 rounded-xl bg-[#0B2453] hover:bg-[#163A7A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#F4CE6A]" />
+                <span>Tambah Baris Nota</span>
+              </button>
+            </div>
+
+            {draftExtras.charges.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Belum ada nota tambahan untuk periode ini. Klik <strong>Tambah Baris Nota</strong> bila
+                perusahaan klien meminjam seragam atau ada tagihan non-payroll lain.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {draftExtras.charges.map((charge, idx) => (
+                  <div
+                    key={charge.id}
+                    className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-3 grid grid-cols-2 sm:grid-cols-12 gap-2 items-end"
+                  >
+                    <label className="col-span-2 sm:col-span-4 block space-y-1">
+                      <span className="text-[11px] font-bold text-slate-600">Deskripsi Baris {idx + 1}</span>
+                      <input
+                        type="text"
+                        placeholder="mis. Peminjaman Seragam (Sewa)"
+                        value={charge.description}
+                        onChange={(e) => handleUpdateChargeRow(charge.id, { description: e.target.value })}
+                        className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold"
+                      />
+                    </label>
+                    <label className="block space-y-1 sm:col-span-2">
+                      <span className="text-[11px] font-bold text-slate-600">Qty</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.01}
+                        value={charge.qty}
+                        onChange={(e) =>
+                          handleUpdateChargeRow(charge.id, { qty: Number(e.target.value) || 0 })
+                        }
+                        className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                      />
+                    </label>
+                    <label className="block space-y-1 sm:col-span-2">
+                      <span className="text-[11px] font-bold text-slate-600">Satuan</span>
+                      <input
+                        type="text"
+                        placeholder="pcs"
+                        value={charge.unit}
+                        onChange={(e) => handleUpdateChargeRow(charge.id, { unit: e.target.value })}
+                        className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1 sm:col-span-2">
+                      <span className="text-[11px] font-bold text-slate-600">Harga Satuan (Rp)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={charge.unitPrice}
+                        onChange={(e) =>
+                          handleUpdateChargeRow(charge.id, { unitPrice: Number(e.target.value) || 0 })
+                        }
+                        className="w-full h-9 rounded-xl border border-slate-300 bg-white px-3 text-xs font-mono font-bold"
+                      />
+                    </label>
+                    <div className="sm:col-span-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold text-slate-500">Subtotal</div>
+                        <div className="font-mono text-xs font-extrabold text-[#0B2453] truncate">
+                          {formatRupiah(
+                            Math.round((Number(charge.qty) || 0) * (Number(charge.unitPrice) || 0))
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveChargeRow(charge.id)}
+                        aria-label={`Hapus baris nota ${idx + 1}`}
+                        className="h-9 w-9 shrink-0 grid place-items-center rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                <div className="rounded-2xl bg-[#EEF3FA] border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-[#0B2453]">
+                    Total Nota Tambahan ({draftExtras.charges.length} baris)
+                  </span>
+                  <span className="font-mono font-extrabold text-[#0B2453]">
+                    {formatRupiah(draftChargeTotal)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-bold text-slate-600">
+                Catatan Nota Tambahan (opsional, ikut tercetak di invoice)
+              </span>
+              <textarea
+                rows={2}
+                value={draftExtras.note}
+                onChange={(e) => setDraftExtras({ ...draftExtras, note: e.target.value })}
+                placeholder="mis. Seragam dipinjam 12 pcs sejak 1 November 2026 dan wajib dikembalikan paling lambat 30 November 2026."
+                className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs"
+              />
+            </label>
           </section>
 
           {/* Tarif Fee, Pajak & BPJS Perusahaan */}

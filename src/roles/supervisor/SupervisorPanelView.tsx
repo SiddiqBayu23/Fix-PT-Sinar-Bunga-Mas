@@ -4,6 +4,8 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock3,
   DoorOpen,
   FileCheck2,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { ApprovalCard } from '../../shared/ApprovalCard';
+import { decidedMeta, type DecidedEntryShape } from '../../shared/approvalHistory';
 import { AssistedAttendancePanel } from '../../shared/AssistedAttendancePanel';
 import { AttendanceValidationPanel } from '../../shared/AttendanceValidationPanel';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
@@ -87,11 +90,13 @@ function SectionHeader({
   title,
   count,
   hint,
+  countLabel = 'menunggu',
 }: {
   icon: React.ReactNode;
   title: string;
   count: number;
   hint: string;
+  countLabel?: string;
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
@@ -101,12 +106,16 @@ function SectionHeader({
         <h2 className="text-sm sm:text-base font-extrabold text-[#0B2453]">{title}</h2>
       </div>
       <div className="text-right shrink-0">
-        <div className="text-xs font-extrabold text-[#0B2453] tabular-nums">{count} menunggu</div>
+        <div className="text-xs font-extrabold text-[#0B2453] tabular-nums">
+          {count} {countLabel}
+        </div>
         <div className="text-[11px] text-slate-500">{hint}</div>
       </div>
     </div>
   );
 }
+
+const HISTORY_PREVIEW_COUNT = 8;
 
 /**
  * Panel supervisor: hanya persetujuan pengajuan bawahan yang dirutekan ke dirinya
@@ -151,6 +160,7 @@ export function SupervisorPanelView({
   const canAddTeamMember = isOwnPanel && currentUser?.role === 'supervisor';
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
   const [internalSubTab, setInternalSubTab] = useState<SupervisorSubTab>(defaultSubTab);
   const subTab = activeSubTab ?? internalSubTab;
   const setSubTab = (tab: SupervisorSubTab) => {
@@ -349,14 +359,15 @@ export function SupervisorPanelView({
     }
   };
 
-  const decided = [
+  const decidedAll = [
     ...queue.izin.decided.map((item) => ({ id: `izin-${item.id}`, label: 'Izin/Cuti', item })),
     ...queue.lembur.decided.map((item) => ({ id: `lembur-${item.id}`, label: 'Lembur', item })),
     ...queue.shift.decided.map((item) => ({ id: `shift-${item.id}`, label: 'Tukar Shift', item })),
     ...queue.exit.decided.map((item) => ({ id: `exit-${item.id}`, label: 'Exit Clearance', item })),
-  ]
-    .sort((a, b) => b.item.createdLabel.localeCompare(a.item.createdLabel))
-    .slice(0, 8);
+  ].sort((a, b) => b.item.createdLabel.localeCompare(a.item.createdLabel));
+  const visibleDecided = historyExpanded
+    ? decidedAll
+    : decidedAll.slice(0, HISTORY_PREVIEW_COUNT);
 
   const emptyHint = 'Tidak ada pengajuan bawahan yang perlu diputuskan.';
 
@@ -1024,40 +1035,77 @@ export function SupervisorPanelView({
         <SectionHeader
           icon={<History className="w-4 h-4" />}
           title="Riwayat Keputusan Tim"
-          count={0}
-          hint="8 terbaru"
+          count={decidedAll.length}
+          countLabel="keputusan"
+          hint={historyExpanded ? 'Seluruh riwayat' : `${Math.min(decidedAll.length, HISTORY_PREVIEW_COUNT)} terbaru`}
         />
-        {decided.length === 0 ? (
+        {decidedAll.length === 0 ? (
           <p className="text-xs text-slate-500">Belum ada pengajuan bawahan yang diputuskan.</p>
         ) : (
-          <ul className="space-y-2">
-            {decided.map((entry) => (
-              <li
-                key={entry.id}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-[#F9FBFE] px-3.5 py-2.5"
+          <>
+            <ul
+              className={
+                historyExpanded
+                  ? 'space-y-2 max-h-[520px] overflow-y-auto pr-1'
+                  : 'space-y-2'
+              }
+            >
+              {visibleDecided.map((entry) => {
+                const meta = decidedMeta(entry.item as unknown as DecidedEntryShape);
+                const approved = entry.item.status === 'Disetujui';
+                return (
+                  <li
+                    key={entry.id}
+                    className="rounded-2xl border border-slate-200/80 bg-[#F9FBFE] px-4 py-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <span className="inline-flex rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                          {entry.label}
+                        </span>
+                        <div className="text-xs font-bold text-[#0B2453] truncate">
+                          {entry.item.employeeName}
+                        </div>
+                        {meta && (
+                          <div className="text-[11px] leading-relaxed text-slate-500">{meta}</div>
+                        )}
+                      </div>
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                          approved
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                        }`}
+                      >
+                        {approved ? (
+                          <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        {entry.item.status}
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {decidedAll.length > HISTORY_PREVIEW_COUNT && (
+              <button
+                type="button"
+                onClick={() => setHistoryExpanded((prev) => !prev)}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-[#0B2453] hover:bg-slate-50 cursor-pointer transition-colors"
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#0B2453] truncate">
-                    {entry.item.employeeName} &bull; {entry.label}
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {'date' in entry.item
-                      ? `${entry.item.date}${entry.item.reviewedBy ? ` • oleh ${entry.item.reviewedBy}` : ''}`
-                      : entry.item.reviewedBy
-                        ? `oleh ${entry.item.reviewedBy}`
-                        : ''}
-                  </div>
-                </div>
-                <span
-                  className={`text-xs font-extrabold shrink-0 ${
-                    entry.item.status === 'Disetujui' ? 'text-emerald-700' : 'text-red-700'
-                  }`}
-                >
-                  {entry.item.status}
-                </span>
-              </li>
-            ))}
-          </ul>
+                {historyExpanded
+                  ? 'Ringkas riwayat'
+                  : `Tampilkan semua ${decidedAll.length} keputusan`}
+                {historyExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </>
         )}
       </section>
 

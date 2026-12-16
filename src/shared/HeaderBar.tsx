@@ -9,6 +9,7 @@ import {
   Settings,
   Settings2,
   Shield,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { useHris } from '../context/HrisContext';
@@ -31,6 +32,7 @@ const DESKTOP_NAV: Array<{ id: MainTab; label: string; icon: React.ReactNode }> 
   { id: 'pengajuan', label: 'Pengajuan', icon: <ClipboardList className="w-4 h-4" /> },
   { id: 'dokumen', label: 'Dokumen', icon: <FolderOpen className="w-4 h-4" /> },
   { id: 'hrd', label: 'HRD', icon: <Settings className="w-4 h-4" /> },
+  { id: 'ai', label: 'AI', icon: <Sparkles className="w-4 h-4" /> },
   { id: 'pengaturan', label: 'Pengaturan', icon: <Settings2 className="w-4 h-4" /> },
 ];
 
@@ -88,12 +90,13 @@ export function HeaderBar({ activeTab, onSelectTab, pendingCount }: HeaderBarPro
                 (item.id !== 'hrd' ||
                   currentUser.role === 'hrd' ||
                   currentUser.role === 'supervisor') &&
+                (item.id !== 'ai' || currentUser.role === 'hrd') &&
                 !isTabHiddenForExempt(item.id, currentUser.attendanceExempt)
             ).map((item) => {
               const isActive = activeTab === item.id;
               const displayLabel =
                 currentUser.role === 'hrd' && item.id === 'beranda'
-                  ? 'Beranda Admin'
+                  ? 'Panel Admin'
                   : currentUser.role === 'supervisor' && item.id === 'beranda'
                     ? 'Tim Saya'
                     : item.id === 'hrd'

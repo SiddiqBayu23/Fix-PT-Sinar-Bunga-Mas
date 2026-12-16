@@ -42,16 +42,33 @@
 @media screen {
   :root {
     --sbm-canvas: transparent;
-    --sbm-surface: rgb(255 255 255 / 0.93);
-    --sbm-surface-95: rgb(255 255 255 / 0.97);
-    --sbm-surface-90: rgb(255 255 255 / 0.95);
-    --sbm-surface-80: rgb(255 255 255 / 0.90);
-    --sbm-surface-70: rgb(255 255 255 / 0.84);
-    --sbm-subtle: rgb(244 248 255 / 0.94);
-    --sbm-tint: rgb(234 242 253 / 0.92);
-    --sbm-tint-deep: rgb(219 231 249 / 0.94);
-    --sbm-hover-subtle: rgb(238 245 255 / 0.97);
-    --sbm-hover-tint: rgb(225 235 250 / 0.97);
+    /* Lapis kaca kartu: --sbm-card-opacity dipasang dari Pengaturan di <html>
+     * (0,01–1). Semua token permukaan kartu/panel mengalikannya, jadi satu
+     * penggeser mengatur kepekatan kaca di kartu (section.rounded-3xl,
+     * div.rounded-2xl.bg-white, article.rounded-2xl, .modal-panel) sekaligus
+     * baris zebra tabel yang memakai .bg-white. 1 = nilai asli di belakang. */
+    --sbm-card-opacity: 1;
+    /* Kekuatan blur kaca (Pengaturan → Mode Tampilan → Blur Kaca, 0–40px).
+     * Dipakai backdrop-filter kartu/panel dan filter latar Cosmic; 0 = tajam. */
+    --sbm-glass-blur: 0px;
+    /* Intensitas kabut acrylic (0–1) diturunkan dari Blur Kaca; warna kabut
+     * mengikuti tema supaya latar tetap terasa sebagai kaca beku, bukan noda. */
+    --sbm-frost-level: 0;
+    --sbm-frost-color: rgb(255 255 255 / 1);
+    --sbm-frost-max: 0.28;
+    --sbm-surface: rgb(255 255 255 / calc(0.93 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-95: rgb(255 255 255 / calc(0.97 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-90: rgb(255 255 255 / calc(0.95 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-80: rgb(255 255 255 / calc(0.90 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-70: rgb(255 255 255 / calc(0.84 * var(--sbm-card-opacity, 1)));
+    /* Lapis kaca turunan (panel/baris di dalam kartu, baris zebra tabel) ikut
+     * memakai penggeser yang sama supaya kartu bergaya bg-[#F9FBFE] atau
+     * bg-slate-50 tidak tertinggal pekat saat kartu utama dibuat lebih tembus. */
+    --sbm-subtle: rgb(244 248 255 / calc(0.94 * var(--sbm-card-opacity, 1)));
+    --sbm-tint: rgb(234 242 253 / calc(0.92 * var(--sbm-card-opacity, 1)));
+    --sbm-tint-deep: rgb(219 231 249 / calc(0.94 * var(--sbm-card-opacity, 1)));
+    --sbm-hover-subtle: rgb(238 245 255 / calc(0.97 * var(--sbm-card-opacity, 1)));
+    --sbm-hover-tint: rgb(225 235 250 / calc(0.97 * var(--sbm-card-opacity, 1)));
 
     --sbm-gold-soft: rgb(254 247 224 / 0.92);
     --sbm-gold-soft-60: rgb(254 247 224 / 0.78);
@@ -106,18 +123,25 @@
     --sbm-accent: #F3CA62;
     scrollbar-color: rgb(148 197 255 / 0.35) transparent;
 
-    /* Night Mode Cosmic Glassmorphism: langit malam pekat + kartu kaca gelap transparan */
+    /* Night Mode Cosmic Glassmorphism: langit malam pekat + kartu kaca gelap transparan.
+     * Kepadatan kaca dinaikkan dari 0.42/0.68/0.56/0.46/0.34: pada nilai lama
+     * bintang dan glow langit menembus kartu sehingga teks 10–12px di atasnya
+     * terlihat kotor dan sukar dibaca. */
     --sbm-canvas: transparent;
-    --sbm-surface: rgb(9 20 46 / 0.42);
-    --sbm-surface-95: rgb(9 20 46 / 0.68);
-    --sbm-surface-90: rgb(11 24 54 / 0.56);
-    --sbm-surface-80: rgb(11 24 54 / 0.46);
-    --sbm-surface-70: rgb(13 28 60 / 0.34);
-    --sbm-subtle: rgb(15 32 68 / 0.30);
-    --sbm-tint: rgb(28 56 112 / 0.40);
-    --sbm-tint-deep: rgb(38 72 138 / 0.52);
-    --sbm-hover-subtle: rgb(30 58 116 / 0.48);
-    --sbm-hover-tint: rgb(44 80 148 / 0.56);
+    --sbm-frost-color: rgb(190 214 255 / 1);
+    --sbm-frost-max: 0.18;
+    /* Lihat catatan --sbm-card-opacity di blok terang: penggeser yang sama
+     * mengatur kepekatan kaca kartu di Night Mode. */
+    --sbm-surface: rgb(11 25 56 / calc(0.62 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-95: rgb(10 22 50 / calc(0.82 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-90: rgb(11 24 54 / calc(0.72 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-80: rgb(12 27 60 / calc(0.62 * var(--sbm-card-opacity, 1)));
+    --sbm-surface-70: rgb(13 28 60 / calc(0.50 * var(--sbm-card-opacity, 1)));
+    --sbm-subtle: rgb(15 32 68 / calc(0.30 * var(--sbm-card-opacity, 1)));
+    --sbm-tint: rgb(28 56 112 / calc(0.40 * var(--sbm-card-opacity, 1)));
+    --sbm-tint-deep: rgb(38 72 138 / calc(0.52 * var(--sbm-card-opacity, 1)));
+    --sbm-hover-subtle: rgb(30 58 116 / calc(0.48 * var(--sbm-card-opacity, 1)));
+    --sbm-hover-tint: rgb(44 80 148 / calc(0.56 * var(--sbm-card-opacity, 1)));
 
     --sbm-gold-soft: rgb(68 50 14 / 0.38);
     --sbm-gold-soft-60: rgb(68 50 14 / 0.28);
@@ -217,8 +241,8 @@ html {
     nav[aria-label="Navigasi bawah"],
     .modal-panel,
     .toast-enter {
-      backdrop-filter: blur(18px) saturate(155%);
-      -webkit-backdrop-filter: blur(18px) saturate(155%);
+      backdrop-filter: blur(var(--sbm-glass-blur, 18px)) saturate(155%);
+      -webkit-backdrop-filter: blur(var(--sbm-glass-blur, 18px)) saturate(155%);
     }
 
     /* Navbar atas: satu jalur warna untuk kedua tema.
@@ -277,6 +301,23 @@ html {
       box-shadow: var(--sbm-shadow-card);
     }
 
+    /* Permukaan & tinta kartu mengikuti tema supaya tulisan di dalamnya lebih
+     * enak dibaca: navy pekat di mode terang, putih tulang di mode gelap.
+     * Spesifisitas 0 lewat :where() — kartu yang sudah punya warna sendiri
+     * (text-white pada kartu gradasi navy, bg-emerald-50/bg-amber-50 pada baris
+     * status, dst.) tetap menang sehingga tidak ada teks yang tertimpa. */
+    :where(
+      section.rounded-3xl,
+      section.rounded-2xl,
+      div.rounded-3xl,
+      div.rounded-2xl.bg-white,
+      article.rounded-2xl,
+      .modal-panel
+    ) {
+      background-color: var(--sbm-surface);
+      color: var(--sbm-navy-ink);
+    }
+
     .from-\[\#0A1E46\].rounded-3xl,
     .from-\[\#0B2453\].rounded-3xl,
     .from-\[\#0B2453\].rounded-2xl {
@@ -312,9 +353,12 @@ html {
     :root:not(.dark) .bg-slate-50\/70,
     :root:not(.dark) .bg-slate-50\/60,
     :root:not(.dark) .bg-slate-50\/50 {
-      background-color: rgb(241 246 254 / 0.90);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      /* Panel kaca di dalam kartu (mis. bingkai dokumen): ikut penggeser
+       * Opasitas Kartu di Pengaturan. Di mode gelap blok ini memakai
+       * --sbm-subtle yang sudah dikalikan variabel yang sama. */
+      background-color: rgb(241 246 254 / calc(0.90 * var(--sbm-card-opacity, 1)));
+      backdrop-filter: blur(calc(var(--sbm-glass-blur, 18px) * 0.6667));
+      -webkit-backdrop-filter: blur(calc(var(--sbm-glass-blur, 18px) * 0.6667));
     }
 
     .dark .bg-slate-50,
@@ -322,8 +366,8 @@ html {
     .dark .bg-slate-50\/60,
     .dark .bg-slate-50\/50 {
       background-color: rgb(14 30 64 / 0.34);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(calc(var(--sbm-glass-blur, 18px) * 0.6667));
+      -webkit-backdrop-filter: blur(calc(var(--sbm-glass-blur, 18px) * 0.6667));
     }
     .dark .bg-slate-100,
     .dark .bg-slate-200 {
@@ -627,6 +671,42 @@ html {
     .dark .pph21-sticky-foot {
       background-color: #10295A;
     }
+    /* Kolom No/Nama yang dibekukan memakai bg-inherit; baris gelap sendiri
+     * transparan, jadi tanpa warna pekat di bawah ini isi kolom yang digulir
+     * tembus pandang di belakang nomor/nama. Nilai = hasil komposit baris gelap
+     * di atas kartu, dibulatkan. */
+    .dark .pph21-sticky-col {
+      background-color: #081128;
+    }
+    .dark tbody tr:nth-child(even) .pph21-sticky-col {
+      background-color: #09142E;
+    }
+    .dark tbody tr:hover .pph21-sticky-col {
+      background-color: #13244A;
+    }
+
+    /* Baris karyawan yang sudah keluar (nonaktif/resign) pada Kertas Kerja PPh 21.
+     * Barisnya tetap dilaporkan, jadi tetap tampil — tetapi ditaruh paling bawah
+     * oleh penyusun baris (`pph21KertasKerja.ts`) dan diberi latar merah muda tipis
+     * supaya tidak tertukar dengan karyawan aktif. Kolom No/Nama memakai `bg-inherit`,
+     * jadi warnanya ditulis eksplisit (dengan bobot selektor di atas aturan zebra
+     * mode gelap) agar kolom beku ikut merah, bukan navy. */
+    .pph21-former-row,
+    tbody tr.pph21-former-row .pph21-sticky-col {
+      background-color: #FFF1F2;
+    }
+    tbody tr.pph21-former-row:hover,
+    tbody tr.pph21-former-row:hover .pph21-sticky-col {
+      background-color: #FFE4E6;
+    }
+    .dark tbody tr.pph21-former-row,
+    .dark tbody tr.pph21-former-row .pph21-sticky-col {
+      background-color: #2A1220;
+    }
+    .dark tbody tr.pph21-former-row:hover,
+    .dark tbody tr.pph21-former-row:hover .pph21-sticky-col {
+      background-color: #3B1A29;
+    }
 
     /* Gradient terang di mode terang harus ikut gelap di mode gelap */
     .dark .from-white {
@@ -655,14 +735,21 @@ html {
     .dark .text-slate-700 {
       color: #C4D0E4;
     }
+    /* Teks redup mode gelap dinaikkan di atas kaca gelap (dihitung terhadap
+     * kaca rgba(11 25 56 / 0.62) di atas langit #020511–#0B1B3F):
+     *   slate-400 #8698B6  5,9–6,4:1  → #A2B3CF  8,1–8,8:1
+     *   slate-500 #8FA1BE  6,6–7,1:1  → #ADBED9  9,1–9,9:1
+     *   slate-600 #A9B8D0  8,6–9,3:1  → #BECBE1 10,5–11,4:1
+     * Tangga kecerahan tetap naik (400 < 500 < 600 < slate-300 11,0:1) dan
+     * teks 10–12px tidak lagi terasa pudar di atas kaca. */
     .dark .text-slate-600 {
-      color: #A9B8D0;
+      color: #BECBE1;
     }
     .dark .text-slate-500 {
-      color: #8FA1BE;
+      color: #ADBED9;
     }
     .dark .text-slate-400 {
-      color: #8698B6;
+      color: #A2B3CF;
     }
     .dark .text-slate-300 {
       color: #C4D0E4;
@@ -1164,25 +1251,79 @@ html {
     linear-gradient(165deg, #020511 0%, #061026 48%, #0B1B3F 100%);
 }
 
-/* Light Mode: langit siang — biru pucat ke lavender, bukan lagi gradasi navy. */
+/* Light Mode: langit siang — biru dingin. Bercak kuning dan lavender tetap
+ * dihapus (kuning di atas biru langit menghasilkan hijau keruh/khaki di tepi
+ * halaman), tetapi gradasinya dibuat lebih terlihat: sudut kiri-atas paling
+ * terang, dasar halaman turun ke biru yang jelas, dengan tiga bercak radial
+ * berhenti bertahap supaya tidak tampak sebagai noda. Kartu kaca putih di
+ * atasnya tetap 0.93 alpha sehingga hanya tersentuh tipis (efek kaca). */
 .sbm-starry-sky-light {
+  /* Pengali opasitas bintang: dipakai dari dalam keyframes pulsa, sebab
+   * animasi mengalahkan deklarasi opacity biasa (--sbm-star-layer-alpha). */
+  --sbm-star-layer-alpha: 0.34;
   background:
-    radial-gradient(ellipse at 12% 10%, rgba(147, 197, 253, 0.55) 0%, transparent 52%),
-    radial-gradient(ellipse at 88% 16%, rgba(253, 230, 138, 0.45) 0%, transparent 46%),
-    radial-gradient(ellipse at 50% 92%, rgba(196, 181, 253, 0.40) 0%, transparent 58%),
-    radial-gradient(ellipse at 74% 62%, rgba(125, 211, 252, 0.35) 0%, transparent 48%),
-    linear-gradient(168deg, #F4F9FF 0%, #E6F0FC 46%, #DCE9FA 100%);
+    radial-gradient(ellipse 115% 85% at 10% 0%, rgba(76, 136, 222, 0.46) 0%, rgba(147, 197, 253, 0.20) 42%, transparent 72%),
+    radial-gradient(ellipse 95% 75% at 96% 10%, rgba(92, 149, 226, 0.32) 0%, transparent 62%),
+    radial-gradient(ellipse 130% 85% at 52% 108%, rgba(62, 128, 220, 0.30) 0%, transparent 66%),
+    linear-gradient(160deg, #E1EEFE 0%, #C9DEF8 34%, #B2CEF0 68%, #A3C4EC 100%);
 }
 
-/* Bintang di langit siang: titik biru lembut, bukan putih menyala. */
-.sbm-starry-sky-light .sbm-stars-layer-1 {
-  opacity: 0.30;
-  filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(88%) contrast(92%);
+/* Kekuatan latar (Pengaturan → Mode Tampilan): satu pengali untuk seluruh
+ * pembungkus langit — gradasi, lapis bintang, dan kanvas bintang turun
+ * bersama, menyisakan warna dasar halaman (#E9F1FC terang / #020614 gelap).
+ * 100 = nilai asli, 1 = nyaris rata. Bawaannya 1 bila variabel belum dipasang. */
+.sbm-starry-sky,
+.sbm-starry-sky-light {
+  opacity: var(--sbm-bg-strength, 1);
 }
 
+/* Blur Kaca (Pengaturan → Mode Tampilan): memblur lapis bintang (CSS) dan
+ * kanvas bintang — bagian latar yang punya detail. Gradasi sengaja TIDAK ikut
+ * difilter: gradasi halus tidak berubah saat diblur, dan memfilter seluruh
+ * pembungkus membuat tepi viewport memudar lalu menampakkan warna dasar
+ * halaman yang terang di Night Mode. */
+.sbm-starry-sky > .sbm-stars-layer-1,
+.sbm-starry-sky > .sbm-stars-layer-2,
+.sbm-starry-sky > canvas,
+.sbm-starry-sky-light > .sbm-stars-layer-1,
+.sbm-starry-sky-light > .sbm-stars-layer-2,
+.sbm-starry-sky-light > canvas {
+  filter: blur(var(--sbm-glass-blur, 0px));
+}
+
+/* Kabut acrylic di atas langit: komponen "frost" dari efek kaca. Tanpa ini
+ * penggeser Blur Kaca hanya menghapus bintang 1px (latar gradasi halus tidak
+ * berubah saat diblur), sehingga di mode terang efeknya nyaris tak terlihat. */
+.sbm-starry-sky::after,
+.sbm-starry-sky-light::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: var(--sbm-frost-color);
+  opacity: calc(var(--sbm-frost-level, 0) * var(--sbm-frost-max, 0));
+}
+
+/* Bintang di langit siang: titik biru lembut, bukan putih menyala — dan lebih
+ * pudar daripada mode gelap supaya tidak tampak seperti bintik debu. */
+.sbm-starry-sky-light .sbm-stars-layer-1,
 .sbm-starry-sky-light .sbm-stars-layer-2 {
-  opacity: 0.24;
-  filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(88%) contrast(92%);
+  filter: invert(52%) sepia(28%) saturate(680%) hue-rotate(178deg) brightness(96%) contrast(88%);
+}
+
+/* Mode terang: amber-600 hanya 3.2:1 di atas putih, di bawah ambang WCAG
+ * 4.5:1 untuk teks 11px (label akhir pekan kalender, aksen emas kecil).
+ * Mode gelap sudah punya pemetaan sendiri di blok .dark. */
+html:not(.dark) .text-amber-600 {
+  color: #B45309; /* amber-700: 4.6:1 di atas putih */
+}
+
+/* Mode terang: garis tepi kartu dinaikkan sedikit. Nilai asli (slate-200/80 =
+ * rgb(203 216 236)) nyaris sama terangnya dengan langit di belakangnya
+ * (±214), jadi sisi kartu tidak terbaca. Dengan langit yang lebih biru dan
+ * garis ini, kartu kaca putih terpisah jelas dari halaman. */
+html:not(.dark) .border-slate-200\/80 {
+  border-color: rgb(142 170 209);
 }
 
 .sbm-stars-layer-1 {
@@ -1195,7 +1336,7 @@ html {
     radial-gradient(1.2px 1.2px at 42px 198px, rgba(255, 255, 255, 0.68), transparent),
     radial-gradient(1px 1px at 142px 212px, rgba(186, 230, 253, 0.58), transparent);
   background-size: 220px 220px;
-  opacity: 0.52;
+  opacity: calc(0.52 * var(--sbm-star-layer-alpha, 1));
 }
 
 .sbm-stars-layer-2 {
@@ -1207,15 +1348,15 @@ html {
     radial-gradient(1px 1px at 276px 260px, rgba(255, 255, 255, 0.72), transparent),
     radial-gradient(1px 1px at 132px 286px, rgba(186, 230, 253, 0.52), transparent);
   background-size: 290px 290px;
-  opacity: 0.46;
+  opacity: calc(0.46 * var(--sbm-star-layer-alpha, 1));
 }
 
 @keyframes sbm-layer-pulse {
   0%, 100% {
-    opacity: 0.55;
+    opacity: calc(0.55 * var(--sbm-star-layer-alpha, 1));
   }
   50% {
-    opacity: 0.92;
+    opacity: calc(0.92 * var(--sbm-star-layer-alpha, 1));
   }
 }
 
@@ -1227,6 +1368,119 @@ html {
     animation: sbm-layer-pulse 9.5s ease-in-out infinite reverse;
   }
 }
+/* ==========================================================================
+ * Slider gaya Apple (Pengaturan → Mode Tampilan: kepadatan bintang & opasitas
+ * kartu): lintasan tipis 4px membulat dengan bagian terisi emas selebar
+ * --sbm-fill (persen nilai 1–100) dan kenop bulat putih 28px berbayang halus
+ * seperti UISlider iOS. Warna lintasan ditulis terpisah dari token kartu agar
+ * garis setipis ini tetap terlihat walau Opasitas Kartu diturunkan.
+ * ========================================================================== */
+.sbm-range {
+  --sbm-range-track: 0.25rem; /* 4px */
+  --sbm-range-knob: 1.75rem; /* 28px */
+  /* Mode terang: lintasan abu-biru tipis di atas panel hampir putih, dan
+   * lingkar kenop lebih tegas supaya kenop putih tetap terbaca — bukan hanya
+   * mengandalkan bayangan seperti di mode gelap. */
+  --sbm-range-rail: rgb(15 33 70 / 0.18);
+  --sbm-range-ring: rgb(15 33 70 / 0.08);
+  --sbm-range-knob-shadow:
+    0 1px 2px rgb(9 20 46 / 0.20),
+    0 4px 10px rgb(9 20 46 / 0.24);
+  /* Kenop 28px di tengah lintasan 4px → geser setengah selisih (WebKit). */
+  --sbm-range-knob-offset: calc((var(--sbm-range-track) - var(--sbm-range-knob)) / 2);
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 2.75rem;
+  background: transparent;
+  cursor: pointer;
+}
+
+.dark .sbm-range {
+  --sbm-range-rail: rgb(186 214 255 / 0.22);
+  --sbm-range-ring: rgb(9 20 46 / 0.10);
+  --sbm-range-knob-shadow:
+    0 0.5px 1.5px rgb(9 20 46 / 0.20),
+    0 3px 8px rgb(9 20 46 / 0.28);
+}
+
+.sbm-range:focus-visible {
+  outline: 2px solid var(--sbm-accent);
+  outline-offset: 3px;
+  border-radius: 62.4375rem;
+}
+
+.sbm-range::-webkit-slider-runnable-track {
+  height: var(--sbm-range-track);
+  border-radius: 62.4375rem;
+  background-color: var(--sbm-range-rail);
+  /* Emas tema masing-masing (sama dengan tombol CTA): terang #EAB938→#CC9414,
+   * gelap #F3C64E→#D49B16 — sebelumnya memakai --sbm-gold-fill yang bernilai
+   * emas mode gelap sehingga tampak coklat di mode terang. */
+  background-image: linear-gradient(90deg, var(--sbm-gold-cta-from), var(--sbm-gold-cta-to));
+  background-size: var(--sbm-fill, 50%) 100%;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0.5px 1px rgb(9 20 46 / 0.18);
+}
+
+.sbm-range::-moz-range-track {
+  height: var(--sbm-range-track);
+  border-radius: 62.4375rem;
+  background-color: var(--sbm-range-rail);
+  box-shadow: inset 0 0.5px 1px rgb(9 20 46 / 0.18);
+}
+
+/* Firefox menggambar bagian terisi lewat pseudo-element sendiri. */
+.sbm-range::-moz-range-progress {
+  height: var(--sbm-range-track);
+  border-radius: 62.4375rem;
+  background-image: linear-gradient(90deg, var(--sbm-gold-cta-from), var(--sbm-gold-cta-to));
+}
+
+.sbm-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--sbm-range-knob);
+  height: var(--sbm-range-knob);
+  margin-top: var(--sbm-range-knob-offset);
+  border: none;
+  border-radius: 50%;
+  background-color: #FFFFFF;
+  box-shadow:
+    var(--sbm-range-knob-shadow),
+    0 0 0 1px var(--sbm-range-ring);
+  transition: box-shadow 150ms ease;
+}
+
+.sbm-range::-moz-range-thumb {
+  width: var(--sbm-range-knob);
+  height: var(--sbm-range-knob);
+  border: none;
+  border-radius: 50%;
+  background-color: #FFFFFF;
+  box-shadow:
+    var(--sbm-range-knob-shadow),
+    0 0 0 1px var(--sbm-range-ring);
+}
+
+.sbm-range:hover::-webkit-slider-thumb,
+.sbm-range:active::-webkit-slider-thumb,
+.sbm-range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    var(--sbm-range-knob-shadow),
+    0 0 0 1px var(--sbm-range-ring),
+    0 0 0 5px rgb(214 168 46 / 0.16);
+}
+
+.sbm-range:hover::-moz-range-thumb,
+.sbm-range:focus-visible::-moz-range-thumb {
+  box-shadow:
+    var(--sbm-range-knob-shadow),
+    0 0 0 1px var(--sbm-range-ring),
+    0 0 0 5px rgb(214 168 46 / 0.16);
+}
+
 @media print {
   @page {
     size: A4;

@@ -1,0 +1,277 @@
+# Grafana Alerting — provisioned alert rules (Grafana 11+ unified alerting)
+#
+# Salin ke: /etc/grafana/provisioning/alerting/sbum-rules.yml (self-host)
+# Grafana Cloud: Alerting -> Alert rules -> "New alert rule" -> paste ekspresi di bawah,
+# atau impor lewat API (lihat grafana/README.md).
+#
+# Catatan: nilai status memakai skala 0=OK, 1=WARN, 2=FAIL (dari export-metrics.mjs).
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: SBUM Infrastructure
+    folder: SBUM Monitoring
+    interval: 1m
+    rules:
+      - uid: sbum-probe-overall-fail
+        title: "SBUM: status probe keseluruhan FAIL"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_probe_overall)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [1] } }]
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Probe eksternal melaporkan FAIL ({{ $values.B.Value }})"
+          description: "Buka dashboard SBUM -> panel Status per Cek, lalu jalankan: node monitoring/scripts/probe.mjs"
+        labels: { severity: critical, service: sbum, layer: infra }
+
+      - uid: sbum-probe-snapshot-stale
+        title: "SBUM: snapshot probe basi (>30 menit)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_probe_snapshot_age_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [1800] } }]
+        noDataState: Alerting
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "Cron probe berhenti — metrik tidak diperbarui lebih dari 30 menit"
+          description: "Periksa GitHub Actions workflow 'Monitoring Lapis 1 & Daily Rollup'."
+        labels: { severity: critical, service: sbum, layer: infra }
+
+      - uid: sbum-check-fail-critical
+        title: "SBUM: cek kritis gagal (Vercel/Auth/R2)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max by (check) (sbm_probe_check_status{check=~"vercel_prod_html|supabase_auth_health|r2_gateway_health_endpoint|supabase_rls_guard"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [1] } }]
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Cek kritis {{ $labels.check }} berstatus FAIL"
+          description: "Cek detail: node monitoring/scripts/probe.mjs --json"
+        labels: { severity: critical, service: sbum, layer: infra }
+
+      - uid: sbum-check-warn
+        title: "SBUM: ada cek WARN berkelanjutan"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_probe_check_failing)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+        noDataState: NoData
+        execErrState: Error
+        for: 30m
+        annotations:
+          summary: "{{ $values.B.Value }} cek tidak OK selama 30 menit"
+          description: "Biasanya migrasi SQL monitoring belum dijalankan (cek supabase_monitoring_ready)."
+        labels: { severity: warning, service: sbum, layer: infra }
+
+      - uid: sbum-uptime-low
+        title: "SBUM: uptime 24 jam di bawah 99%"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_probe_uptime_ratio)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: lt, params: [0.99] } }]
+        noDataState: NoData
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: "Uptime 24 jam turun ke {{ $values.B.Value | humanizePercentage }}"
+        labels: { severity: warning, service: sbum, layer: infra }
+
+      - uid: sbum-login-failed-spike
+        title: "SBUM: lonjakan gagal login"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_hr_login_failed_24h{unit="attempts"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [20] } }]
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "{{ $values.B.Value }} percobaan login gagal dalam 24 jam"
+          description: "Periksa panel 'Akun Terhalang per Alasan'. Lonjakan invalid_credentials bisa berarti salah password massal atau percobaan brute force."
+        labels: { severity: warning, service: sbum, layer: hr }
+
+      - uid: sbum-account-drift
+        title: "SBUM: drift status akun (is_active vs ban)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: max(sbm_hr_account_drift)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [0] } }]
+        noDataState: OK
+        execErrState: Error
+        for: 30m
+        annotations:
+          summary: "Ada akun dengan status employees dan auth tidak konsisten"
+          description: "Jalankan ulang Edge Function set-employee-active untuk akun terkait, atau periksa tabel employees.is_active vs auth.users.banned_until."
+        labels: { severity: warning, service: sbum, layer: hr }
+
+      - uid: sbum-rejections-pending
+        title: "SBUM: backlog pengajuan menunggu tinggi"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              instant: true
+              expr: sum(sbm_hr_pending_total)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions: [{ evaluator: { type: gt, params: [15] } }]
+        noDataState: OK
+        execErrState: Error
+        for: 1h
+        annotations:
+          summary: "{{ $values.B.Value }} pengajuan menunggu persetujuan"
+        labels: { severity: info, service: sbum, layer: hr }

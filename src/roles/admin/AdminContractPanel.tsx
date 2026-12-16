@@ -4,12 +4,14 @@ import {
   ChevronRight,
   Clock,
   FileBadge2,
+  Layers,
   Search,
   Users,
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { contractRemainingDays, formatRupiah } from '../../utils/hrisLogic';
+import { AdminContractTemplatePanel } from './AdminContractTemplatePanel';
 import { AdminUserContractDetailPage } from './AdminUserContractDetailPage';
 
 interface AdminContractPanelProps {
@@ -23,12 +25,15 @@ interface AdminContractPanelProps {
  * halaman editor PKO/PKWT khusus karyawan tersebut.
  */
 export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
-  const { employees, divisions, wibNow } = useHris();
+  const { employees, divisions, employeeContracts, contractTemplates, wibNow } = useHris();
 
+  const [panelTab, setPanelTab] = useState<'employees' | 'templates'>('employees');
   const [search, setSearch] = useState('');
   const [divisionFilter, setDivisionFilter] = useState<string>('ALL');
   const [contractFilter, setContractFilter] = useState<'ALL' | 'PKWT' | 'PKO' | 'PKWTT'>('ALL');
-  const [signFilter, setSignFilter] = useState<'ALL' | 'signed' | 'unsigned'>('ALL');
+  const [signFilter, setSignFilter] = useState<
+    'ALL' | 'signed' | 'unsigned' | 'consented' | 'unconsented'
+  >('ALL');
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
 
   const selectedEmployee = selectedUid
@@ -40,23 +45,31 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
     let pko = 0;
     let pkwtt = 0;
     let unsigned = 0;
+    let consented = 0;
     for (const emp of employees) {
       if (emp.contractType === 'PKWT') pkwt += 1;
       else if (emp.contractType === 'PKO') pko += 1;
       else pkwtt += 1;
-      if (!emp.contractSigned) unsigned += 1;
+      const doc = employeeContracts[emp.uid];
+      if (!doc?.signedAt && !emp.contractSigned) unsigned += 1;
+      if (doc?.consentAt) consented += 1;
     }
-    return { total: employees.length, pkwt, pko, pkwtt, unsigned };
-  }, [employees]);
+    return { total: employees.length, pkwt, pko, pkwtt, unsigned, consented };
+  }, [employees, employeeContracts]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
     return employees
       .filter((emp) => {
+        const doc = employeeContracts[emp.uid];
+        const signed = Boolean(doc?.signedAt) || emp.contractSigned;
+        const consented = Boolean(doc?.consentAt);
         if (divisionFilter !== 'ALL' && emp.division !== divisionFilter) return false;
         if (contractFilter !== 'ALL' && emp.contractType !== contractFilter) return false;
-        if (signFilter === 'signed' && !emp.contractSigned) return false;
-        if (signFilter === 'unsigned' && emp.contractSigned) return false;
+        if (signFilter === 'signed' && !signed) return false;
+        if (signFilter === 'unsigned' && signed) return false;
+        if (signFilter === 'consented' && !consented) return false;
+        if (signFilter === 'unconsented' && consented) return false;
         if (!q) return true;
         return (
           emp.name.toLowerCase().includes(q) ||
@@ -66,7 +79,7 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [employees, search, divisionFilter, contractFilter, signFilter]);
+  }, [employees, employeeContracts, search, divisionFilter, contractFilter, signFilter]);
 
   if (selectedEmployee) {
     return (
@@ -82,6 +95,33 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
 
   return (
     <div className="space-y-5">
+      <div className="no-print rounded-2xl bg-white p-1.5 shadow-sm border border-slate-200/80 grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => setPanelTab('employees')}
+          className={`h-11 rounded-xl px-3 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            panelTab === 'employees' ? 'bg-[#0B2453] text-white shadow-xs' : 'sbm-subnav-tab'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Kontrak Karyawan</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelTab('templates')}
+          className={`h-11 rounded-xl px-3 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            panelTab === 'templates' ? 'bg-[#0B2453] text-white shadow-xs' : 'sbm-subnav-tab'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Template &amp; Distribusi ({contractTemplates.length})</span>
+        </button>
+      </div>
+
+      {panelTab === 'templates' && <AdminContractTemplatePanel onShowToast={onShowToast} />}
+
+      {panelTab === 'employees' && (
+      <>
       {/* Header & KPI Ringkasan Kontrak */}
       <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-xs border border-slate-200/80 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
@@ -101,7 +141,7 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="rounded-2xl bg-[#F9FBFE] border border-slate-200/80 p-3.5">
             <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-[#0B2453]" />
@@ -137,6 +177,13 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
             <div className="text-[11px] font-bold text-[#9B710D]">Belum TTD Digital</div>
             <div className="mt-1 text-xl font-extrabold text-[#9B710D] tabular-nums">
               {summary.unsigned}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 col-span-2 sm:col-span-1">
+            <div className="text-[11px] font-bold text-emerald-800">Sudah Baca &amp; Setuju</div>
+            <div className="mt-1 text-xl font-extrabold text-emerald-800 tabular-nums">
+              {summary.consented}
             </div>
           </div>
         </div>
@@ -189,12 +236,14 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
             <option value="ALL">Semua Status TTD</option>
             <option value="signed">Sudah TTD Digital</option>
             <option value="unsigned">Belum TTD Digital</option>
+            <option value="consented">Sudah Baca &amp; Setuju</option>
+            <option value="unconsented">Belum Baca &amp; Setuju</option>
           </select>
         </div>
 
         {/* Employee Contract List Table */}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[920px] text-left text-xs sm:text-sm">
+          <table className="w-full min-w-[1120px] text-left text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <th className="py-3 pr-3">Karyawan</th>
@@ -203,20 +252,26 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
                 <th className="py-3 px-3">Masa Berlaku</th>
                 <th className="py-3 px-3 text-right">Gaji Pokok</th>
                 <th className="py-3 px-3 text-center">Cuti</th>
-                <th className="py-3 px-3">TTD Digital</th>
+                <th className="py-3 px-3">Baca &amp; Setuju</th>
+                <th className="py-3 px-3">Tanda Tangan</th>
                 <th className="py-3 pl-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-xs text-slate-500">
+                  <td colSpan={9} className="py-8 text-center text-xs text-slate-500">
                     Tidak ada data karyawan yang sesuai dengan filter.
                   </td>
                 </tr>
               ) : (
                 filteredEmployees.map((emp) => {
                   const rem = contractRemainingDays(emp.contractEnd, wibNow.isoDate);
+                  const doc = employeeContracts[emp.uid];
+                  const signed = Boolean(doc?.signedAt);
+                  const consented = Boolean(doc?.consentAt);
+                  const scanStatus =
+                    doc?.signedScanReviewStatus ?? (doc?.signedScanUrl ? 'Menunggu' : 'Belum');
                   return (
                     <tr
                       key={emp.uid}
@@ -275,15 +330,46 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
                         {emp.leaveQuota ?? 12} hr
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        {emp.contractSigned ? (
+                        {consented ? (
                           <div>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Sudah Baca &amp; Setuju
+                            </span>
+                            {doc?.consentAt && (
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {doc.consentAt}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
+                            <Clock className="w-3.5 h-3.5" />
+                            Belum Setuju
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {signed || emp.contractSigned ? (
+                          <div className="space-y-1">
                             <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-emerald-700">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Sudah TTD
                             </span>
-                            {emp.contractSignedAt && (
+                            {doc?.signatureDataUrl ? (
+                              <img
+                                src={doc.signatureDataUrl}
+                                alt={`Tanda tangan ${emp.name}`}
+                                className="h-8 w-24 object-contain rounded-lg border border-slate-200 bg-white"
+                              />
+                            ) : (
+                              <div className="text-[10px] font-semibold text-slate-500">
+                                TTD lama (tanpa coretan)
+                              </div>
+                            )}
+                            {(doc?.signedAt || emp.contractSignedAt) && (
                               <div className="text-[10px] font-mono text-slate-500">
-                                {emp.contractSignedAt}
+                                {doc?.signedAt || emp.contractSignedAt}
                               </div>
                             )}
                           </div>
@@ -292,6 +378,20 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
                             <Clock className="w-3.5 h-3.5" />
                             Belum TTD
                           </span>
+                        )}
+                        {doc?.signedScanUrl && (
+                          <div
+                            className={`mt-1 inline-flex items-center gap-1 text-[10px] font-bold ${
+                              scanStatus === 'Valid'
+                                ? 'text-emerald-700'
+                                : scanStatus === 'Ditolak'
+                                  ? 'text-rose-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            <FileBadge2 className="w-3 h-3" />
+                            Scan: {scanStatus}
+                          </div>
                         )}
                       </td>
                       <td className="py-3 pl-3 text-right whitespace-nowrap">
@@ -315,6 +415,8 @@ export function AdminContractPanel({ onShowToast }: AdminContractPanelProps) {
           </table>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 }

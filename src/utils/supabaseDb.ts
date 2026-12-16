@@ -1,20 +1,24 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../supabase';
+import type { InvoiceSettings } from '../types/hris';
+import { SHIFT_TEMPLATES } from './hrisLogic';
 import {
-  PERMANENT_MEDIA_MAX_BYTES,
-  PERMANENT_MEDIA_MAX_DATA_URL_CHARS,
+  MEDIA_MAX_BYTES,
+  MEDIA_MAX_DATA_URL_CHARS,
+  MEDIA_MAX_LABEL,
   estimateDataUrlBytes,
 } from './mediaCompression';
+import { dbErrorMessage, describeDbFailure } from './dbErrors';
 
 function assertPermanentMediaWithinLimit(value: unknown, label: string): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
-  if (trimmed.length > PERMANENT_MEDIA_MAX_DATA_URL_CHARS) {
-    throw new Error(`${label} melebihi batas maksimal 2 MB.`);
+  if (trimmed.length > MEDIA_MAX_DATA_URL_CHARS) {
+    throw new Error(`${label} melebihi batas maksimal ${MEDIA_MAX_LABEL}.`);
   }
-  if (trimmed.startsWith('data:') && estimateDataUrlBytes(trimmed) > PERMANENT_MEDIA_MAX_BYTES) {
-    throw new Error(`${label} melebihi batas maksimal 2 MB.`);
+  if (trimmed.startsWith('data:') && estimateDataUrlBytes(trimmed) > MEDIA_MAX_BYTES) {
+    throw new Error(`${label} melebihi batas maksimal ${MEDIA_MAX_LABEL}.`);
   }
   return trimmed;
 }
@@ -69,24 +73,11 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  // Error dari supabase-js bisa berupa objek PostgrestError (bukan instanceof Error),
-  // jadi `message` harus diambil secara eksplisit — kalau tidak, pesan aslinya hilang
-  // dan pengguna hanya melihat "Operasi database gagal".
-  const msg =
-    error instanceof Error
-      ? error.message
-      : typeof error === 'object' && error !== null && 'message' in error
-        ? String((error as { message: unknown }).message)
-        : String(error);
-  console.error('Supabase DB Error:', operationType, path, msg);
-  // Kolom belum ada di database (PostgREST PGRST204 / PostgreSQL 42703): teruskan
-  // penyebabnya supaya bisa ditindaklanjuti dengan menjalankan migrasi SQL.
-  if (/PGRST204|42703|schema cache|does not exist/i.test(msg)) {
-    throw new Error(
-      `Kolom database belum tersedia — ${msg}. Jalankan migrasi SQL terkait di Supabase SQL Editor, lalu muat ulang skema (NOTIFY pgrst, 'reload schema';).`
-    );
-  }
-  throw new Error('Operasi database gagal. Periksa izin akun dan koneksi Anda.');
+  // Pesan asli diteruskan lewat describeDbFailure (tabel/kolom yang belum ada
+  // mengarahkan pengguna ke migrasi SQL) supaya tidak berhenti di "Operasi
+  // database gagal" tanpa sebab.
+  console.error('Supabase DB Error:', operationType, path, dbErrorMessage(error));
+  throw new Error(describeDbFailure(error));
 }
 
 export const db = { __supabase: true } as const;
@@ -154,12 +145,39 @@ let divisionNameToId = new Map<string, string>([
   ['Keuangan', 'div-fin'],
 ]);
 
-async function refreshDivisionCache(): Promise<void> {
-  const client = requireClient();
-  const { data } = await client.from('divisions').select('id, name');
-  if (data && data.length > 0) {
-    divisionIdToName = new Map(data.map((d) => [String(d.id), String(d.name)]));
-    divisionNameToId = new Map(data.map((d) => [String(d.name), String(d.id)]));
+/**
+ * `getDoc`/`getDocs` memanggil refresh ini sebelum setiap query (≈40 query per
+ * wave listener), sehingga tanpa TTL tabel `divisions` diambil ulang puluhan kali
+ * per kunjungan. Umur cache 5 menit + dedupe in-flight membuat seluruh wave
+ * berbagi satu request; penulisan divisi memakai `refreshDivisionCache(true)`.
+ */
+const DIVISION_CACHE_TTL_MS = 5 * 60_000;
+let divisionCacheLoadedAt = 0;
+let divisionCacheInflight: Promise<void> | null = null;
+
+async function refreshDivisionCache(force = false): Promise<void> {
+  const fresh = divisionCacheLoadedAt !== 0 && Date.now() - divisionCacheLoadedAt < DIVISION_CACHE_TTL_MS;
+  if (!force && fresh) return;
+  if (divisionCacheInflight) return divisionCacheInflight;
+
+  divisionCacheInflight = (async () => {
+    const client = requireClient();
+    const { data } = await client.from('divisions').select('id, name');
+    // `data` null berarti request gagal (RLS/jaringan): jangan distempel, biar
+    // percobaan berikutnya mengulang tanpa mengubah perilaku lama (error diabaikan).
+    if (data) {
+      if (data.length > 0) {
+        divisionIdToName = new Map(data.map((d) => [String(d.id), String(d.name)]));
+        divisionNameToId = new Map(data.map((d) => [String(d.name), String(d.id)]));
+      }
+      divisionCacheLoadedAt = Date.now();
+    }
+  })();
+
+  try {
+    await divisionCacheInflight;
+  } finally {
+    divisionCacheInflight = null;
   }
 }
 
@@ -176,14 +194,14 @@ async function resolveDivisionId(nameOrId: string): Promise<string> {
   const clean = (nameOrId || 'Operasional').trim();
   if (divisionIdToName.has(clean)) return clean;
   if (divisionNameToId.has(clean)) return divisionNameToId.get(clean)!;
-  await refreshDivisionCache();
+  await refreshDivisionCache(true);
   if (divisionNameToId.has(clean)) return divisionNameToId.get(clean)!;
   const slug = divisionSlug(clean);
   const client = requireClient();
   await client
     .from('divisions')
     .upsert({ id: slug, name: clean, allow_shift_swap: true, is_active: true }, { onConflict: 'name' });
-  await refreshDivisionCache();
+  await refreshDivisionCache(true);
   return divisionNameToId.get(clean) ?? slug;
 }
 
@@ -268,6 +286,8 @@ function mapEmployeeFromDb(r: Record<string, unknown>): Record<string, unknown> 
     contractSigned: Boolean(r.contract_signed),
     contractSignedAt: isoToWibStamp(r.contract_signed_at),
     baseSalary: num(r.base_salary),
+    // Kolom tunjangan lama (pra-komponen). Tetap dibaca supaya tunjangan tidak hilang
+    // dari slip pada database yang belum menjalankan migrasi 06.
     positionAllowance: num(r.position_allowance),
     mealTransportAllowance: num(r.meal_transport_allowance),
     leaveQuota: num(r.leave_quota, 12),
@@ -298,8 +318,6 @@ async function mapEmployeeToDb(d: Record<string, unknown>): Promise<Record<strin
   if ('contractSigned' in d) out.contract_signed = Boolean(d.contractSigned);
   if ('contractSignedAt' in d) out.contract_signed_at = wibStampToIso(d.contractSignedAt);
   if ('baseSalary' in d) out.base_salary = num(d.baseSalary);
-  if ('positionAllowance' in d) out.position_allowance = num(d.positionAllowance);
-  if ('mealTransportAllowance' in d) out.meal_transport_allowance = num(d.mealTransportAllowance);
   if ('leaveQuota' in d) out.leave_quota = num(d.leaveQuota, 12);
   if ('photoUrl' in d) out.photo_url = assertPermanentMediaWithinLimit(d.photoUrl, 'Foto profil');
   if ('active' in d) out.is_active = Boolean(d.active);
@@ -624,6 +642,77 @@ function mapSwapToDb(d: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** Baris Supabase diterima sebagai `unknown`; guard ini hanya menerima objek. */
+function asDbRow(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function contractScanReviewStatus(
+  value: unknown,
+  hasScan: boolean
+): 'Belum' | 'Menunggu' | 'Valid' | 'Ditolak' {
+  const raw = String(value ?? '');
+  if (raw === 'Belum' || raw === 'Menunggu' || raw === 'Valid' || raw === 'Ditolak') return raw;
+  return hasScan ? 'Menunggu' : 'Belum';
+}
+
+function mapContractDocumentFromDb(input: unknown): Record<string, unknown> {
+  const row = asDbRow(input);
+  const signedScanUrl = emptyIfNull(row.signed_scan_url);
+  return {
+    uid: row.employee_uid,
+    contractNumber: row.contract_number,
+    introText: row.intro_text,
+    clauses: row.clauses ?? [],
+    notes: row.notes ?? '',
+    templateId: emptyIfNull(row.template_id),
+    templateTitle: emptyIfNull(row.template_title),
+    contractType:
+      row.contract_type === 'PKO' || row.contract_type === 'PKWTT'
+        ? row.contract_type
+        : 'PKWT',
+    assignedAt: isoToWibStamp(row.assigned_at),
+    assignedBy: emptyIfNull(row.assigned_by),
+    signatureDataUrl: emptyIfNull(row.signature_data_url),
+    consentAt: isoToWibStamp(row.consent_at),
+    signedAt: isoToWibStamp(row.signed_at),
+    signedScanUrl,
+    signedScanUploadedAt: isoToWibStamp(row.signed_scan_uploaded_at),
+    signedScanReviewStatus: contractScanReviewStatus(
+      row.signed_scan_review_status,
+      Boolean(signedScanUrl)
+    ),
+    signedScanReviewNotes: emptyIfNull(row.signed_scan_review_notes),
+    signedScanReviewedBy: emptyIfNull(row.signed_scan_reviewed_by),
+    signedScanReviewedAt: isoToWibStamp(row.signed_scan_reviewed_at),
+    signedScanUploadedBy: emptyIfNull(row.signed_scan_uploaded_by),
+    updatedAt: emptyIfNull(row.updated_at),
+  };
+}
+
+function mapContractTemplateFromDb(input: unknown): Record<string, unknown> {
+  const row = asDbRow(input);
+  return {
+    id: String(row.id ?? ''),
+    title: String(row.title ?? ''),
+    contractType:
+      row.contract_type === 'PKO' || row.contract_type === 'PKWTT'
+        ? row.contract_type
+        : 'PKWT',
+    contractNumber: String(row.contract_number ?? ''),
+    introText: String(row.intro_text ?? ''),
+    clauses: Array.isArray(row.clauses)
+      ? row.clauses.filter((c: unknown): c is string => typeof c === 'string')
+      : [],
+    notes: String(row.notes ?? ''),
+    createdBy: emptyIfNull(row.created_by),
+    createdAt: isoToWibStamp(row.created_at),
+    updatedAt: isoToWibStamp(row.updated_at),
+  };
+}
+
 // ============================================================================
 // CORE OPERATIONS: getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot
 // ============================================================================
@@ -672,14 +761,16 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
       .maybeSingle();
     if (error) throw error;
     if (!data) return makeDocSnap(ref.id, null);
-    return makeDocSnap(ref.id, {
-      uid: data.employee_uid,
-      contractNumber: data.contract_number,
-      introText: data.intro_text,
-      clauses: data.clauses ?? [],
-      notes: data.notes ?? '',
-      updatedAt: emptyIfNull(data.updated_at),
-    });
+    return makeDocSnap(ref.id, mapContractDocumentFromDb(data));
+  }
+  if (ref.col === 'contractTemplates') {
+    const { data, error } = await client
+      .from('contract_templates')
+      .select('*')
+      .eq('id', ref.id)
+      .maybeSingle();
+    if (error) throw error;
+    return makeDocSnap(ref.id, data ? mapContractTemplateFromDb(data) : null);
   }
   if (ref.col === 'schedules') {
     const { data, error } = await client
@@ -742,8 +833,12 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
         earlyOutMinutes: num(s.early_out_minutes, 15),
         lateOutMinutes: num(s.late_out_minutes, 15),
         custom: true,
+        ...(s.is_hidden === true ? { hidden: true } : {}),
       }));
-    const hiddenShiftCodes = (shifts ?? []).filter((s) => s.is_hidden).map((s) => s.code);
+    // Kode shift bawaan yang dihapus; shift buatan HRD membawa statusnya sendiri di `hidden`.
+    const hiddenShiftCodes = (shifts ?? [])
+      .filter((s) => s.is_hidden && !s.is_custom)
+      .map((s) => s.code);
     const rulesByDiv = new Map<string, Record<string, unknown>>();
     for (const r of rules ?? []) {
       const divName = resolveDivisionName(r.division_id);
@@ -861,6 +956,10 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
         employerBpjsKesRate: num(inv.employer_bpjs_kes_rate, 0.04),
         employerBpjsTkRate: num(inv.employer_bpjs_tk_rate, 0.0624),
         includeBpuInMainInvoice: inv.include_bpu_in_main_invoice !== false,
+        periodExtras:
+          inv.period_extras && typeof inv.period_extras === 'object'
+            ? (inv.period_extras as InvoiceSettings['periodExtras'])
+            : {},
       };
     }
     const payslipComponents = (comps ?? []).map((c) => ({
@@ -959,7 +1058,78 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
   return makeDocSnap(ref.id, null);
 }
 
-export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
+/**
+ * PostgREST membalas maksimal 1000 baris per permintaan. Tanpa paginasi, tabel
+ * besar (attendance_records ±4 ribu baris, schedules ±4 ribu baris) terpotong
+ * diam-diam sehingga menu Gaji hanya melihat sebagian riwayat presensi dan
+ * hitungan hari kehadiran/upah menjadi salah. Helper ini menarik seluruh
+ * halaman memakai urutan kolom primer agar hasilnya pasti lengkap.
+ */
+const ROWS_PER_PAGE = 1000;
+
+/** Bagian builder PostgREST yang dibutuhkan paginasi. */
+interface PageableQuery<T> {
+  order(column: string): PageableQuery<T>;
+  range(from: number, to: number): PromiseLike<{ data: T[] | null; error: unknown }>;
+}
+
+async function fetchAllPages<T>(orderBy: string, build: () => PageableQuery<T>): Promise<T[]> {
+  // Halaman diambil berurutan: tabel besar (presensi, jadwal) dibaca bersamaan
+  // oleh dua wave listener dan keduanya sudah memakai jatah koneksi browser,
+  // sehingga mengirim beberapa halaman sekaligus hanya memindahkan antrean —
+  // hasil ukur di aplikasi ini tidak lebih cepat dan menambah permintaan kosong.
+  const rows: T[] = [];
+  for (let from = 0; ; from += ROWS_PER_PAGE) {
+    const { data, error } = await build()
+      .order(orderBy)
+      .range(from, from + ROWS_PER_PAGE - 1);
+    if (error) throw error;
+    const page = data ?? [];
+    rows.push(...page);
+    if (page.length < ROWS_PER_PAGE) return rows;
+  }
+}
+
+/**
+ * Dua wave listener aplikasi membaca koleksi yang sama nyaris bersamaan saat
+ * halaman dimuat. Tanpa penggabungan, setiap tabel besar (±4 ribu baris)
+ * diunduh dua kali sehingga muat awal aplikasi menjadi dua kali lebih lama.
+ * Pembacaan identik yang masih berjalan dibagikan; pembacaan pemicu realtime
+ * selalu diambil baru (`fresh`) supaya perubahan terbaru tidak terlewat, dan
+ * setiap penulisan membatalkan pembacaan yang masih berjalan.
+ */
+const inFlightReads = new Map<string, Promise<QuerySnapshot>>();
+
+function readCacheKey(target: ColRef | QueryRef): string {
+  return target.__kind === 'query'
+    ? `${target.col}|${JSON.stringify(target.filters)}`
+    : target.col;
+}
+
+/** Batalkan pembacaan yang masih berjalan; dipanggil setiap kali ada penulisan. */
+function invalidateInFlightReads(): void {
+  inFlightReads.clear();
+}
+
+export async function getDocs(
+  target: ColRef | QueryRef,
+  options?: { fresh?: boolean }
+): Promise<QuerySnapshot> {
+  const key = readCacheKey(target);
+  if (!options?.fresh) {
+    const pending = inFlightReads.get(key);
+    if (pending) return pending;
+  }
+  const promise = readDocs(target);
+  inFlightReads.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightReads.get(key) === promise) inFlightReads.delete(key);
+  }
+}
+
+async function readDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
   const client = requireClient();
   await refreshDivisionCache();
   const col = target.col;
@@ -989,20 +1159,23 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
   };
 
   if (col === 'employees') {
-    const { data, error } = await applyFilters(client.from('employees').select('*'));
-    if (error) throw error;
-    return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.uid, data: mapEmployeeFromDb(r) })));
+    const data = await fetchAllPages('uid', () =>
+      applyFilters(client.from('employees').select('*'))
+    );
+    return makeQuerySnap(data.map((r: any) => ({ id: r.uid, data: mapEmployeeFromDb(r) })));
   }
   if (col === 'employeeProfiles') {
-    const { data, error } = await applyFilters(client.from('employee_profiles').select('*'));
-    if (error) throw error;
-    return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.uid, data: mapProfileFromDb(r) })));
+    const data = await fetchAllPages('uid', () =>
+      applyFilters(client.from('employee_profiles').select('*'))
+    );
+    return makeQuerySnap(data.map((r: any) => ({ id: r.uid, data: mapProfileFromDb(r) })));
   }
   if (col === 'employeeDocuments') {
-    const { data, error } = await applyFilters(client.from('employee_documents').select('*'));
-    if (error) throw error;
+    const data = await fetchAllPages('id', () =>
+      applyFilters(client.from('employee_documents').select('*'))
+    );
     return makeQuerySnap(
-      (data ?? []).map((r: any) => ({
+      data.map((r: any) => ({
         id: r.id,
         data: {
           uid: r.employee_uid,
@@ -1017,82 +1190,150 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
     );
   }
   if (col === 'employeeContracts') {
-    const { data, error } = await applyFilters(client.from('employee_contracts').select('*'));
-    if (error) throw error;
+    const data = await fetchAllPages('employee_uid', () =>
+      applyFilters(client.from('employee_contracts').select('*'))
+    );
     return makeQuerySnap(
-      (data ?? []).map((r: any) => ({
-        id: r.employee_uid,
+      data.map((r) => ({
+        id: String(asDbRow(r).employee_uid ?? ''),
+        data: mapContractDocumentFromDb(r),
+      }))
+    );
+  }
+  if (col === 'contractTemplates') {
+    const data = await fetchAllPages('id', () =>
+      applyFilters(client.from('contract_templates').select('*'))
+    );
+    return makeQuerySnap(
+      data.map((r) => ({
+        id: String(asDbRow(r).id ?? ''),
+        data: mapContractTemplateFromDb(r),
+      }))
+    );
+  }
+  if (col === 'inventoryItems') {
+    const data = await fetchAllPages<Record<string, unknown>>('id', () =>
+      applyFilters(client.from('inventory_items').select('*'))
+    );
+    return makeQuerySnap(
+      data.map((r) => ({
+        id: String(r.id ?? ''),
         data: {
-          uid: r.employee_uid,
-          contractNumber: r.contract_number,
-          introText: r.intro_text,
-          clauses: r.clauses ?? [],
-          notes: r.notes ?? '',
-          updatedAt: emptyIfNull(r.updated_at),
+          id: String(r.id ?? ''),
+          name: String(r.name ?? ''),
+          category: String(r.category ?? 'Lainnya'),
+          unit: String(r.unit ?? 'pcs'),
+          requiresReturn: r.requires_return !== false,
+          active: r.is_active !== false,
+          notes: String(r.notes ?? ''),
+          createdBy: emptyIfNull(r.created_by),
+          createdLabel: isoToWibStamp(r.created_at),
         },
       }))
     );
   }
-  if (col === 'schedules') {
-    const { data, error } = await applyFilters(
-      client
-        .from('schedules')
-        .select(
-          '*, employees!schedules_employee_uid_fkey(nik), replaced_emp:employees!schedules_replaced_uid_fkey(name)'
-        )
+  if (col === 'employeeInventory') {
+    const data = await fetchAllPages<Record<string, unknown>>('id', () =>
+      applyFilters(
+        client
+          .from('employee_inventory')
+          .select('*, employees!employee_inventory_employee_uid_fkey(nik, name)')
+      )
     );
-    if (error) throw error;
+    return makeQuerySnap(
+      data.map((r) => {
+        const emp = (r.employees as Record<string, unknown> | null) ?? {};
+        return {
+          id: String(r.id ?? ''),
+          data: {
+            id: String(r.id ?? ''),
+            uid: String(r.employee_uid ?? ''),
+            nik: String(emp.nik ?? ''),
+            employeeName: String(emp.name ?? ''),
+            itemId: emptyIfNull(r.item_id),
+            itemName: String(r.item_name ?? ''),
+            category: String(r.category ?? 'Lainnya'),
+            unit: String(r.unit ?? 'pcs'),
+            requiresReturn: r.requires_return !== false,
+            quantity: num(r.quantity, 1),
+            issuedDate: String(r.issued_date ?? ''),
+            condition: r.condition ?? 'Baik',
+            status: r.status ?? 'Dipegang',
+            returnedAt: isoToWibStamp(r.returned_at),
+            notes: String(r.notes ?? ''),
+            recordedBy: String(r.recorded_by ?? ''),
+            createdLabel: isoToWibStamp(r.created_at),
+          },
+        };
+      })
+    );
+  }
+  if (col === 'schedules') {
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('schedules')
+          .select(
+            '*, employees!schedules_employee_uid_fkey(nik), replaced_emp:employees!schedules_replaced_uid_fkey(name)'
+          )
+      )
+    );
     return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.id, data: mapScheduleFromDb(r) })));
   }
   if (col === 'attendance') {
-    const { data, error } = await applyFilters(
-      client
-        .from('attendance_records')
-        .select('*, employees!attendance_records_employee_uid_fkey(nik, name, division_id)')
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('attendance_records')
+          .select('*, employees!attendance_records_employee_uid_fkey(nik, name, division_id)')
+      )
     );
-    if (error) throw error;
     return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.id, data: mapAttendanceFromDb(r) })));
   }
   if (col === 'leaves') {
-    const { data, error } = await applyFilters(
-      client
-        .from('leave_requests')
-        .select(
-          '*, employees!leave_requests_employee_uid_fkey(nik, name, division_id), backup_emp:employees!leave_requests_backup_uid_fkey(name)'
-        )
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('leave_requests')
+          .select(
+            '*, employees!leave_requests_employee_uid_fkey(nik, name, division_id), backup_emp:employees!leave_requests_backup_uid_fkey(name)'
+          )
+      )
     );
-    if (error) throw error;
     return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.id, data: mapLeaveFromDb(r) })));
   }
   if (col === 'overtimes') {
-    const { data, error } = await applyFilters(
-      client
-        .from('overtime_requests')
-        .select('*, employees!overtime_requests_employee_uid_fkey(nik, name, division_id)')
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('overtime_requests')
+          .select('*, employees!overtime_requests_employee_uid_fkey(nik, name, division_id)')
+      )
     );
-    if (error) throw error;
     return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.id, data: mapOvertimeFromDb(r) })));
   }
   if (col === 'shiftSwaps') {
-    const { data, error } = await applyFilters(
-      client
-        .from('shift_swap_requests')
-        .select(
-          '*, employees!shift_swap_requests_employee_uid_fkey(nik, name, division_id), target_emp:employees!shift_swap_requests_target_uid_fkey(name)'
-        )
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('shift_swap_requests')
+          .select(
+            '*, employees!shift_swap_requests_employee_uid_fkey(nik, name, division_id), target_emp:employees!shift_swap_requests_target_uid_fkey(name)'
+          )
+      )
     );
-    if (error) throw error;
     return makeQuerySnap((data ?? []).map((r: any) => ({ id: r.id, data: mapSwapFromDb(r) })));
   }
   if (col === 'exitClearances') {
-    const { data, error } = await applyFilters(
-      client
-        .from('exit_clearance_requests')
-        .select(
-          '*, employees!exit_clearance_requests_employee_uid_fkey(nik, name, position, division_id), exit_clearance_items(*)'
-        )
+    const data = await fetchAllPages('id', () =>
+      applyFilters(
+        client
+          .from('exit_clearance_requests')
+          .select(
+            '*, employees!exit_clearance_requests_employee_uid_fkey(nik, name, position, division_id), exit_clearance_items(*)'
+          )
+      )
     );
-    if (error) throw error;
     return makeQuerySnap(
       (data ?? []).map((r: any) => {
         const emp = r.employees ?? {};
@@ -1113,6 +1354,7 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
               task: it.task,
               cleared: Boolean(it.cleared),
             })),
+            assets: Array.isArray(r.asset_checklist) ? r.asset_checklist : [],
             status: r.status,
             reviewedBy: emptyIfNull(r.reviewed_by),
             createdLabel: isoToWibStamp(r.created_at) || String(r.created_at ?? '').slice(0, 10),
@@ -1133,8 +1375,7 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
     if (!hasSupervisorFilter) {
       queryBuilder = applyFilters(queryBuilder);
     }
-    const { data, error } = await queryBuilder;
-    if (error) throw error;
+    const data = await fetchAllPages('id', () => queryBuilder);
     const rows = (data ?? []).filter((r: any) => {
       if (!hasSupervisorFilter) return true;
       return r.assignee?.supervisor_uid === supUidVal;
@@ -1173,8 +1414,9 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
     );
   }
   if (col === 'userPayrollConfigs') {
-    const { data, error } = await applyFilters(client.from('user_payroll_configs').select('*'));
-    if (error) throw error;
+    const data = await fetchAllPages('employee_uid', () =>
+      applyFilters(client.from('user_payroll_configs').select('*'))
+    );
     return makeQuerySnap(
       (data ?? []).map((r: any) => ({
         id: r.employee_uid,
@@ -1218,13 +1460,13 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
     );
   }
   if (col === 'periodIncomes') {
-    const { data, error } = await applyFilters(
-      client.from('employee_period_incomes').select('*')
-    );
-    if (error) throw error;
+    // Helper paginasi mengembalikan `unknown[]`; baris DB sudah pasti objek kolom.
+    const data = (await fetchAllPages('id', () =>
+      applyFilters(client.from('employee_period_incomes').select('*'))
+    )) as Record<string, unknown>[];
     return makeQuerySnap(
       (data ?? []).map((r: Record<string, unknown>) => ({
-        id: r.id,
+        id: String(r.id),
         data: {
           uid: r.employee_uid,
           periodKey: r.period_key,
@@ -1238,9 +1480,60 @@ export async function getDocs(target: ColRef | QueryRef): Promise<QuerySnapshot>
       }))
     );
   }
+  if (col === 'payrollPayouts') {
+    // Helper paginasi mengembalikan `unknown[]`; baris DB sudah pasti objek kolom.
+    const data = (await fetchAllPages('id', () =>
+      applyFilters(client.from('payroll_payouts').select('*'))
+    )) as Record<string, unknown>[];
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        data: {
+          uid: r.employee_uid,
+          periodKey: r.period_key,
+          amount: num(r.amount),
+          bankName: emptyIfNull(r.bank_name),
+          bankAccountNumber: emptyIfNull(r.bank_account_number),
+          bankAccountName: emptyIfNull(r.bank_account_name),
+          paidDate: emptyIfNull(r.paid_date),
+          transferRef: emptyIfNull(r.transfer_ref),
+          proofUrl: emptyIfNull(r.proof_url),
+          note: emptyIfNull(r.note),
+          recordedBy: emptyIfNull(r.recorded_by),
+          recordedByUid: emptyIfNull(r.recorded_by_uid),
+          createdAt: isoToWibStamp(r.created_at),
+          updatedAt: isoToWibStamp(r.updated_at),
+        },
+      }))
+    );
+  }
+  if (col === 'payrollPayoutAudit') {
+    // Riwayat hanya dibaca; trigger database yang menulis.
+    const data = (await fetchAllPages('id', () =>
+      applyFilters(client.from('payroll_payout_audit').select('*'))
+    )) as Record<string, unknown>[];
+    return makeQuerySnap(
+      (data ?? []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        data: {
+          payoutId: String(r.payout_id ?? ''),
+          uid: String(r.employee_uid ?? ''),
+          periodKey: String(r.period_key ?? ''),
+          action: String(r.action ?? 'INSERT'),
+          actorUid: emptyIfNull(r.actor_uid),
+          actorName: emptyIfNull(r.actor_name),
+          oldRow: (r.old_row as Record<string, unknown> | null) ?? null,
+          newRow: (r.new_row as Record<string, unknown> | null) ?? null,
+          createdAt: isoToWibStamp(r.created_at),
+        },
+      }))
+    );
+  }
   if (col === 'admins') {
-    const { data, error } = await client.from('admin_grants').select('*');
-    if (error) throw error;
+    // Helper paginasi mengembalikan `unknown[]`; baris DB sudah pasti objek kolom.
+    const data = (await fetchAllPages('uid', () =>
+      client.from('admin_grants').select('*')
+    )) as Record<string, unknown>[];
     return makeQuerySnap(
       (data ?? []).map((r: Record<string, unknown>) => ({
         id: String(r.uid),
@@ -1261,10 +1554,71 @@ export async function setDoc(
   data: Record<string, unknown>,
   _options?: { merge?: boolean }
 ): Promise<void> {
+  invalidateInFlightReads();
   const client = requireClient();
   if (ref.col === 'employees') {
     const row = await mapEmployeeToDb({ ...data, uid: ref.id });
     const { error } = await client.from('employees').upsert(row, { onConflict: 'uid' });
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'contractTemplates') {
+    const { error } = await client.from('contract_templates').upsert(
+      {
+        id: ref.id,
+        title: String(data.title ?? ''),
+        contract_type:
+          data.contractType === 'PKO' || data.contractType === 'PKWTT'
+            ? data.contractType
+            : 'PKWT',
+        contract_number: String(data.contractNumber ?? ''),
+        intro_text: String(data.introText ?? ''),
+        clauses: data.clauses ?? [],
+        notes: String(data.notes ?? ''),
+        created_by: String(data.createdBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'inventoryItems') {
+    const { error } = await client.from('inventory_items').upsert(
+      {
+        id: ref.id,
+        name: String(data.name ?? ''),
+        category: String(data.category ?? 'Lainnya'),
+        unit: String(data.unit ?? 'pcs'),
+        requires_return: data.requiresReturn !== false,
+        is_active: data.active !== false,
+        notes: String(data.notes ?? ''),
+        created_by: String(data.createdBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'employeeInventory') {
+    const { error } = await client.from('employee_inventory').upsert(
+      {
+        id: ref.id,
+        employee_uid: String(data.uid ?? ''),
+        item_id: nullIfEmpty(data.itemId),
+        item_name: String(data.itemName ?? ''),
+        category: String(data.category ?? 'Lainnya'),
+        unit: String(data.unit ?? 'pcs'),
+        requires_return: data.requiresReturn !== false,
+        quantity: num(data.quantity, 1),
+        issued_date: String(data.issuedDate ?? ''),
+        condition: String(data.condition ?? 'Baik'),
+        status: String(data.status ?? 'Dipegang'),
+        returned_at: wibStampToIso(data.returnedAt),
+        notes: String(data.notes ?? ''),
+        recorded_by: String(data.recordedBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
     if (error) throw error;
     return;
   }
@@ -1304,6 +1658,27 @@ export async function setDoc(
     if (error) throw error;
     return;
   }
+  if (ref.col === 'payrollPayouts') {
+    const { error } = await client.from('payroll_payouts').upsert(
+      {
+        id: ref.id,
+        employee_uid: String(data.uid ?? ''),
+        period_key: String(data.periodKey ?? ''),
+        amount: num(data.amount),
+        bank_name: String(data.bankName ?? ''),
+        bank_account_number: String(data.bankAccountNumber ?? '').replace(/[^0-9]/g, ''),
+        bank_account_name: String(data.bankAccountName ?? ''),
+        paid_date: String(data.paidDate ?? ''),
+        transfer_ref: String(data.transferRef ?? ''),
+        proof_url: String(data.proofUrl ?? ''),
+        note: String(data.note ?? ''),
+        recorded_by: String(data.recordedBy ?? ''),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    return;
+  }
   if (ref.col === 'employeeContracts') {
     const { error } = await client.from('employee_contracts').upsert(
       {
@@ -1312,6 +1687,26 @@ export async function setDoc(
         intro_text: data.introText ?? '',
         clauses: data.clauses ?? [],
         notes: data.notes ?? '',
+        template_id: emptyIfNull(data.templateId),
+        template_title: String(data.templateTitle ?? ''),
+        contract_type:
+          data.contractType === 'PKO' || data.contractType === 'PKWTT'
+            ? data.contractType
+            : 'PKWT',
+        assigned_at: wibStampToIso(data.assignedAt),
+        assigned_by: String(data.assignedBy ?? ''),
+        signature_data_url: String(data.signatureDataUrl ?? ''),
+        consent_at: wibStampToIso(data.consentAt),
+        signed_at: wibStampToIso(data.signedAt),
+        signed_scan_url: String(data.signedScanUrl ?? ''),
+        signed_scan_uploaded_at: wibStampToIso(data.signedScanUploadedAt),
+        signed_scan_review_status:
+          data.signedScanReviewStatus ??
+          (data.signedScanUrl ? 'Menunggu' : 'Belum'),
+        signed_scan_review_notes: String(data.signedScanReviewNotes ?? ''),
+        signed_scan_reviewed_by: String(data.signedScanReviewedBy ?? ''),
+        signed_scan_reviewed_at: wibStampToIso(data.signedScanReviewedAt),
+        signed_scan_uploaded_by: String(data.signedScanUploadedBy ?? ''),
       },
       { onConflict: 'employee_uid' }
     );
@@ -1358,6 +1753,7 @@ export async function setDoc(
         reason: data.reason ?? '',
         status: data.status ?? 'Menunggu',
         reviewed_by: data.reviewedBy ?? '',
+        asset_checklist: Array.isArray(data.assets) ? data.assets : [],
       },
       { onConflict: 'id' }
     );
@@ -1484,37 +1880,12 @@ export async function setDoc(
       ? (data.divisionShiftRules as Array<Record<string, unknown>>)
       : [];
 
-    // 1. Sync divisions (hanya untuk full admin sync, bukan saat supervisor update divisinya sendiri)
-    if (!scopedDivision) {
-      const { data: existingDivs } = await client.from('divisions').select('id, name');
-      const activeNamesLower = new Set(divisionsList.map((n) => n.trim().toLowerCase()));
-      for (const divName of divisionsList) {
-        const clean = divName.trim();
-        if (!clean) continue;
-        const existing = (existingDivs ?? []).find(
-          (d) => String(d.name).trim().toLowerCase() === clean.toLowerCase()
-        );
-        await client.from('divisions').upsert(
-          {
-            id: existing?.id ?? divisionSlug(clean),
-            name: clean,
-            is_active: true,
-          },
-          { onConflict: 'name' }
-        );
-      }
-      for (const d of existingDivs ?? []) {
-        if (!activeNamesLower.has(String(d.name).trim().toLowerCase())) {
-          await client.from('divisions').update({ is_active: false }).eq('id', d.id);
-        }
-      }
-      await refreshDivisionCache();
-    } else {
-      await refreshDivisionCache();
-    }
-
-    // 2. Sync shift_templates (custom + hidden status for built-ins)
-    const { data: existingShifts } = await client.from('shift_templates').select('code, is_custom');
+    // 1. Sync shift_templates lebih dulu (custom + status hidden bawaan) supaya onSnapshot
+    // tidak pernah membaca status `is_hidden` lama sebelum update divisi selesai.
+    const { data: existingShifts, error: shiftReadErr } = await client
+      .from('shift_templates')
+      .select('code, is_custom');
+    if (shiftReadErr) throw shiftReadErr;
     const customCodes = new Set(customTemplates.map((t) => String(t.code)));
     for (const tpl of customTemplates) {
       const code = String(tpl.code ?? '');
@@ -1530,7 +1901,7 @@ export async function setDoc(
           early_out_minutes: num(tpl.earlyOutMinutes, 15),
           late_out_minutes: num(tpl.lateOutMinutes, 15),
           is_custom: true,
-          is_hidden: false,
+          is_hidden: tpl.hidden === true,
         },
         { onConflict: 'code' }
       );
@@ -1539,18 +1910,81 @@ export async function setDoc(
     if (!scopedDivision) {
       for (const s of existingShifts ?? []) {
         if (s.is_custom && !customCodes.has(s.code)) {
-          await Promise.resolve(client.from('shift_templates').delete().eq('code', s.code)).catch(
-            () => undefined
-          );
+          // Shift buatan HRD yang tidak lagi ada di katalog klien: sembunyikan, jangan hapus.
+          const { error: hideCustomErr } = await client
+            .from('shift_templates')
+            .update({ is_hidden: true })
+            .eq('code', s.code);
+          if (hideCustomErr) throw hideCustomErr;
         } else if (!s.is_custom) {
-          await client
+          const { error: hideBuiltinErr } = await client
             .from('shift_templates')
             .update({ is_hidden: hiddenCodes.has(s.code) })
             .eq('code', s.code);
+          if (hideBuiltinErr) throw hideBuiltinErr;
         }
+      }
+      // Shift bawaan yang dihapus harus punya baris `is_hidden = true`; bila barisnya belum
+      // pernah dibuat (seed tidak lengkap), UPDATE di atas tidak berefek dan status hapus hilang.
+      for (const code of hiddenCodes) {
+        if ((existingShifts ?? []).some((s) => s.code === code)) continue;
+        const base = SHIFT_TEMPLATES[code];
+        if (!base) continue;
+        const { error: seedHiddenErr } = await client.from('shift_templates').upsert(
+          {
+            code: base.code,
+            name: base.name,
+            label: base.label,
+            start_time: base.startTime,
+            end_time: base.endTime,
+            tolerance_minutes: base.toleranceMinutes,
+            early_out_minutes: base.earlyOutMinutes,
+            late_out_minutes: base.lateOutMinutes,
+            is_custom: false,
+            is_hidden: true,
+          },
+          { onConflict: 'code' }
+        );
+        if (seedHiddenErr) throw seedHiddenErr;
       }
     }
 
+    // 2. Sync divisions (hanya untuk full admin sync, bukan saat supervisor update divisinya sendiri)
+    if (!scopedDivision) {
+      const { data: existingDivs, error: divReadErr } = await client
+        .from('divisions')
+        .select('id, name');
+      if (divReadErr) throw divReadErr;
+      const activeNamesLower = new Set(divisionsList.map((n) => n.trim().toLowerCase()));
+      for (const divName of divisionsList) {
+        const clean = divName.trim();
+        if (!clean) continue;
+        const existing = (existingDivs ?? []).find(
+          (d) => String(d.name).trim().toLowerCase() === clean.toLowerCase()
+        );
+        const { error: divUpsertErr } = await client.from('divisions').upsert(
+          {
+            id: existing?.id ?? divisionSlug(clean),
+            name: clean,
+            is_active: true,
+          },
+          { onConflict: 'name' }
+        );
+        if (divUpsertErr) throw divUpsertErr;
+      }
+      for (const d of existingDivs ?? []) {
+        if (!activeNamesLower.has(String(d.name).trim().toLowerCase())) {
+          const { error: divDeactErr } = await client
+            .from('divisions')
+            .update({ is_active: false })
+            .eq('id', d.id);
+          if (divDeactErr) throw divDeactErr;
+        }
+      }
+      await refreshDivisionCache(true);
+    } else {
+      await refreshDivisionCache(true);
+    }
     // 3. Sync division_shift_rules
     const validShiftCodes = new Set([
       ...(existingShifts ?? []).map((s) => String(s.code)),
@@ -1611,9 +2045,13 @@ export async function setDoc(
     }
     return;
   }
+  if (ref.col === 'payrollPublicConfig') {
+    // Di Supabase, konfigurasi publik dibaca langsung dari `payroll_settings` + `payslip_components` (dibatasi RLS).
+    return;
+  }
   if (ref.col === 'payrollSettings' && ref.id === 'global') {
     const ps = (data.payrollSettings ?? {}) as Record<string, unknown>;
-    await client.from('payroll_settings').upsert(
+    const { error: psErr } = await client.from('payroll_settings').upsert(
       {
         id: 1,
         bpjs_kesehatan_rate: num(ps.bpjsKesehatanRate, 0.01),
@@ -1644,18 +2082,26 @@ export async function setDoc(
       },
       { onConflict: 'id' }
     );
+    if (psErr) throw psErr;
 
     if (Array.isArray(ps.salaryTemplates)) {
       const tpls = ps.salaryTemplates as Array<Record<string, unknown>>;
       const tplIds = new Set(tpls.map((t) => String(t.id)));
-      const { data: existingTpls } = await client.from('salary_acuan_templates').select('id');
+      const { data: existingTpls, error: tplFetchErr } = await client
+        .from('salary_acuan_templates')
+        .select('id');
+      if (tplFetchErr) throw tplFetchErr;
       for (const old of existingTpls ?? []) {
         if (!tplIds.has(old.id)) {
-          await client.from('salary_acuan_templates').delete().eq('id', old.id);
+          const { error: tplDelErr } = await client
+            .from('salary_acuan_templates')
+            .delete()
+            .eq('id', old.id);
+          if (tplDelErr) throw tplDelErr;
         }
       }
       if (tpls.length > 0) {
-        await client.from('salary_acuan_templates').upsert(
+        const { error: tplUpsertErr } = await client.from('salary_acuan_templates').upsert(
           tpls.map((t) => ({
             id: String(t.id),
             name: String(t.name ?? ''),
@@ -1671,12 +2117,13 @@ export async function setDoc(
           })),
           { onConflict: 'id' }
         );
+        if (tplUpsertErr) throw tplUpsertErr;
       }
     }
 
     if (ps.invoiceSettings && typeof ps.invoiceSettings === 'object') {
       const inv = ps.invoiceSettings as Record<string, unknown>;
-      await client.from('invoice_settings').upsert(
+      const { error: invErr } = await client.from('invoice_settings').upsert(
         {
           id: 1,
           vendor_name: inv.vendorName ?? 'PT Sinar Bunga Emas',
@@ -1704,19 +2151,28 @@ export async function setDoc(
           employer_bpjs_kes_rate: num(inv.employerBpjsKesRate, 0.04),
           employer_bpjs_tk_rate: num(inv.employerBpjsTkRate, 0.0624),
           include_bpu_in_main_invoice: inv.includeBpuInMainInvoice !== false,
+          period_extras: inv.periodExtras ?? {},
         },
         { onConflict: 'id' }
       );
+      if (invErr) throw invErr;
     }
 
     if (Array.isArray(data.payslipComponents)) {
       await refreshDivisionCache();
       const comps = data.payslipComponents as Array<Record<string, unknown>>;
       const compIds = new Set(comps.map((c) => String(c.id)));
-      const { data: existingComps } = await client.from('payslip_components').select('id');
+      const { data: existingComps, error: compFetchErr } = await client
+        .from('payslip_components')
+        .select('id');
+      if (compFetchErr) throw compFetchErr;
       for (const old of existingComps ?? []) {
         if (!compIds.has(old.id)) {
-          await client.from('payslip_components').delete().eq('id', old.id);
+          const { error: compDelErr } = await client
+            .from('payslip_components')
+            .delete()
+            .eq('id', old.id);
+          if (compDelErr) throw compDelErr;
         }
       }
       if (comps.length > 0) {
@@ -1743,7 +2199,10 @@ export async function setDoc(
             is_active: c.active !== false,
           });
         }
-        await client.from('payslip_components').upsert(rows, { onConflict: 'id' });
+        const { error: compUpsertErr } = await client
+          .from('payslip_components')
+          .upsert(rows, { onConflict: 'id' });
+        if (compUpsertErr) throw compUpsertErr;
       }
     }
     return;
@@ -1770,6 +2229,7 @@ export async function setDoc(
 }
 
 export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>): Promise<void> {
+  invalidateInFlightReads();
   const client = requireClient();
   if (ref.col === 'employees') {
     const row = await mapEmployeeToDb(patchData);
@@ -1802,7 +2262,64 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     if ('introText' in patchData) out.intro_text = patchData.introText ?? '';
     if ('clauses' in patchData) out.clauses = patchData.clauses ?? [];
     if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if ('templateId' in patchData) out.template_id = emptyIfNull(patchData.templateId);
+    if ('templateTitle' in patchData) out.template_title = String(patchData.templateTitle ?? '');
+    if ('contractType' in patchData) {
+      out.contract_type =
+        patchData.contractType === 'PKO' || patchData.contractType === 'PKWTT'
+          ? patchData.contractType
+          : 'PKWT';
+    }
+    if ('assignedAt' in patchData) out.assigned_at = wibStampToIso(patchData.assignedAt);
+    if ('assignedBy' in patchData) out.assigned_by = String(patchData.assignedBy ?? '');
+    if ('signatureDataUrl' in patchData) {
+      out.signature_data_url = String(patchData.signatureDataUrl ?? '');
+    }
+    if ('consentAt' in patchData) out.consent_at = wibStampToIso(patchData.consentAt);
+    if ('signedAt' in patchData) out.signed_at = wibStampToIso(patchData.signedAt);
+    if ('signedScanUrl' in patchData) out.signed_scan_url = String(patchData.signedScanUrl ?? '');
+    if ('signedScanUploadedAt' in patchData) {
+      out.signed_scan_uploaded_at = wibStampToIso(patchData.signedScanUploadedAt);
+    }
+    if ('signedScanReviewStatus' in patchData) {
+      const hasScan =
+        'signedScanUrl' in patchData ? Boolean(patchData.signedScanUrl) : true;
+      out.signed_scan_review_status = contractScanReviewStatus(
+        patchData.signedScanReviewStatus,
+        hasScan
+      );
+    }
+    if ('signedScanReviewNotes' in patchData) {
+      out.signed_scan_review_notes = String(patchData.signedScanReviewNotes ?? '');
+    }
+    if ('signedScanReviewedBy' in patchData) {
+      out.signed_scan_reviewed_by = String(patchData.signedScanReviewedBy ?? '');
+    }
+    if ('signedScanReviewedAt' in patchData) {
+      out.signed_scan_reviewed_at = wibStampToIso(patchData.signedScanReviewedAt);
+    }
+    if ('signedScanUploadedBy' in patchData) {
+      out.signed_scan_uploaded_by = String(patchData.signedScanUploadedBy ?? '');
+    }
     const { error } = await client.from('employee_contracts').update(out).eq('employee_uid', ref.id);
+    if (error) throw error;
+    return;
+  }
+  if (ref.col === 'contractTemplates') {
+    const out: Record<string, unknown> = {};
+    if ('title' in patchData) out.title = String(patchData.title ?? '');
+    if ('contractType' in patchData) {
+      out.contract_type =
+        patchData.contractType === 'PKO' || patchData.contractType === 'PKWTT'
+          ? patchData.contractType
+          : 'PKWT';
+    }
+    if ('contractNumber' in patchData) out.contract_number = String(patchData.contractNumber ?? '');
+    if ('introText' in patchData) out.intro_text = String(patchData.introText ?? '');
+    if ('clauses' in patchData) out.clauses = patchData.clauses ?? [];
+    if ('notes' in patchData) out.notes = String(patchData.notes ?? '');
+    if ('createdBy' in patchData) out.created_by = String(patchData.createdBy ?? '');
+    const { error } = await client.from('contract_templates').update(out).eq('id', ref.id);
     if (error) throw error;
     return;
   }
@@ -1836,10 +2353,44 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     if (error) throw error;
     return;
   }
+  if (ref.col === 'inventoryItems') {
+    const out: Record<string, unknown> = {};
+    if ('name' in patchData) out.name = patchData.name;
+    if ('category' in patchData) out.category = patchData.category;
+    if ('unit' in patchData) out.unit = patchData.unit;
+    if ('requiresReturn' in patchData) out.requires_return = Boolean(patchData.requiresReturn);
+    if ('active' in patchData) out.is_active = Boolean(patchData.active);
+    if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if (Object.keys(out).length > 0) {
+      const { error } = await client.from('inventory_items').update(out).eq('id', ref.id);
+      if (error) throw error;
+    }
+    return;
+  }
+  if (ref.col === 'employeeInventory') {
+    const out: Record<string, unknown> = {};
+    if ('itemId' in patchData) out.item_id = nullIfEmpty(patchData.itemId);
+    if ('itemName' in patchData) out.item_name = patchData.itemName;
+    if ('category' in patchData) out.category = patchData.category;
+    if ('unit' in patchData) out.unit = patchData.unit;
+    if ('requiresReturn' in patchData) out.requires_return = Boolean(patchData.requiresReturn);
+    if ('quantity' in patchData) out.quantity = num(patchData.quantity, 1);
+    if ('issuedDate' in patchData) out.issued_date = patchData.issuedDate;
+    if ('condition' in patchData) out.condition = patchData.condition;
+    if ('status' in patchData) out.status = patchData.status;
+    if ('returnedAt' in patchData) out.returned_at = wibStampToIso(patchData.returnedAt);
+    if ('notes' in patchData) out.notes = patchData.notes ?? '';
+    if (Object.keys(out).length > 0) {
+      const { error } = await client.from('employee_inventory').update(out).eq('id', ref.id);
+      if (error) throw error;
+    }
+    return;
+  }
   if (ref.col === 'exitClearances') {
     const out: Record<string, unknown> = {};
     if ('status' in patchData) out.status = patchData.status;
     if ('reviewedBy' in patchData) out.reviewed_by = patchData.reviewedBy ?? '';
+    if ('assets' in patchData) out.asset_checklist = Array.isArray(patchData.assets) ? patchData.assets : [];
     if (Object.keys(out).length > 0) {
       const { error } = await client.from('exit_clearance_requests').update(out).eq('id', ref.id);
       if (error) throw error;
@@ -1881,7 +2432,18 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
 }
 
 export async function deleteDoc(ref: DocRef): Promise<void> {
+  invalidateInFlightReads();
   const client = requireClient();
+  if (ref.col === 'shiftTemplates') {
+    const { error: ruleDelErr } = await client
+      .from('division_shift_rules')
+      .delete()
+      .eq('shift_code', ref.id);
+    if (ruleDelErr) throw ruleDelErr;
+    const { error: tplDelErr } = await client.from('shift_templates').delete().eq('code', ref.id);
+    if (tplDelErr) throw tplDelErr;
+    return;
+  }
   if (ref.col === 'payrollSettings' || ref.col === 'payrollPublicConfig') {
     // Pengaturan payroll bukan satu dokumen tunggal di Supabase: reset harus
     // membersihkan baris global, komponen gaji, template acuan, dan invoice.
@@ -1896,6 +2458,9 @@ export async function deleteDoc(ref: DocRef): Promise<void> {
     employeeProfiles: { table: 'employee_profiles', pk: 'uid' },
     employeeDocuments: { table: 'employee_documents', pk: 'id' },
     employeeContracts: { table: 'employee_contracts', pk: 'employee_uid' },
+    contractTemplates: { table: 'contract_templates', pk: 'id' },
+    inventoryItems: { table: 'inventory_items', pk: 'id' },
+    employeeInventory: { table: 'employee_inventory', pk: 'id' },
     schedules: { table: 'schedules', pk: 'id' },
     attendance: { table: 'attendance_records', pk: 'id' },
     leaves: { table: 'leave_requests', pk: 'id' },
@@ -1905,6 +2470,7 @@ export async function deleteDoc(ref: DocRef): Promise<void> {
     todos: { table: 'todo_tasks', pk: 'id' },
     userPayrollConfigs: { table: 'user_payroll_configs', pk: 'employee_uid' },
     periodIncomes: { table: 'employee_period_incomes', pk: 'id' },
+    payrollPayouts: { table: 'payroll_payouts', pk: 'id' },
     admins: { table: 'admin_grants', pk: 'uid' },
   };
   const target = tableMap[ref.col];
@@ -1926,6 +2492,9 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
   if (target.col === 'payrollSettings' || target.col === 'payrollPublicConfig') {
     return ['payroll_settings', 'payslip_components', 'salary_acuan_templates', 'invoice_settings'];
   }
+  if (target.col === 'userPayrollConfigs') {
+    return ['user_payroll_configs', 'payslip_components'];
+  }
   if (target.col === 'exitClearances') {
     return ['exit_clearance_requests', 'exit_clearance_items'];
   }
@@ -1934,14 +2503,17 @@ function getRealtimeTables(target: DocRef | ColRef | QueryRef): string[] {
     employeeProfiles: 'employee_profiles',
     employeeDocuments: 'employee_documents',
     employeeContracts: 'employee_contracts',
+    contractTemplates: 'contract_templates',
+    inventoryItems: 'inventory_items',
+    employeeInventory: 'employee_inventory',
     schedules: 'schedules',
     attendance: 'attendance_records',
     leaves: 'leave_requests',
     overtimes: 'overtime_requests',
     shiftSwaps: 'shift_swap_requests',
     todos: 'todo_tasks',
-    userPayrollConfigs: 'user_payroll_configs',
     periodIncomes: 'employee_period_incomes',
+    payrollPayouts: 'payroll_payouts',
   };
   const pgTable = singleMap[target.col];
   return pgTable ? [pgTable] : [];
@@ -1966,13 +2538,13 @@ export function onSnapshot(
   let disposed = false;
   let debounceTimer: number | null = null;
 
-  const fetchLatest = async () => {
+  const fetchLatest = async (fresh = false) => {
     try {
       if (target.__kind === 'doc') {
         const snap = await getDoc(target);
         if (!disposed) (onNext as (snap: DocSnapshot) => void)(snap);
       } else {
-        const snap = await getDocs(target);
+        const snap = await getDocs(target, { fresh });
         if (!disposed) (onNext as (snap: QuerySnapshot) => void)(snap);
       }
     } catch (err) {
@@ -1993,7 +2565,7 @@ export function onSnapshot(
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      void fetchLatest();
+      void fetchLatest(true);
     }, 80);
   };
 

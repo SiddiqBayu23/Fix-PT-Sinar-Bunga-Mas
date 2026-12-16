@@ -1,0 +1,83 @@
+# Salin ke: frontend/.github/workflows/monitoring.yml
+# Repo SiddiqBayu23/Fix-PT-Sinar-Bunga-Mas bersifat publik -> GitHub Actions gratis.
+# Secret opsional di GitHub Repo Settings -> Secrets and variables -> Actions:
+#   TELEGRAM_BOT_TOKEN
+#   TELEGRAM_CHAT_ID
+#   MONITORING_CRON_SECRET  (untuk memicu Edge Function `monitoring-cron` setiap pagi)
+#   SUPABASE_URL            (default https://iabolqijqtqnzcvcwzlt.supabase.co)
+
+name: Monitoring Lapis 1 & Daily Rollup
+
+on:
+  schedule:
+    # Tiap 15 menit (96x/hari; cukup ringan & stabil di GitHub Actions)
+    - cron: '*/15 * * * *'
+    # 23:30 UTC = 06:30 WIB (ringkasan pagi) dan 02:30 UTC = 09:30 WIB (audit absensi + rollup DB)
+    - cron: '30 23 * * *'
+    - cron: '30 2 * * 1-6'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Jalankan Probe Sintetik Lapis 1
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || 'sb_publishable_o9ZsLmFLDqfmvG1OODBaLg_ILqVzc01' }}
+          VITE_R2_GATEWAY_URL: ${{ vars.R2_GATEWAY_URL || 'https://sbe-r2-gateway.faridev33.workers.dev' }}
+        run: node monitoring/scripts/probe.mjs --append
+
+      - name: Ekspor metrik Prometheus untuk Grafana (metrics.prom)
+        env:
+          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+          # Opsional: tanpa kunci ini, hanya metrik infra yang diekspor
+          # (metrik HR dilewati dan snapshot tidak dikirim ke tabel monitoring_heartbeats).
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node monitoring/scripts/export-metrics.mjs
+
+      - name: Kirim Alert Telegram bila status berubah
+        if: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node monitoring/scripts/telegram-alert.mjs
+
+      - name: Ringkasan Harian Pagi (06:30 WIB)
+        if: ${{ github.event.schedule == '30 23 * * *' && secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node monitoring/scripts/telegram-alert.mjs --daily-digest
+
+      - name: Panggil Supabase Monitoring Cron (09:30 WIB, Senin-Sabtu)
+        if: ${{ github.event.schedule == '30 2 * * 1-6' && secrets.MONITORING_CRON_SECRET != '' }}
+        env:
+          MONITORING_CRON_SECRET: ${{ secrets.MONITORING_CRON_SECRET }}
+          SB_URL: ${{ vars.SUPABASE_URL || 'https://iabolqijqtqnzcvcwzlt.supabase.co' }}
+        run: |
+          curl -fsS -X POST "$SB_URL/functions/v1/monitoring-cron" \
+            -H "x-cron-secret: $MONITORING_CRON_SECRET" \
+            -H "Content-Type: application/json" \
+            -d '{"keepDays":7,"notifyTelegram":true}'
+
+      - name: Simpan heartbeat & metrics.prom ke repo (maks 1 commit/hari atau saat state berubah)
+        run: |
+          git config user.name "sbum-monitoring-bot"
+          git config user.email "bot@sinarbungamas.local"
+          git add monitoring/data/heartbeat.jsonl monitoring/data/metrics.prom monitoring/data/alert-state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(monitoring): catat heartbeat $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
