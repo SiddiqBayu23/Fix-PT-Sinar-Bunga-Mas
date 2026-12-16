@@ -3123,8 +3123,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       });
       if (error) {
         console.error('Supabase RPC update_my_contact gagal:', error);
+        const missingFunction =
+          error.code === 'PGRST202' ||
+          /could not find the function|update_my_contact.*does not exist/i.test(error.message ?? '');
         throw new Error(
-          'Gagal memperbarui kontak/foto profil. Pastikan fungsi update_my_contact sudah dipasang di Supabase.'
+          missingFunction
+            ? 'Fungsi update_my_contact belum dipasang. Jalankan sql-produksi-tambahan-20-update-my-contact.sql di Supabase SQL Editor lalu coba lagi.'
+            : 'Gagal memperbarui kontak/foto profil. Periksa koneksi lalu coba lagi.'
         );
       }
       setEmployees((prev) =>

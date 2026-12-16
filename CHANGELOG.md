@@ -2,7 +2,7 @@
 
 ## [1.0.6] - 2026-12-16
 
-- fix(absensi): validasi DB-first, purge R2 aman, backup JSON kembali
+- fix(absensi): validasi DB-first, purge R2 aman, backup JSON kembali. Wajib jalankan SQL produksi berurutan: sql-produksi-tambahan-05-17.sql, 18-19.sql, lalu 20-update-my-contact.sql.
 
 ## [1.0.5] - 2026-12-16
 
