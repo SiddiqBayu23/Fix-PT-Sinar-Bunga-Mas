@@ -3495,7 +3495,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         return {
           ok: false,
           error: missingFunction
-            ? 'Fungsi tanda tangan belum dipasang. Jalankan supabase/16-contract-templates-and-signatures.sql lalu coba lagi.'
+            ? 'Fungsi tanda tangan belum dipasang. Jalankan sql-produksi-tambahan-05-17.sql lalu coba lagi.'
             : 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.',
         };
       }
@@ -5157,7 +5157,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return {
         ok: false,
         error:
-          'Gagal mengirim pengajuan exit clearance. Pastikan migrasi supabase/17-employee-inventory.sql sudah dijalankan, lalu coba lagi.',
+          'Gagal mengirim pengajuan exit clearance. Pastikan migrasi sql-produksi-tambahan-05-17.sql sudah dijalankan, lalu coba lagi.',
       };
     }
   };
@@ -6112,51 +6112,76 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       mediaToPurge.length > 0
         ? { clockInPhotoUrl: '', clockOutPhotoUrl: '' }
         : {};
-    if (mediaToPurge.length > 0) {
-      // Hapus foto lebih dulu. Kalau R2 menolak (mis. 403 karena secret Worker
-      // belum diset), validasi dibatalkan supaya record tetap "Menunggu" dan
-      // foto tetap bisa ditinjau — bukan dikosongkan di DB lalu yatim di R2.
-      try {
-        await Promise.all(mediaToPurge.map((value) => purgeMediaFile(value)));
-      } catch (err) {
-        console.error('Purge media absensi gagal:', err);
-        throw new Error(
-          err instanceof Error
-            ? `Foto absensi gagal dihapus dari Cloudflare R2: ${err.message}`
-            : 'Foto absensi gagal dihapus dari Cloudflare R2. Validasi dibatalkan; coba lagi.'
-        );
+    const validationPatch = {
+      adminValidationStatus: status,
+      adminValidationNotes: notes ?? '',
+      validatedBy: currentUser.name,
+      validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+      ...photoClearPatch,
+    };
+    const applyLocalValidation = () => {
+      setAttendance((prev) =>
+        prev.map((a) => (a.id === recordId ? { ...a, ...validationPatch } : a))
+      );
+    };
+    const purgeAttendanceMedia = async () => {
+      for (const value of mediaToPurge) {
+        await purgeMediaFile(value);
       }
       clearLocalPhotosForRecord(recordId);
-    }
-    setAttendance((prev) =>
-      prev.map((a) =>
-        a.id === recordId
-          ? {
-              ...a,
-              adminValidationStatus: status,
-              adminValidationNotes: notes ?? '',
-              validatedBy: currentUser.name,
-              validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
-              ...photoClearPatch,
-            }
-          : a
-      )
-    );
-    if (isFirebaseSynced) {
-      try {
-        await updateDoc(doc(db, 'attendance', recordId), {
-          adminValidationStatus: status,
-          adminValidationNotes: sanitizeString(notes ?? '', 300),
-          validatedBy: sanitizeString(currentUser.name, 100),
-          validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
-          ...photoClearPatch,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        if (prevRecord) {
-          setAttendance((prev) => prev.map((a) => (a.id === recordId ? prevRecord : a)));
+    };
+
+    if (!isFirebaseSynced) {
+      // Mode lokal: hapus foto dulu; kalau gagal, record tetap Menunggu.
+      if (mediaToPurge.length > 0) {
+        try {
+          await purgeAttendanceMedia();
+        } catch (err) {
+          console.error('Purge media absensi gagal:', err);
+          throw new Error(
+            err instanceof Error
+              ? `Foto absensi gagal dihapus dari Cloudflare R2: ${err.message}`
+              : 'Foto absensi gagal dihapus dari Cloudflare R2. Validasi dibatalkan; coba lagi.'
+          );
         }
-        handleFirestoreError(err, OperationType.UPDATE, `attendance/${recordId}`);
+      }
+      applyLocalValidation();
+      return;
+    }
+
+    // Server: tulis keputusan + kosongkan rujukan foto lebih dulu. DB tidak
+    // pernah menyimpan URL ke berkas yang dihapus, dan foto tetap ada bila
+    // penulisan DB gagal.
+    try {
+      await updateDoc(doc(db, 'attendance', recordId), {
+        adminValidationStatus: status,
+        adminValidationNotes: sanitizeString(notes ?? '', 300),
+        validatedBy: sanitizeString(currentUser.name, 100),
+        validatedAt: `${nowWib.isoDate} ${nowWib.timeShort} WIB`,
+        ...photoClearPatch,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      if (prevRecord) {
+        setAttendance((prev) => prev.map((a) => (a.id === recordId ? prevRecord : a)));
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `attendance/${recordId}`);
+      return;
+    }
+    applyLocalValidation();
+
+    if (mediaToPurge.length > 0) {
+      try {
+        await purgeAttendanceMedia();
+      } catch (err) {
+        console.error('Purge media absensi gagal setelah validasi:', err);
+        // Keputusan tetap tersimpan dan DB sudah bebas rujukan foto. Sisa berkas
+        // di R2 tanpa rujukan dibersihkan lewat endpoint /attendance-purge.
+        throw new Error(
+          err instanceof Error
+            ? `Absensi sudah divalidasi, tetapi foto gagal dihapus dari Cloudflare R2: ${err.message}. Jalankan pembersihan media agar tidak ada foto yatim.`
+            : 'Absensi sudah divalidasi, tetapi foto gagal dihapus dari Cloudflare R2. Jalankan pembersihan media agar tidak ada foto yatim.'
+        );
       }
     }
   };

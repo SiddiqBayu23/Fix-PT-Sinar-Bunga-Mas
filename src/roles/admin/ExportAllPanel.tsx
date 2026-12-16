@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  FileJson,
   FileSpreadsheet,
   FileText,
   Printer,
@@ -19,6 +20,7 @@ import {
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
+  buildFullJsonExport,
   buildLeavesExcel,
   buildOvertimesExcel,
   buildPayrollRecapExcel,
@@ -204,6 +206,15 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     );
   };
 
+  const handleExportAllJson = async () => {
+    const exportData = await freshFullExportDataset();
+    if (!exportData) return;
+    const json = buildFullJsonExport(exportData);
+    const filename = `${prefix}-backup-lengkap-${wibNow.isoDate}.json`;
+    downloadTextFile(filename, json, 'application/json;charset=utf-8;');
+    notify(`Berhasil export arsip lengkap JSON (${filename}).`);
+  };
+
   const handlePrintPdf = () => {
     notify('Membuka dialog cetak / simpan PDF laporan lengkap...');
     window.print();
@@ -355,7 +366,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             </div>
             <p className="mt-1 text-xs text-slate-600">
               Cakupan: <strong className="text-[#0B2453]">{dataset.scopeLabel}</strong> &bull;
-              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF.
+              Siap dibuka di Microsoft Excel, Google Sheets, atau arsip PDF/JSON.
             </p>
           </div>
 
@@ -381,8 +392,8 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
           </div>
         </div>
 
-        {/* 2 Primary All-in-One Export Actions */}
-        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* 3 Primary All-in-One Export Actions */}
+        <div className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
             onClick={() => void handleExportAllExcel()}
@@ -393,6 +404,16 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
             <span className="whitespace-nowrap">
               Export Semua (Excel {FULL_WORKBOOK_SHEET_COUNT} Sheet)
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportAllJson()}
+            title="Unduh arsip JSON lengkap sebagai backup"
+            className="h-12 px-4 rounded-2xl bg-gradient-to-r from-[#D4A424] to-[#A6760B] hover:brightness-105 text-white text-xs sm:text-sm font-extrabold shadow-md inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+          >
+            <FileJson className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Export Semua (JSON Backup)</span>
           </button>
 
           <button

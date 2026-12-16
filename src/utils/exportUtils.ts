@@ -1232,6 +1232,60 @@ export function buildExcelWorkbookXml(data: FullExportDataset): string {
 }
 
 /**
+ * Arsip JSON lengkap: seluruh tabel HRIS, ringkasan payroll (sama dengan slip),
+ * dan bukti transfer periode terpilih. Dipakai sebagai backup sebelum migrasi.
+ */
+export function buildFullJsonExport(data: FullExportDataset): string {
+  const payrollSummary = data.employees.map((emp) => ({
+    nik: emp.nik,
+    name: emp.name,
+    division: emp.division,
+    ...calculatePayslip(
+      emp,
+      data.periodKey,
+      data.periodLabel,
+      data.attendance,
+      data.overtimes,
+      data.payslipComponents ?? [],
+      data.payrollSettings ?? DEFAULT_PAYROLL_SETTINGS,
+      data.userPayrollConfigs?.[emp.uid],
+      data.periodIncomes ?? [],
+      data.leaves
+    ),
+  }));
+
+  const payload = {
+    company: 'PT Sinar Bunga Mas (One Stop Business Services)',
+    exportedAtWib: data.exportedAtWib,
+    scope: data.scopeLabel,
+    payrollPeriod: data.periodLabel,
+    totals: {
+      employees: data.employees.length,
+      attendance: data.attendance.length,
+      leaves: data.leaves.length,
+      overtimes: data.overtimes.length,
+      shiftSwaps: data.shiftSwaps.length,
+      exitClearances: data.exitClearances.length,
+      schedules: data.schedules.length,
+      payrollPayouts: data.payrollPayouts.length,
+    },
+    data: {
+      employees: data.employees,
+      attendance: data.attendance,
+      leaves: data.leaves,
+      overtimes: data.overtimes,
+      shiftSwaps: data.shiftSwaps,
+      exitClearances: data.exitClearances,
+      schedules: data.schedules,
+      payrollSummary,
+      payrollPayouts: data.payrollPayouts,
+    },
+  };
+
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
  * Triggers a browser file download cleanly for any text/XML/CSV export.
  */
 export function downloadTextFile(filename: string, content: string, mimeType: string) {

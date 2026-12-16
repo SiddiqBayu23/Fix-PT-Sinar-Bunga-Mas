@@ -37,7 +37,7 @@ test('CHECK constraint jenis dokumen mengarahkan ke migrasi 15, bukan pesan gene
     message:
       'new row for relation "employee_documents" violates check constraint "employee_documents_kind_check"',
   });
-  assert.match(message, /15-employee-document-kinds\.sql/);
+  assert.match(message, /sql-produksi-tambahan-05-17\.sql/);
   assert.match(message, /NOTIFY pgrst/);
 
   // CHECK constraint pada tabel lain tetap dijelaskan sebagai nilai yang ditolak.
@@ -46,5 +46,5 @@ test('CHECK constraint jenis dokumen mengarahkan ke migrasi 15, bukan pesan gene
     message: 'new row for relation "attendance_records" violates check constraint "attendance_late_check"',
   });
   assert.match(other, /Nilai ditolak aturan database/);
-  assert.doesNotMatch(other, /15-employee-document-kinds/);
+  assert.doesNotMatch(other, /sql-produksi-tambahan-05-17/);
 });

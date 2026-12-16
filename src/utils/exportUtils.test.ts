@@ -17,6 +17,7 @@ import {
   buildEmployeesExcel,
   buildExcelWorkbookXml,
   buildExitClearancesExcel,
+  buildFullJsonExport,
   buildInvoiceExcel,
   buildLeavesExcel,
   buildOvertimesExcel,
@@ -433,6 +434,17 @@ test('every Excel export escapes XML entities and strips illegal control charact
   assert.equal(xml.includes('<mendesak>'), false);
   assert.equal(xml.includes('\u0001'), false, 'Kontrol XML ilegal harus dibuang');
   assert.ok(xml.includes('😀'), 'Emoji valid tidak boleh ikut terbuang');
+});
+
+test('buildFullJsonExport memuat seluruh tabel, ringkasan payroll, dan bukti transfer', () => {
+  const parsed = JSON.parse(buildFullJsonExport(sampleDataset));
+  assert.equal(parsed.totals.employees, sampleEmployees.length);
+  assert.equal(parsed.totals.attendance, sampleAttendance.length);
+  assert.equal(parsed.totals.payrollPayouts, sampleDataset.payrollPayouts.length);
+  assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
+  assert.equal(parsed.data.payrollPayouts[0].transferRef, 'FULL-1');
+  assert.equal('qrCheckpoints' in parsed.totals, false);
+  assert.equal('pin' in parsed.data.employees[0], false);
 });
 
 test('buildExcelWorkbookXml generates valid 8-sheet SpreadsheetML workbook without QR sheet', () => {

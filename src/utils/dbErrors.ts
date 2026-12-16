@@ -28,7 +28,7 @@ export function describeDbFailure(error: unknown): string {
   // CHECK constraint: jenis dokumen baru (ijazah/sertifikat/lainnya) butuh migrasi 15.
   if (/23514|violates check constraint/i.test(msg)) {
     if (/employee_documents_kind_check|employee_documents/i.test(msg)) {
-      return `Jenis dokumen baru belum diizinkan database — ${msg}. Jalankan supabase/15-employee-document-kinds.sql di Supabase SQL Editor (berkasnya sudah memuat NOTIFY pgrst, 'reload schema';).`;
+      return `Jenis dokumen baru belum diizinkan database — ${msg}. Jalankan sql-produksi-tambahan-05-17.sql di Supabase SQL Editor (berkasnya sudah memuat NOTIFY pgrst, 'reload schema';).`;
     }
     return `Nilai ditolak aturan database — ${msg}. Periksa pilihan yang diizinkan pada formulir.`;
   }
