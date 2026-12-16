@@ -1,0 +1,56 @@
+# HELP sbm_probe_up Heartbeat terbaca (1) atau tidak (0).
+# TYPE sbm_probe_up gauge
+sbm_probe_up 1
+# HELP sbm_probe_snapshot_age_seconds Usia snapshot heartbeat terakhir.
+# TYPE sbm_probe_snapshot_age_seconds gauge
+sbm_probe_snapshot_age_seconds 0
+# HELP sbm_probe_overall Status keseluruhan snapshot terakhir (OK=0, WARN=1, FAIL=2).
+# TYPE sbm_probe_overall gauge
+sbm_probe_overall{state="WARN"} 1
+# HELP sbm_probe_counts Jumlah cek per status pada snapshot terakhir.
+# TYPE sbm_probe_counts gauge
+sbm_probe_counts{status="OK"} 12
+sbm_probe_counts{status="WARN"} 1
+sbm_probe_counts{status="FAIL"} 0
+# HELP sbm_probe_wall_ms Total waktu eksekusi probe (ms).
+# TYPE sbm_probe_wall_ms gauge
+sbm_probe_wall_ms 3095
+# HELP sbm_probe_check_status Status per cek (OK=0, WARN=1, FAIL=2).
+# TYPE sbm_probe_check_status gauge
+sbm_probe_check_status{check="vercel_prod_html",category="frontend"} 0
+sbm_probe_check_status{check="vercel_bundle_integrity",category="frontend"} 0
+sbm_probe_check_status{check="supabase_auth_health",category="supabase"} 0
+sbm_probe_check_status{check="supabase_jwks_es256",category="supabase"} 0
+sbm_probe_check_status{check="supabase_schema_drift",category="supabase"} 0
+sbm_probe_check_status{check="supabase_monitoring_ready",category="supabase"} 1
+sbm_probe_check_status{check="supabase_rls_guard",category="security"} 0
+sbm_probe_check_status{check="supabase_realtime_ws",category="supabase"} 0
+sbm_probe_check_status{check="r2_cors_vercel_prod",category="r2"} 0
+sbm_probe_check_status{check="r2_cors_vercel_preview",category="r2"} 0
+sbm_probe_check_status{check="r2_cors_android_webview",category="r2"} 0
+sbm_probe_check_status{check="r2_gateway_health_endpoint",category="r2"} 0
+sbm_probe_check_status{check="github_backup_workflow",category="backup"} 0
+# HELP sbm_probe_check_latency_ms Latensi per cek pada snapshot terakhir (ms).
+# TYPE sbm_probe_check_latency_ms gauge
+sbm_probe_check_latency_ms{check="vercel_prod_html",category="frontend"} 164
+sbm_probe_check_latency_ms{check="vercel_bundle_integrity",category="frontend"} 71
+sbm_probe_check_latency_ms{check="supabase_auth_health",category="supabase"} 1214
+sbm_probe_check_latency_ms{check="supabase_jwks_es256",category="supabase"} 1213
+sbm_probe_check_latency_ms{check="supabase_schema_drift",category="supabase"} 1590
+sbm_probe_check_latency_ms{check="supabase_monitoring_ready",category="supabase"} 1366
+sbm_probe_check_latency_ms{check="supabase_rls_guard",category="security"} 2843
+sbm_probe_check_latency_ms{check="supabase_realtime_ws",category="supabase"} 488
+sbm_probe_check_latency_ms{check="r2_cors_vercel_prod",category="r2"} 167
+sbm_probe_check_latency_ms{check="r2_cors_vercel_preview",category="r2"} 161
+sbm_probe_check_latency_ms{check="r2_cors_android_webview",category="r2"} 166
+sbm_probe_check_latency_ms{check="r2_gateway_health_endpoint",category="r2"} 361
+sbm_probe_check_latency_ms{check="github_backup_workflow",category="backup"} 165
+# HELP sbm_probe_uptime_ratio Rasio snapshot berstatus OK dalam jendela 24 jam terakhir (0..1).
+# TYPE sbm_probe_uptime_ratio gauge
+sbm_probe_uptime_ratio 0
+# HELP sbm_probe_check_failing Cek yang tidak OK pada snapshot terakhir.
+# TYPE sbm_probe_check_failing gauge
+sbm_probe_check_failing 1
+# HELP sbm_metrics_export_timestamp_seconds Waktu ekspor metrik terakhir.
+# TYPE sbm_metrics_export_timestamp_seconds gauge
+sbm_metrics_export_timestamp_seconds 1797687109
