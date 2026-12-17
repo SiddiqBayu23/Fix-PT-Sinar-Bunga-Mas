@@ -65,6 +65,7 @@ export function AiScheduleCard({
             <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-slate-500">
               <Users className="h-3 w-3" /> {plan.assignments} penugasan · {plan.entries.length} entri jadwal
               {plan.skipped.length > 0 ? ` · ${plan.skipped.length} dilewati (cuti)` : ''}
+              {plan.conflicts.length > 0 ? ` · ${plan.conflicts.length} bentrok dilewati` : ''}
             </p>
           ) : (
             <p className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">
@@ -132,10 +133,32 @@ export function AiScheduleCard({
         </>
       )}
 
+      {plan.conflicts.length > 0 && (
+        <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5">
+          <p className="text-[10px] font-extrabold text-amber-900">
+            {plan.conflicts.length} penugasan dilewati karena sudah ada jadwal lain pada tanggal yang sama
+          </p>
+          <ul className="mt-0.5 space-y-0.5 text-[10px] font-semibold text-amber-800">
+            {plan.conflicts.slice(0, 5).map((conflict) => (
+              <li key={`${conflict.uid}-${conflict.date}`}>
+                {conflict.name} · {conflict.date}: sudah {shiftLabel(conflict.existingShift)}, usulan{' '}
+                {shiftLabel(conflict.plannedShift)}
+              </li>
+            ))}
+            {plan.conflicts.length > 5 && <li>…dan {plan.conflicts.length - 5} lainnya.</li>}
+          </ul>
+          <p className="mt-1 text-[10px] font-semibold text-amber-800">
+            Hapus/ubah jadwal lama di menu Jadwal &amp; Shift bila ingin menggantinya. Tidak ada jadwal lama
+            yang ditimpa.
+          </p>
+        </div>
+      )}
+
       {action.state === 'done' && (
         <p className="mt-2 inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-extrabold text-emerald-700">
           <CheckCircle2 className="h-3 w-3" />
           Tersimpan: {action.created ?? plan.entries.length} entri jadwal
+          {action.skippedConflicts ? ` · ${action.skippedConflicts} bentrok dilewati` : ''}
         </p>
       )}
 
@@ -169,7 +192,7 @@ export function AiScheduleCard({
 
       <p className="mt-1.5 text-[10px] font-semibold text-slate-500">
         Rotasi disusun aplikasi dari karyawan aktif divisi, shift yang diizinkan, dan cuti yang sudah
-        disetujui. Menyimpan akan menimpa jadwal tanggal yang sama.
+        disetujui. Penugasan yang bentrok dengan jadwal lama dilewati agar tidak ada jadwal dobel.
       </p>
     </div>
   );

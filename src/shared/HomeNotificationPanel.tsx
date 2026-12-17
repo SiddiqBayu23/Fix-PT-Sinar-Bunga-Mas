@@ -37,6 +37,7 @@ import {
   contractRemainingDays,
   evaluateEmployeeDocumentVerification,
 } from '../utils/hrisLogic';
+import { auditPayslipPeriod, summarizePayrollNotification } from '../utils/payrollAudit';
 
 type NotificationFilter = 'ALL' | 'ACTION' | 'INFO';
 
@@ -119,6 +120,9 @@ export function HomeNotificationPanel({
     exitClearances,
     schedules,
     todos,
+    payrollSettings,
+    userPayrollConfigs,
+    payslipComponents,
     wibNow,
     canReview,
   } = useHris();
@@ -364,6 +368,36 @@ export function HomeNotificationPanel({
     wibNow.isoDate,
   ]);
 
+  /**
+   * Audit slip gaji periode berjalan (khusus HRD). Dihitung lokal dari data
+   * payroll; hanya kesalahan yang membuat slip gagal tampil sebagai notifikasi.
+   */
+  const payrollAudit = useMemo(() => {
+    if (currentUser?.role !== 'hrd' || employees.length === 0) return null;
+    return auditPayslipPeriod({
+      employees,
+      attendance,
+      overtimes,
+      leaves,
+      payslipComponents,
+      payrollSettings,
+      userPayrollConfigs,
+      periodKey: wibNow.periodKey,
+      periodLabel: wibNow.periodLabel,
+    });
+  }, [
+    currentUser?.role,
+    employees,
+    attendance,
+    overtimes,
+    leaves,
+    payslipComponents,
+    payrollSettings,
+    userPayrollConfigs,
+    wibNow.periodKey,
+    wibNow.periodLabel,
+  ]);
+
   if (!currentUser) return null;
 
   const items: NotificationItem[] = [];
@@ -394,6 +428,21 @@ export function HomeNotificationPanel({
         actionLabel: checkingCloud ? 'Memeriksa...' : 'Cek Ulang',
         onAction: () => void runCloudHealthCheck(),
         dismissible: false,
+      });
+    }
+  }
+
+  // 0b. Kesalahan slip gaji yang ditemukan audit AI (khusus HRD).
+  if (isHrdAdmin && payrollAudit) {
+    const payrollNotice = summarizePayrollNotification(payrollAudit);
+    if (payrollNotice) {
+      items.push({
+        id: `ai-payroll-audit-${payrollAudit.periodKey}`,
+        severity: payrollNotice.severity,
+        category: 'Admin',
+        title: payrollNotice.title,
+        description: payrollNotice.description,
+        dismissible: true,
       });
     }
   }

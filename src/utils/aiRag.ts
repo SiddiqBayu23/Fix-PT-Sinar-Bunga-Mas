@@ -91,13 +91,37 @@ export interface ChatSchedulePlanAction {
   endDate: string;
   /** Jumlah entri jadwal yang tersimpan setelah konfirmasi. */
   created?: number;
+  /** Penugasan yang dilewati karena bentrok dengan jadwal lama. */
+  skippedConflicts?: number;
+}
+
+/** Usulan menambah divisi baru; dieksekusi lewat tombol konfirmasi. */
+export interface ChatCreateDivisionAction {
+  kind: 'create_division';
+  state: 'pending' | 'done' | 'cancelled';
+  name: string;
+  error?: string;
+}
+
+/** Usulan menambah shift/jam kerja untuk divisi tertentu. */
+export interface ChatDivisionShiftAction {
+  kind: 'division_shift';
+  state: 'pending' | 'done' | 'cancelled';
+  division: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  toleranceMinutes: number;
+  error?: string;
 }
 
 export type ChatMessageAction =
   | ChatEmployeeAction
   | ChatExportEmployeesAction
   | ChatExportTableAction
-  | ChatSchedulePlanAction;
+  | ChatSchedulePlanAction
+  | ChatCreateDivisionAction
+  | ChatDivisionShiftAction;
 
 export interface ChatSession {
   id: string;
@@ -363,10 +387,38 @@ export function buildChatSystemPrompt(params: {
     '```',
     'Isi `rows` hanya dari data yang benar-benar diberikan pengguna — jangan menambah baris karangan.',
     '',
+    'KEMAMPUAN AKSI — cek data karyawan dari Excel/lampiran:',
+    'Bila HRD minta MEMERIKSA (bukan membuat) data karyawan dari Excel/CSV/dokumen, aplikasi yang membaca lampiran dan',
+    'menyusun tabel validasi. Jangan mengarang hasil validasi dan jangan mengajukan `create_employees` untuk permintaan cek;',
+    'arahkan HRD melampirkan berkas lewat ikon klip lalu kirim.',
+    '',
+    'KEMAMPUAN AKSI — tambah divisi & jam kerja divisi:',
+    'Bila HRD minta menambah divisi, akhiri jawaban dengan SATU blok kode:',
+    '```json',
+    '{"action":"create_division","name":"Marketing"}',
+    '```',
+    'Bila HRD minta menambah shift/jam kerja untuk divisi (mis. "shift Malam jam 22:00-06:00"), akhiri dengan:',
+    '```json',
+    '{"action":"division_shift","division":"Security","name":"Shift Malam","startTime":"22:00","endTime":"06:00"}',
+    '```',
+    `Untuk division_shift, divisi harus salah satu dari: ${params.divisions?.length ? params.divisions.join(', ') : '(lihat aplikasi)'}. Nama divisi pada create_division boleh baru. Jam wajib format HH:mm 24 jam.`,
+    'Kedua aksi hanya usulan: HRD menekan tombol konfirmasi di aplikasi. Jangan bilang "sudah ditambahkan" sebelum dikonfirmasi.',
+    '',
+    'KEMAMPUAN AUDIT HARI KERJA & SLIP GAJI:',
+    'Permintaan seperti "cek 26 hari kerja bulan ini" atau "cek slip gaji masuk" dihitung aplikasi dari jadwal, absensi,',
+    'cuti, dan pengaturan payroll. Jangan mengarang angka hari kerja, nominal gaji, atau nama karyawan yang bermasalah;',
+    'jawab hanya dari ringkasan yang diberikan aplikasi. Bila belum ada ringkasan, arahkan HRD mengetik ulang perintah itu.',
+    'Penyusunan jadwal otomatis melewati penugasan yang bentrok dengan jadwal lama (tidak menimpa), dan aplikasi',
+    'menampilkan berapa penugasan dilewati.',
+    '',
     'KEMAMPUAN AUDIT IDENTITAS (NIK/KTP & KK):',
     'Bila HRD meminta cek/validasi NIK, KTP, atau KK, aplikasi yang menjalankan audit lokal dan menampilkan',
     'hasilnya; Anda tidak menerima nomor identitas. Jangan menilai sendiri valid/tidaknya sebuah NIK dan jangan',
     'meminta HRD menempelkan NIK atau nomor KK di chat — arahkan ke menu Detail Karyawan / Validasi KTP/KK.',
+    '',
+    'Keamanan: JANGAN pernah meminta kata sandi, PIN, OTP, atau kredensial lain di chat. Untuk pembuatan akun',
+    'massal, aplikasi sendiri menampilkan dialog verifikasi kata sandi pemilik sesi dan memeriksanya ke Supabase Auth;',
+    'kata sandi tidak pernah dikirim ke model, tidak disimpan, dan tidak masuk histori percakapan.',
     '',
     'Aturan: jangan mengarang angka atau kebijakan yang tidak ada di konteks. Bila informasi tidak tersedia,',
     'katakan apa adanya dan sebutkan data apa yang perlu dibuka di aplikasi (mis. Panel HRD -> Payroll).',

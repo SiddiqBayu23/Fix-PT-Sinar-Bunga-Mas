@@ -18,9 +18,9 @@ import {
   DEMO_PASSWORD,
   DEMO_ROLE_LABELS,
   DEMO_ROLE_ORDER,
-  type DemoAccount,
   type DemoRole,
 } from '../demo/demoAccounts';
+import { DEMO_SEEDED_ACCOUNTS } from '../demo/demoSeededAccounts';
 import { AppVersionBadge } from './AppVersionBadge';
 import { LoginFormView } from './LoginFormView';
 import { SbumFullLogo } from './SbumLogo';
@@ -44,7 +44,26 @@ export function LoginView(props: LoginViewProps) {
 type DemoRoleFilter = 'all' | DemoRole;
 
 /**
- * Login aplikasi DEMO: cari dan pilih salah satu dari 50 akun demo
+ * Bentuk minimal yang dipakai kartu "Masuk cepat": 50 akun awal dari
+ * `demoAccounts.ts` + 20 akun hasil seeder skenario 2 tahun. Tipe dibuat longgar
+ * (`division: string`) supaya keduanya bisa dipakai tanpa saling memaksa.
+ */
+interface DemoLoginCard {
+  email: string;
+  name: string;
+  role: DemoRole;
+  division: string;
+  position: string;
+  nik: string;
+  joinDate: string;
+  active: boolean;
+  resignDate: string | null;
+}
+
+const LOGIN_CARDS: DemoLoginCard[] = [...DEMO_ACCOUNTS, ...DEMO_SEEDED_ACCOUNTS];
+
+/**
+ * Login aplikasi DEMO: cari dan pilih salah satu akun demo
  * (kata sandi diisi otomatis).
  */
 function DemoAccountLoginView({ onLoginSuccess }: LoginViewProps) {
@@ -71,7 +90,7 @@ function DemoAccountLoginView({ onLoginSuccess }: LoginViewProps) {
 
   const filteredAccounts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return DEMO_ACCOUNTS.filter((account) => {
+    return LOGIN_CARDS.filter((account) => {
       if (demoRole !== 'all' && account.role !== demoRole) {
         return false;
       }
@@ -94,7 +113,7 @@ function DemoAccountLoginView({ onLoginSuccess }: LoginViewProps) {
    * Login sekali klik: setiap tombol akun demo mengirim email akun + kata sandi
    * demo yang sama (DEMO_PASSWORD), jadi tidak ada yang perlu diketik.
    */
-  const handleDemoLogin = async (account: DemoAccount) => {
+  const handleDemoLogin = async (account: DemoLoginCard) => {
     if (demoBusy) return;
     setError(null);
     setInfoMsg(null);
@@ -323,7 +342,7 @@ function DemoAccountLoginView({ onLoginSuccess }: LoginViewProps) {
                           : 'bg-white text-[#0B2453] border-slate-200 hover:border-[#C69214]'
                       }`}
                     >
-                      Semua ({DEMO_ACCOUNTS.length})
+                      Semua ({LOGIN_CARDS.length})
                     </button>
                     {DEMO_ROLE_ORDER.map((role) => (
                       <button
@@ -337,7 +356,7 @@ function DemoAccountLoginView({ onLoginSuccess }: LoginViewProps) {
                         }`}
                       >
                         {DEMO_ROLE_LABELS[role]} (
-                        {DEMO_ACCOUNTS.filter((account) => account.role === role).length})
+                        {LOGIN_CARDS.filter((account) => account.role === role).length})
                       </button>
                     ))}
                   </div>

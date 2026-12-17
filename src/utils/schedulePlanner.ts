@@ -23,6 +23,21 @@ export interface SchedulePlanEntry {
   primaryUids: string[];
 }
 
+/** Penugasan yang sudah ada di database (dipakai untuk mencegah jadwal dobel). */
+export interface ExistingScheduleAssignment {
+  uid: string;
+  date: string;
+  shiftCode: string;
+}
+
+export interface ScheduleConflict {
+  uid: string;
+  name: string;
+  date: string;
+  existingShift: string;
+  plannedShift: string;
+}
+
 export interface SchedulePlan {
   division: string;
   startDate: string;
@@ -32,10 +47,17 @@ export interface SchedulePlan {
   /** Shift yang dipakai (kode). */
   shifts: string[];
   entries: SchedulePlanEntry[];
-  /** Total penugasan (karyawan × hari, tanpa yang cuti). */
+  /** Total penugasan (karyawan × hari, tanpa yang cuti atau bentrok). */
   assignments: number;
   /** Karyawan yang dilewati karena cuti/izin disetujui. */
   skipped: Array<{ uid: string; name: string; date: string }>;
+  /**
+   * Penugasan yang dilewati karena pada tanggal itu karyawan sudah punya shift
+   * LAIN. Rencana tidak menimpa jadwal lama tanpa persetujuan HRD.
+   */
+  conflicts: ScheduleConflict[];
+  /** Penugasan yang sudah ada dengan shift yang sama (simpan ulang = idempoten). */
+  alreadyScheduled: number;
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -146,6 +168,8 @@ export interface BuildSchedulePlanParams {
   endDate: string;
   /** Tanggal cuti/izin disetujui per uid (YYYY-MM-DD). */
   leaveDatesByUid?: Record<string, string[]>;
+  /** Jadwal yang sudah tersimpan; bentrok shift dilewati, bukan ditimpa. */
+  existingSchedules?: ExistingScheduleAssignment[];
   /** Batas jumlah hari yang direncanakan sekaligus (bawaan 31). */
   maxDays?: number;
 }
@@ -169,8 +193,15 @@ export function buildSchedulePlan(params: BuildSchedulePlanParams): SchedulePlan
     entries: [],
     assignments: 0,
     skipped: [],
+    conflicts: [],
+    alreadyScheduled: 0,
   };
   if (dates.length === 0 || shifts.length === 0 || roster.length === 0) return plan;
+
+  const existingShiftByUidDate = new Map<string, string>();
+  for (const item of params.existingSchedules ?? []) {
+    existingShiftByUidDate.set(`${item.uid}|${item.date}`, item.shiftCode);
+  }
 
   const byKey = new Map<string, string[]>();
   dates.forEach((date, dayIndex) => {
@@ -181,6 +212,20 @@ export function buildSchedulePlan(params: BuildSchedulePlanParams): SchedulePlan
         return;
       }
       const shiftCode = shifts[(employeeIndex + dayIndex) % shifts.length];
+      const existingShift = existingShiftByUidDate.get(`${employee.uid}|${date}`);
+      if (existingShift) {
+        if (existingShift !== shiftCode) {
+          plan.conflicts.push({
+            uid: employee.uid,
+            name: employee.name,
+            date,
+            existingShift,
+            plannedShift: shiftCode,
+          });
+          return;
+        }
+        plan.alreadyScheduled += 1;
+      }
       const key = `${date}|${shiftCode}`;
       const bucket = byKey.get(key);
       if (bucket) bucket.push(employee.uid);
@@ -193,6 +238,8 @@ export function buildSchedulePlan(params: BuildSchedulePlanParams): SchedulePlan
     const [date, shiftCode] = key.split('|');
     return { date, shiftCode, primaryUids };
   }).sort((a, b) => (a.date === b.date ? a.shiftCode.localeCompare(b.shiftCode) : a.date.localeCompare(b.date)));
+
+  plan.conflicts.sort((a, b) => (a.date === b.date ? a.name.localeCompare(b.name, 'id') : a.date.localeCompare(b.date)));
 
   return plan;
 }

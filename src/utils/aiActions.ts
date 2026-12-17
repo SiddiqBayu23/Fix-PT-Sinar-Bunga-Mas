@@ -18,6 +18,8 @@
 import {
   buildEmployeeImportRows,
   type EmployeeImportRow,
+  parseImportTable,
+  parseMarkdownTables,
   type ImportContext,
 } from './employeeImport';
 import { normalizeCustomTable, type ExportFormat } from './aiExport';
@@ -162,6 +164,49 @@ export function parseQuickEmployeeLines(text: string, limit = 25): DraftValues[]
   return drafts;
 }
 
+export interface DocumentDraftResult {
+  /** Nama berkas lampiran sumber baris. */
+  documentName: string;
+  /** Baris calon karyawan hasil pemetaan tabel Markdown di dalam dokumen. */
+  drafts: DraftValues[];
+  /** Kolom wajib yang tidak ditemukan di tabel itu (kosong = lengkap). */
+  missingHeaders: string[];
+}
+
+/**
+ * Baca calon karyawan dari dokumen yang **dilampirkan** di chat AI.
+ *
+ * Excel/CSV/PDF yang dilampirkan sudah dikonversi `documentToMarkdown` menjadi
+ * tabel Markdown, jadi isinya dipetakan dengan pemetaan kolom yang sama dengan
+ * fitur Impor Excel (`parseImportTable`). Tanpa jalur ini, pesan seperti
+ * "input data karyawan ini" + lampiran Excel jatuh ke formulir kosong karena
+ * hanya teks pesan yang dibaca.
+ *
+ * Tabel yang seluruh kolom wajibnya lengkap didahulukan; bila tidak ada yang
+ * lengkap, hasil terbaik (paling sedikit kolom hilang) tetap dikembalikan supaya
+ * pemanggil bisa menyebut kolom mana yang kurang.
+ */
+export function parseEmployeeDraftsFromDocuments(
+  documents: Array<{ name: string; markdown: string }> | undefined,
+  limit = 200
+): DocumentDraftResult | null {
+  let best: DocumentDraftResult | null = null;
+  for (const document of documents ?? []) {
+    for (const table of parseMarkdownTables(document.markdown ?? '')) {
+      const parsed = parseImportTable(table);
+      if (parsed.rows.length === 0) continue;
+      const candidate: DocumentDraftResult = {
+        documentName: document.name,
+        drafts: parsed.rows.slice(0, limit).map((row) => ({ ...(row.values as DraftValues) })),
+        missingHeaders: parsed.missingHeaders,
+      };
+      if (candidate.missingHeaders.length === 0) return candidate;
+      if (!best || candidate.missingHeaders.length < best.missingHeaders.length) best = candidate;
+    }
+  }
+  return best;
+}
+
 /**
  * Apakah pesan pengguna meminta pembuatan karyawan? Dipakai untuk memutuskan
  * memakai format cepat (tanpa memanggil model) atau meneruskan ke model.
@@ -275,6 +320,122 @@ export function summarizeActionRows(rows: EmployeeImportRow[]): {
 } {
   const invalid = rows.filter((row) => row.errors.length > 0).length;
   return { total: rows.length, ready: rows.length - invalid, invalid };
+}
+
+/** Tabel hasil cek baris Excel/CSV sebelum HRD menekan tombol impor. */
+export function buildEmployeeValidationTable(rows: EmployeeImportRow[]): {
+  title: string;
+  headers: string[];
+  rows: string[][];
+} {
+  return {
+    title: 'Validasi Data Karyawan',
+    headers: [
+      'Nama',
+      'Email',
+      'Divisi',
+      'Jabatan',
+      'Tanggal Masuk',
+      'Shift',
+      'Status',
+      'Catatan',
+    ],
+    rows: rows.map((row) => [
+      row.input.name,
+      row.input.email,
+      row.input.division,
+      row.input.position,
+      row.input.joinDate,
+      row.input.shiftCode ?? '',
+      row.errors.length === 0 ? 'Siap' : 'Perlu diperbaiki',
+      row.errors.length === 0
+        ? row.passwordGenerated
+          ? 'Kata sandi awal dibuat otomatis'
+          : 'Lengkap'
+        : row.errors.join(' '),
+    ]),
+  };
+}
+
+export interface AdminActionRequest {
+  kind: 'create_division' | 'division_shift';
+  name: string;
+  division?: string;
+  startTime?: string;
+  endTime?: string;
+  toleranceMinutes?: number;
+}
+
+export interface ParsedAdminReply {
+  text: string;
+  actions: AdminActionRequest[];
+}
+
+const CLOCK_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+/**
+ * Ambil blok `create_division` / `division_shift` dari jawaban model.
+ * Blok aksi lain dibiarkan untuk parser masing-masing.
+ */
+export function extractAdminActionBlocks(reply: string): ParsedAdminReply {
+  const actions: AdminActionRequest[] = [];
+  const kept: string[] = [];
+  const source = reply ?? '';
+  let cursor = 0;
+
+  ACTION_FENCE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ACTION_FENCE.exec(source)) !== null) {
+    const body = (match[1] ?? '').trim();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== 'object') continue;
+    const candidate = parsed as Record<string, unknown>;
+
+    let action: AdminActionRequest | null = null;
+    if (candidate.action === 'create_division' && typeof candidate.name === 'string') {
+      const name = candidate.name.trim().slice(0, 40);
+      if (name.length >= 2) action = { kind: 'create_division', name };
+    } else if (
+      candidate.action === 'division_shift' &&
+      typeof candidate.division === 'string' &&
+      typeof candidate.startTime === 'string' &&
+      typeof candidate.endTime === 'string'
+    ) {
+      const division = candidate.division.trim();
+      const startTime = candidate.startTime.trim();
+      const endTime = candidate.endTime.trim();
+      if (division && CLOCK_PATTERN.test(startTime) && CLOCK_PATTERN.test(endTime)) {
+        action = {
+          kind: 'division_shift',
+          division,
+          name:
+            typeof candidate.name === 'string' && candidate.name.trim()
+              ? candidate.name.trim().slice(0, 40)
+              : `Shift ${startTime.replace(':', '.')}-${endTime.replace(':', '.')}`,
+          startTime,
+          endTime,
+          toleranceMinutes:
+            typeof candidate.toleranceMinutes === 'number' &&
+            Number.isFinite(candidate.toleranceMinutes)
+              ? Math.min(60, Math.max(0, Math.round(candidate.toleranceMinutes)))
+              : 10,
+        };
+      }
+    }
+    if (!action) continue;
+
+    actions.push(action);
+    kept.push(source.slice(cursor, match.index));
+    cursor = match.index + match[0].length;
+  }
+  kept.push(source.slice(cursor));
+  const text = kept.join('').replace(/\n{3,}/g, '\n\n').trim();
+  return { text: actions.length > 0 ? text : source, actions };
 }
 
 export interface ScheduleRequest {

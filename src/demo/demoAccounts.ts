@@ -279,6 +279,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Menikah',
     childrenCount: 2,
     dependentsOthers: 0,
+    resignDate: '2025-03-31',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.203',
@@ -292,9 +295,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Menikah',
     childrenCount: 1,
     dependentsOthers: 1,
-    resignDate: '2026-02-13',
-    payoutStatus: 'resign_paid',
-    resignReason: 'Pindah domisili mengikuti keluarga ke Jawa Tengah.',
   },
   {
     email: 'usr.204',
@@ -321,6 +321,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 1,
+    resignDate: '2025-05-16',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.206',
@@ -347,9 +350,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 0,
-    resignDate: '2026-03-19',
-    payoutStatus: 'resign_hold',
-    resignReason: 'Mengundurkan diri sebelum pengembalian seragam lengkap.',
   },
   {
     email: 'usr.208',
@@ -363,6 +363,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Menikah',
     childrenCount: 0,
     dependentsOthers: 0,
+    resignDate: '2025-07-31',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.209',
@@ -402,6 +405,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 0,
+    resignDate: '2025-09-30',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.212',
@@ -443,6 +449,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Cerai Hidup',
     childrenCount: 2,
     dependentsOthers: 0,
+    resignDate: '2025-11-14',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.215',
@@ -456,9 +465,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 1,
-    resignDate: '2026-04-07',
-    payoutStatus: 'resign_paid',
-    resignReason: 'Melanjutkan usaha keluarga di daerah asal.',
   },
   {
     email: 'usr.216',
@@ -485,6 +491,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 0,
+    resignDate: '2026-01-31',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.218',
@@ -524,8 +533,8 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Cerai Hidup',
     childrenCount: 0,
     dependentsOthers: 1,
-    resignDate: '2026-05-22',
-    payoutStatus: 'resign_hold',
+    resignDate: '2026-03-20',
+    payoutStatus: 'resign_paid',
     resignReason: 'Berhenti mendadak tanpa serah terima kartu akses.',
   },
   {
@@ -570,6 +579,9 @@ const SEED: DemoSeedRow[] = [
     childrenCount: 1,
     dependentsOthers: 0,
     education: 'D3',
+    resignDate: '2026-06-30',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.224',
@@ -597,9 +609,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Belum Menikah',
     childrenCount: 0,
     dependentsOthers: 1,
-    resignDate: '2026-07-09',
-    payoutStatus: 'resign_paid',
-    resignReason: 'Diterima bekerja di perusahaan lain dekat rumah.',
   },
   {
     email: 'usr.226',
@@ -613,6 +622,9 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Cerai Hidup',
     childrenCount: 2,
     dependentsOthers: 0,
+    resignDate: '2026-08-14',
+    payoutStatus: 'resign_paid',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.227',
@@ -654,6 +666,9 @@ const SEED: DemoSeedRow[] = [
     childrenCount: 0,
     dependentsOthers: 0,
     education: 'S1',
+    resignDate: '2026-10-31',
+    payoutStatus: 'resign_hold',
+    resignReason: 'Mendapat pekerjaan dengan kompensasi lebih baik.',
   },
   {
     email: 'usr.230',
@@ -667,9 +682,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Cerai Mati',
     childrenCount: 1,
     dependentsOthers: 1,
-    resignDate: '2026-08-28',
-    payoutStatus: 'resign_paid',
-    resignReason: 'Mengurus anak di kampung halaman.',
   },
   {
     email: 'usr.231',
@@ -723,9 +735,6 @@ const SEED: DemoSeedRow[] = [
     maritalStatus: 'Cerai Hidup',
     childrenCount: 1,
     dependentsOthers: 0,
-    resignDate: '2026-10-16',
-    payoutStatus: 'resign_hold',
-    resignReason: 'Menunggu verifikasi serah terima perlengkapan lapangan.',
   },
 
   // ---------------------------------------- Karyawan — Keuangan (6)
@@ -798,9 +807,6 @@ const SEED: DemoSeedRow[] = [
     childrenCount: 0,
     dependentsOthers: 1,
     education: 'S1',
-    resignDate: '2026-11-11',
-    payoutStatus: 'resign_paid',
-    resignReason: 'Melanjutkan studi magister akuntansi.',
   },
   {
     email: 'usr.240',

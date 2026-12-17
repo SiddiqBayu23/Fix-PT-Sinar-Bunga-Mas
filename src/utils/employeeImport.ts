@@ -112,6 +112,7 @@ const HEADER_ALIASES: Record<string, keyof EmployeeImportRowInput> = {
   'email kantor': 'email',
   'divisi kerja': 'division',
   'jabatan posisi': 'position',
+  posisi: 'position',
   role: 'role',
   'tgl masuk': 'joinDate',
   'tanggal join': 'joinDate',
@@ -160,12 +161,23 @@ export function parseImportTable(table: unknown[][]): ImportTableParseResult {
   const headerRow = Array.isArray(table[0]) ? table[0] : [];
   const keyByIndex = new Map<number, keyof EmployeeImportRowInput>();
   const found = new Set<keyof EmployeeImportRowInput>();
+
+  // Dua tahap: header yang persis sama dengan template didahulukan, baru alias.
+  // Tanpa ini, berkas yang punya "Posisi" (area kerja) sebelum "Jabatan" akan
+  // memetakan area kerja ke jabatan hanya karena urutan kolomnya lebih awal.
+  const exact = new Map<number, keyof EmployeeImportRowInput>();
+  const aliased = new Map<number, keyof EmployeeImportRowInput>();
   headerRow.forEach((header, index) => {
     const key = resolveHeaderKey(header);
-    if (!key || found.has(key)) return;
+    if (!key) return;
+    if (HEADER_LOOKUP.get(normalizeHeader(header)) === key) exact.set(index, key);
+    else aliased.set(index, key);
+  });
+  for (const [index, key] of [...exact.entries(), ...aliased.entries()]) {
+    if (found.has(key)) continue;
     keyByIndex.set(index, key);
     found.add(key);
-  });
+  }
 
   const missingHeaders = EMPLOYEE_IMPORT_COLUMNS.filter(
     (column) => column.required && !found.has(column.key)
@@ -187,6 +199,60 @@ export function parseImportTable(table: unknown[][]): ImportTableParseResult {
   }
 
   return { missingHeaders, rows, mappedColumns: keyByIndex.size };
+}
+
+/**
+ * Pecah satu baris tabel Markdown (GFM) menjadi sel. Pipa yang di-escape (`\|`)
+ * dianggap teks biasa, karena `documentToMarkdown` meng-escape isi sel begitu.
+ */
+export function splitMarkdownRow(line: string): string[] {
+  const trimmed = String(line ?? '').trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells: string[] = [];
+  let buffer = '';
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const char = trimmed[index];
+    if (char === '\\' && trimmed[index + 1] === '|') {
+      buffer += '|';
+      index += 1;
+      continue;
+    }
+    if (char === '|') {
+      cells.push(buffer.trim());
+      buffer = '';
+      continue;
+    }
+    buffer += char;
+  }
+  cells.push(buffer.trim());
+  return cells;
+}
+
+/**
+ * Ambil semua tabel Markdown di dalam teks (baris pertama = header).
+ * Dipakai jalur "lampiran dokumen di chat AI": berkas Excel yang dilampirkan
+ * sudah dikonversi menjadi tabel Markdown, sehingga isinya bisa dipetakan dengan
+ * `parseImportTable()` yang sama seperti fitur Impor Excel.
+ */
+export function parseMarkdownTables(markdown: string): string[][][] {
+  const tables: string[][][] = [];
+  let current: string[][] = [];
+  const flush = () => {
+    if (current.length > 0) tables.push(current);
+    current = [];
+  };
+  for (const line of (markdown ?? '').split(String.fromCharCode(10))) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('|')) {
+      flush();
+      continue;
+    }
+    const cells = splitMarkdownRow(trimmed);
+    // Baris pemisah `| --- | :---: |` bukan data.
+    if (cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell))) continue;
+    current.push(cells);
+  }
+  flush();
+  return tables;
 }
 
 /** Angka dari Excel/sel teks: "Rp 4.500.000" -> 4500000, "4,5" -> 4500000? (lihat catatan). */

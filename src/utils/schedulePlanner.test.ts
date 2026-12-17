@@ -209,3 +209,37 @@ test('extractScheduleBlocks: membaca blok schedule_plan dan membuangnya dari tek
   const other = '```json\n{"action":"export_employees"}\n```';
   assert.equal(extractScheduleBlocks(other).text, other);
 });
+
+test('buildSchedulePlan: jadwal yang bentrok dilewati, bukan ditimpa', () => {
+  const bentrok = buildSchedulePlan({
+    employees: EMPLOYEES,
+    division: 'Security',
+    shifts: ['PAGI', 'SIANG', 'MALAM'],
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    existingSchedules: [{ uid: 'u1', date: '2026-12-14', shiftCode: 'MALAM' }],
+  });
+  // u1 dijadwalkan SIANG oleh rotasi, tetapi sudah MALAM → dilewati.
+  assert.equal(bentrok.assignments, 2);
+  assert.equal(bentrok.conflicts.length, 1);
+  assert.deepEqual(bentrok.conflicts[0], {
+    uid: 'u1',
+    name: 'Budi Santoso',
+    date: '2026-12-14',
+    existingShift: 'MALAM',
+    plannedShift: 'SIANG',
+  });
+  assert.ok(!bentrok.entries.some((entry) => entry.primaryUids.includes('u1')));
+
+  const sama = buildSchedulePlan({
+    employees: EMPLOYEES,
+    division: 'Security',
+    shifts: ['PAGI', 'SIANG', 'MALAM'],
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    existingSchedules: [{ uid: 'u1', date: '2026-12-14', shiftCode: 'SIANG' }],
+  });
+  assert.equal(sama.assignments, 3);
+  assert.equal(sama.conflicts.length, 0);
+  assert.equal(sama.alreadyScheduled, 1);
+});

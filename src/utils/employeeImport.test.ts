@@ -12,6 +12,7 @@ import {
   parseImportNumber,
   parseImportRole,
   parseImportTable,
+  parseMarkdownTables,
   summarizeImport,
   summarizeImportGaps,
   buildMissingDataMessage,
@@ -66,12 +67,13 @@ test('parseImportTable memetakan header template dan melaporkan kolom wajib yang
 
 test('parseImportTable menerima nama kolom alternatif (alias)', () => {
   const parsed = parseImportTable([
-    ['Nama', 'Email Kantor', 'Divisi Kerja', 'Jabatan', 'Gaji', 'Cuti'],
+    ['Nama', 'Email Kantor', 'Divisi Kerja', 'Posisi', 'Gaji', 'Cuti'],
     ['Sari', 'sari@sbm.local', 'Keuangan', 'Staf Akuntansi', 'Rp 5.000.000', '12'],
   ]);
   assert.deepEqual(parsed.missingHeaders, []);
   const rows = buildEmployeeImportRows(parsed, CONTEXT);
   assert.equal(rows[0].input.name, 'Sari');
+  assert.equal(rows[0].input.position, 'Staf Akuntansi');
   assert.equal(rows[0].input.baseSalary, 5000000);
   assert.equal(rows[0].input.leaveQuota, 12);
 });
@@ -271,4 +273,33 @@ test('summarizeImportGaps: berkas lengkap → tidak ada keluhan', () => {
   assert.deepEqual(report.fieldGaps, []);
   assert.equal(report.headline, '');
   assert.equal(buildMissingDataMessage(report), 'Data karyawan sudah lengkap.');
+});
+
+
+test('parseMarkdownTables memecah tabel GFM dan melewati baris pemisah', () => {
+  const tables = parseMarkdownTables(
+    'pengantar' + String.fromCharCode(10) + String.fromCharCode(10) +
+      '| A | B |' + String.fromCharCode(10) +
+      '| --- | ---: |' + String.fromCharCode(10) +
+      '| 1 | 2 |' + String.fromCharCode(10) +
+      'penutup'
+  );
+  assert.equal(tables.length, 1);
+  assert.deepEqual(tables[0], [['A', 'B'], ['1', '2']]);
+});
+
+test('parseMarkdownTables mengembalikan pipa yang di-escape sebagai teks sel', () => {
+  const tables = parseMarkdownTables('| Catatan | Nilai |' + String.fromCharCode(10) + '| a \\| b | 1 |');
+  assert.deepEqual(tables[0][1], ['a | b', '1']);
+});
+
+test('parseImportTable mendahulukan header persis template ketimbang alias', () => {
+  const parsed = parseImportTable([
+    ['POSISI', 'Jabatan', 'Nama Lengkap', 'Email', 'Divisi'],
+    ['DSE SEMARANG', 'Staf', 'Sherin Indi', 'sherin@gmail.com', 'Security'],
+  ]);
+  assert.deepEqual(parsed.missingHeaders, []);
+  assert.equal(parsed.rows[0].values.position, 'Staf');
+  assert.equal(parsed.rows[0].values.division, 'Security');
+  assert.equal(parsed.rows[0].values.name, 'Sherin Indi');
 });

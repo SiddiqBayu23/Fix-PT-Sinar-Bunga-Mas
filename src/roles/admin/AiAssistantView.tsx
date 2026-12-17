@@ -20,16 +20,35 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { MarkdownView } from '../../shared/MarkdownView';
+import { AiAdminActionCard } from './AiAdminActionCard';
 import { AiEmployeeActionCard } from './AiEmployeeActionCard';
 import { AiExportCard } from './AiExportCard';
+import { AiReauthDialog } from './AiReauthDialog';
 import { AiScheduleCard } from './AiScheduleCard';
 import {
   buildSchedulePlan,
   collectApprovedLeaveDates,
   detectScheduleIntent,
-  resolveDateRange,
   type SchedulePlan,
 } from '../../utils/schedulePlanner';
+import {
+  detectAddDivisionIntent,
+  detectDivisionShiftIntent,
+  detectEmployeeDataCheckIntent,
+  detectPayslipAuditIntent,
+  detectWorkDaysAuditIntent,
+  resolvePeriodFromText,
+} from '../../utils/aiHrdIntents';
+import {
+  auditWorkDays,
+  buildWorkDaysAuditNarrative,
+  buildWorkDaysAuditTable,
+} from '../../utils/workDaysAudit';
+import {
+  auditPayslipPeriod,
+  buildPayslipAuditNarrative,
+  buildPayslipAuditTable,
+} from '../../utils/payrollAudit';
 import {
   buildEmployeeTable,
   buildTableFromPastedRows,
@@ -69,6 +88,8 @@ import {
 import type { AttendanceRecord, Division, Employee, LeaveRequest, OvertimeRequest } from '../../types/hris';
 import { loadAiConfig, loadProbeCache, isProbeCacheFresh, probeAiBase, saveProbeCache, type AiConfig, type AiProbeResult } from '../../utils/aiConfig';
 import { requestAiChat, type AiChatMessage } from '../../utils/aiClient';
+import { BULK_EMPLOYEE_REAUTH_THRESHOLD, verifyPasswordForUser } from '../../utils/reauth';
+import { supabase } from '../../supabase';
 import {
   buildChatSystemPrompt,
   buildRagChunks,
@@ -89,10 +110,13 @@ import {
 } from '../../utils/aiRag';
 import {
   buildActionRows,
+  buildEmployeeValidationTable,
   extractActionBlocks,
+  extractAdminActionBlocks,
   extractExportBlocks,
   extractScheduleBlocks,
   hasCreateEmployeeIntent,
+  parseEmployeeDraftsFromDocuments,
   parseQuickEmployeeLines,
   summarizeActionRows,
 } from '../../utils/aiActions';
@@ -185,11 +209,17 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     leaves,
     overtimes,
     divisions,
+    addDivision,
     addEmployeeByHrd,
     employeeDocuments,
     employeeDocumentMeta,
     divisionShiftRules,
+    saveCustomDivisionSession,
     saveShiftRoster,
+    schedules,
+    payrollSettings,
+    userPayrollConfigs,
+    payslipComponents,
     wibNow,
   } = useHris();
 
@@ -205,6 +235,14 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Permintaan verifikasi kata sandi untuk pembuatan akun massal. */
+  const [reauthRequest, setReauthRequest] = useState<{
+    sessionId: string;
+    messageId: string;
+    count: number;
+    error?: string;
+  } | null>(null);
+  const [reauthBusy, setReauthBusy] = useState(false);
   const [retrievalBadge, setRetrievalBadge] = useState<{ query: string; chunks: ScoredChunk[] } | null>(null);
   const [showRetrieval, setShowRetrieval] = useState(false);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -390,6 +428,28 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     setPendingDocs([]);
     const withUser = persist(upsertSession(sessions, nextSession));
 
+    /** Simpan satu balasan asisten (opsional dengan kartu aksi) lalu akhiri proses. */
+    const respond = (content: string, action?: ChatMessageAction) => {
+      const stamp = new Date().toISOString();
+      persist(
+        upsertSession(withUser, {
+          ...nextSession,
+          updatedAt: stamp,
+          messages: [
+            ...nextSession.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content,
+              createdAt: stamp,
+              ...(action ? { action } : {}),
+            },
+          ],
+        })
+      );
+      setBusy(false);
+    };
+
     const retrieval = retrieveContext(
       text,
       withUser.filter((session) => session.id !== nextSession.id),
@@ -430,6 +490,175 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       }
     }
 
+    // Tambah/ubah jam kerja divisi dideteksi lebih dulu daripada "tambahkan divisi",
+    // karena kalimatnya juga memuat kata "tambahkan ... divisi".
+    const divisionShiftIntent = detectDivisionShiftIntent(
+      text,
+      divisions,
+      nextSession.messages
+        .slice(0, -1)
+        .slice(-6)
+        .map((message) => message.content)
+        .join('\n')
+    );
+    if (divisionShiftIntent) {
+      respond(
+        [
+          `Siap. Saya siapkan **${divisionShiftIntent.name}** untuk divisi **${divisionShiftIntent.division}**`,
+          `(${divisionShiftIntent.startTime}–${divisionShiftIntent.endTime} WIB, toleransi ${divisionShiftIntent.toleranceMinutes} menit).`,
+          '',
+          'Periksa kartu di bawah, lalu tekan **Simpan Shift**. Shift otomatis masuk katalog dan diizinkan untuk divisi ini.',
+        ].join('\n'),
+        {
+          kind: 'division_shift',
+          state: 'pending',
+          ...divisionShiftIntent,
+        }
+      );
+      return;
+    }
+
+    const newDivision = detectAddDivisionIntent(text);
+    if (newDivision) {
+      const duplicate = divisions.some(
+        (division) => division.trim().toLowerCase() === newDivision.toLowerCase()
+      );
+      if (duplicate) {
+        respond(
+          `Divisi **${newDivision}** sudah ada. Sebutkan nama lain, atau atur jam kerjanya lewat menu Jadwal & Shift.`
+        );
+        return;
+      }
+      respond(
+        [
+          `Siap. Saya siapkan divisi baru **${newDivision}**.`,
+          '',
+          'Divisi langsung mendapat aturan shift bawaan sehingga bisa dipakai saat menambah karyawan. Tekan **Tambah Divisi** di kartu bawah untuk menyimpan.',
+        ].join('\n'),
+        { kind: 'create_division', state: 'pending', name: newDivision }
+      );
+      return;
+    }
+
+    // Cek data karyawan dari lampiran Excel/CSV: hanya validasi, tidak membuat akun.
+    if (detectEmployeeDataCheckIntent(text)) {
+      const attachedDocuments = nextSession.messages[nextSession.messages.length - 1]?.documents ?? [];
+      if (attachedDocuments.length === 0) {
+        respond(
+          'Untuk memeriksa data karyawan, lampirkan berkas **Excel/CSV** lewat ikon klip di kolom pesan, lalu kirim lagi. Saya akan mencocokkan kolom wajib (Nama Lengkap, Email, Divisi, Jabatan) dan menandai baris yang bermasalah.'
+        );
+        return;
+      }
+      const fromDocuments = parseEmployeeDraftsFromDocuments(attachedDocuments);
+      if (!fromDocuments) {
+        respond(
+          `Tidak ada tabel karyawan yang terbaca di **${attachedDocuments[0]?.name ?? 'lampiran'}**. Pastikan berkas berisi header kolom dan minimal satu baris data.`
+        );
+        return;
+      }
+      if (fromDocuments.missingHeaders.length > 0) {
+        respond(
+          [
+            `Tabel di **${fromDocuments.documentName}** terbaca, tetapi kolom wajib ini belum ada: **${fromDocuments.missingHeaders.join(', ')}**.`,
+            '',
+            'Lengkapi header berkasnya lalu kirim ulang — belum ada akun yang dibuat.',
+          ].join('\n')
+        );
+        return;
+      }
+      const validated = buildActionRows(fromDocuments.drafts, {
+        existingEmails: employees.map((employee) => employee.email),
+        divisions,
+        today: wibNow.isoDate,
+      });
+      const summary = summarizeActionRows(validated);
+      if (validated.length === 0) {
+        respond(
+          `Baris karyawan di **${fromDocuments.documentName}** tidak bisa dibaca. Pastikan kolom Nama/Email/Divisi/Jabatan terisi.`
+        );
+        return;
+      }
+      const table = buildEmployeeValidationTable(validated);
+      respond(
+        [
+          `Saya periksa **${fromDocuments.documentName}**: **${summary.total} baris** ditemukan.`,
+          '',
+          `- Siap diimpor: **${summary.ready}**`,
+          `- Perlu diperbaiki: **${summary.invalid}**`,
+          '',
+          'Tabel lengkap (termasuk catatan per baris) bisa diunduh lewat kartu di bawah. Belum ada akun yang dibuat — gunakan **Impor Excel** di Panel HRD bila ingin membuatnya.',
+        ].join('\n'),
+        {
+          kind: 'export_table',
+          state: 'ready',
+          title: `${table.title} — ${fromDocuments.documentName}`,
+          headers: table.headers,
+          rows: table.rows,
+          format: 'xlsx',
+        }
+      );
+      return;
+    }
+
+    // Audit 26 hari kerja per periode (dihitung dari jadwal, absensi, cuti, target payroll).
+    if (detectWorkDaysAuditIntent(text)) {
+      const period = resolvePeriodFromText(text, wibNow.isoDate);
+      const audit = auditWorkDays({
+        employees,
+        schedules,
+        attendance,
+        leaves,
+        payrollSettings,
+        userPayrollConfigs,
+        periodKey: period.periodKey,
+        periodLabel: period.periodLabel,
+      });
+      if (audit.rows.length === 0) {
+        respond('Belum ada karyawan aktif yang bisa dicek hari kerjanya.');
+        return;
+      }
+      const table = buildWorkDaysAuditTable(audit);
+      respond(buildWorkDaysAuditNarrative(audit), {
+        kind: 'export_table',
+        state: 'ready',
+        title: table.title,
+        headers: table.headers,
+        rows: table.rows,
+        format: 'xlsx',
+      });
+      return;
+    }
+
+    // Audit kesiapan slip gaji: perhitungan lokal, tanpa mengirim data gaji ke model.
+    if (detectPayslipAuditIntent(text)) {
+      const period = resolvePeriodFromText(text, wibNow.isoDate);
+      const audit = auditPayslipPeriod({
+        employees,
+        attendance,
+        overtimes,
+        leaves,
+        payslipComponents,
+        payrollSettings,
+        userPayrollConfigs,
+        periodKey: period.periodKey,
+        periodLabel: period.periodLabel,
+      });
+      if (audit.rows.length === 0) {
+        respond('Belum ada karyawan aktif yang slipnya bisa dicek.');
+        return;
+      }
+      const table = buildPayslipAuditTable(audit);
+      respond(buildPayslipAuditNarrative(audit), {
+        kind: 'export_table',
+        state: 'ready',
+        title: table.title,
+        headers: table.headers,
+        rows: table.rows,
+        format: 'xlsx',
+      });
+      return;
+    }
+
     // Niat menyusun jadwal shift: parameter saja dari bahasa alami, rotasinya
     // dihitung schedulePlanner dari data karyawan/shift/cuti yang nyata.
     const scheduleIntent = detectScheduleIntent(text, divisions, wibNow.isoDate);
@@ -451,6 +680,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           scheduleIntent.startDate,
           scheduleIntent.endDate
         ),
+        existingSchedules: schedules,
       });
       const content =
         plan.entries.length > 0
@@ -459,7 +689,10 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
               `(${plan.dates.length} hari, ${plan.shifts.length} shift, ${plan.assignments} penugasan).`,
               '',
               'Rotasi dibuat merata dan bergilir; karyawan yang cuti/izin disetujui dilewati.' +
-                (plan.skipped.length > 0 ? ` ${plan.skipped.length} penugasan dilewati karena cuti.` : ''),
+                (plan.skipped.length > 0 ? ` ${plan.skipped.length} penugasan dilewati karena cuti.` : '') +
+                (plan.conflicts.length > 0
+                  ? ` ${plan.conflicts.length} penugasan dilewati karena sudah ada jadwal lain pada tanggal yang sama (tidak ditimpa).`
+                  : ''),
               ...(plan.shifts.length === 1
                 ? [
                     `Catatan: divisi ini hanya punya 1 shift aktif (**${shiftTemplateName(
@@ -586,32 +819,60 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     }
 
     // Niat membuat akun ditangani deterministik (tanpa memanggil model):
-    // - data lengkap  -> kartu konfirmasi
-    // - data kurang   -> formulir singkat yang menanyakan data wajib
+    // - lampiran Excel/CSV berisi baris karyawan  -> kartu konfirmasi
+    // - data lengkap di pesan (format cepat)      -> kartu konfirmasi
+    // - data kurang                               -> formulir singkat data wajib
     if (hasCreateEmployeeIntent(text)) {
       const intentNow = new Date().toISOString();
+      // Lampiran sudah berisi data karyawan (mis. ekspor formulir/Excel): jangan
+      // menanyakan ulang hal yang sudah ada di berkasnya.
+      const attachedDocuments = nextSession.messages[nextSession.messages.length - 1]?.documents ?? [];
+      const fromDocuments = parseEmployeeDraftsFromDocuments(attachedDocuments);
+      const documentDrafts =
+        fromDocuments && fromDocuments.missingHeaders.length === 0 ? fromDocuments.drafts : [];
       const quickDrafts = parseQuickEmployeeLines(text);
-      const validated = buildActionRows(quickDrafts, {
+      const useDocument = quickDrafts.length === 0 && documentDrafts.length > 0;
+      const sourceDrafts = useDocument ? documentDrafts : quickDrafts;
+      const validated = buildActionRows(sourceDrafts, {
         existingEmails: employees.map((employee) => employee.email),
         divisions,
         today: wibNow.isoDate,
       });
-      const allReady =
-        validated.length > 0 && validated.every((row) => row.errors.length === 0);
+      const readyCount = validated.filter((row) => row.errors.length === 0).length;
+      const allReady = validated.length > 0 && readyCount === validated.length;
+      const hasRows = validated.length > 0;
 
-      const content = allReady
-        ? `Saya menangkap **${quickDrafts.length} calon karyawan** dari pesan Anda. ` +
-          'Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.'
-        : [
-            'Baik, saya bantu buatkan akunnya. Supaya hak aksesnya tepat, saya perlu tahu dulu:',
+      const contentLines: string[] = [];
+      if (hasRows) {
+        contentLines.push(
+          useDocument
+            ? `Saya baca lampiran **${fromDocuments?.documentName ?? 'dokumen'}** dan menemukan **${validated.length} baris** data karyawan. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
+            : `Saya menangkap **${sourceDrafts.length} calon karyawan** dari pesan Anda. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
+        );
+        if (!allReady) {
+          contentLines.push(
             '',
-            '1. **Dia siapa** — nama lengkap dan email kantornya?',
-            '2. **Dia HRD/Admin atau karyawan divisi lain?** Kalau HRD, divisinya HRD; kalau bukan, sebutkan divisinya.',
-            '3. **Jabatan** yang dipegang (mis. Staf Operasional).',
+            `**${readyCount} baris siap**, ${validated.length - readyCount} baris masih perlu dilengkapi (terlihat merah di kartu). Email yang sudah terdaftar otomatis dilewati.`
+          );
+        }
+      } else {
+        contentLines.push(
+          'Baik, saya bantu buatkan akunnya. Supaya hak aksesnya tepat, saya perlu tahu dulu:',
+          '',
+          '1. **Dia siapa** — nama lengkap dan email kantornya?',
+          '2. **Dia HRD/Admin atau karyawan divisi lain?** Kalau HRD, divisinya HRD; kalau bukan, sebutkan divisinya.',
+          '3. **Jabatan** yang dipegang (mis. Staf Operasional).',
+          '',
+          'Isi formulir singkat di bawah — data wajibnya hanya **nama, email, divisi, dan jabatan**' +
+            (sourceDrafts.length > 0 ? ' (yang sudah Anda sebutkan saya isikan lebih dulu).' : '.')
+        );
+        if (fromDocuments && fromDocuments.missingHeaders.length > 0) {
+          contentLines.push(
             '',
-            'Isi formulir singkat di bawah — data wajibnya hanya **nama, email, divisi, dan jabatan**' +
-              (quickDrafts.length > 0 ? ' (yang sudah Anda sebutkan saya isikan lebih dulu).' : '.'),
-          ].join('\n');
+            `Catatan: tabel di lampiran **${fromDocuments.documentName}** terbaca, tetapi kolom wajib ini belum ada: **${fromDocuments.missingHeaders.join(', ')}**. Lengkapi header berkasnya (Nama Lengkap, Email, Divisi, Jabatan) lalu kirim ulang — atau pakai **Impor Excel** di Panel HRD → Data Karyawan.`
+          );
+        }
+      }
 
       const intentSession: ChatSession = {
         ...nextSession,
@@ -621,12 +882,12 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           {
             id: createId('msg'),
             role: 'assistant',
-            content,
+            content: contentLines.join('\n'),
             createdAt: intentNow,
             action: {
               kind: 'create_employees',
-              drafts: allReady ? quickDrafts : quickDrafts.slice(0, 1),
-              state: allReady ? 'pending' : 'collecting',
+              drafts: hasRows ? sourceDrafts : sourceDrafts.slice(0, 1),
+              state: hasRows ? 'pending' : 'collecting',
             },
           },
         ],
@@ -668,6 +929,60 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       const scheduleRequest = scheduleParsed.schedules[0];
       const exportParsed = extractExportBlocks(scheduleParsed.text);
       const exportRequest = exportParsed.exports[0];
+      const adminParsed = extractAdminActionBlocks(exportParsed.text);
+      const adminRequest = adminParsed.actions[0];
+      if (
+        adminRequest?.kind === 'division_shift' &&
+        !divisions.some(
+          (division) =>
+            division.trim().toLowerCase() === (adminRequest.division ?? '').trim().toLowerCase()
+        )
+      ) {
+        respond(
+          `Divisi **${adminRequest.division}** tidak ditemukan. Sebutkan divisi yang sudah terdaftar, atau tambahkan divisinya lebih dulu.`
+        );
+        return;
+      }
+      const action: ChatMessageAction | null = adminRequest
+        ? adminRequest.kind === 'create_division'
+          ? { kind: 'create_division', state: 'pending', name: adminRequest.name }
+          : {
+              kind: 'division_shift',
+              state: 'pending',
+              division: adminRequest.division ?? '',
+              name: adminRequest.name,
+              startTime: adminRequest.startTime ?? '',
+              endTime: adminRequest.endTime ?? '',
+              toleranceMinutes: adminRequest.toleranceMinutes ?? 10,
+            }
+        : scheduleRequest
+          ? {
+              kind: 'schedule_plan',
+              state: 'pending',
+              division: scheduleRequest.division,
+              startDate: scheduleRequest.startDate,
+              endDate: scheduleRequest.endDate,
+            }
+          : exportRequest
+            ? exportRequest.kind === 'employees'
+              ? {
+                  kind: 'export_employees',
+                  state: 'ready',
+                  onlyActive: exportRequest.onlyActive,
+                  ...(exportRequest.division ? { division: exportRequest.division } : {}),
+                  ...(exportRequest.format ? { format: exportRequest.format } : {}),
+                }
+              : {
+                  kind: 'export_table',
+                  state: 'ready',
+                  title: exportRequest.title,
+                  headers: exportRequest.headers,
+                  rows: exportRequest.rows,
+                  ...(exportRequest.format ? { format: exportRequest.format } : {}),
+                }
+            : parsed.drafts.length > 0
+              ? { kind: 'create_employees', drafts: parsed.drafts, state: 'pending' }
+              : null;
       const doneNow = new Date().toISOString();
       const done: ChatSession = {
         ...nextSession,
@@ -678,50 +993,15 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
             id: createId('msg'),
             role: 'assistant',
             content:
-              exportParsed.text ||
+              adminParsed.text ||
+              (adminRequest
+                ? 'Siap, perubahan konfigurasi menunggu konfirmasi Anda di kartu bawah.'
+                : '') ||
               (exportRequest ? 'Siap, berkasnya sudah saya susun. Pilih format unduhan di kartu bawah.' : '') ||
               (scheduleRequest ? 'Siap, saya susun usulan jadwalnya. Periksa lalu simpan di kartu bawah.' : '') ||
               result.content,
             createdAt: doneNow,
-            ...(scheduleRequest
-              ? {
-                  action: {
-                    kind: 'schedule_plan' as const,
-                    state: 'pending' as const,
-                    division: scheduleRequest.division,
-                    startDate: scheduleRequest.startDate,
-                    endDate: scheduleRequest.endDate,
-                  },
-                }
-              : exportRequest
-              ? {
-                  action:
-                    exportRequest.kind === 'employees'
-                      ? {
-                          kind: 'export_employees' as const,
-                          state: 'ready' as const,
-                          onlyActive: exportRequest.onlyActive,
-                          ...(exportRequest.division ? { division: exportRequest.division } : {}),
-                          ...(exportRequest.format ? { format: exportRequest.format } : {}),
-                        }
-                      : {
-                          kind: 'export_table' as const,
-                          state: 'ready' as const,
-                          title: exportRequest.title,
-                          headers: exportRequest.headers,
-                          rows: exportRequest.rows,
-                          ...(exportRequest.format ? { format: exportRequest.format } : {}),
-                        },
-                }
-              : parsed.drafts.length > 0
-                ? {
-                    action: {
-                      kind: 'create_employees' as const,
-                      drafts: parsed.drafts,
-                      state: 'pending' as const,
-                    },
-                  }
-                : {}),
+            ...(action ? { action } : {}),
           },
         ],
       };
@@ -838,6 +1118,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       startDate: action.startDate,
       endDate: action.endDate,
       leaveDatesByUid: leaveDates,
+      existingSchedules: schedules,
     });
   };
 
@@ -882,6 +1163,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     }
     const plan = schedulePlanFor(action);
     if (plan.entries.length === 0) return;
+    const skippedConflicts = plan.conflicts.length;
 
     setBusy(true);
     setError(null);
@@ -921,7 +1203,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                 if (entry.id !== messageId || entry.action?.kind !== 'schedule_plan') return entry;
                 return {
                   ...entry,
-                  action: { ...entry.action, state: 'done' as const, created },
+                  action: { ...entry.action, state: 'done' as const, created, skippedConflicts },
                 };
               }),
             }
@@ -946,12 +1228,95 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     );
   };
 
+  /** Jalankan usulan divisi/shift setelah HRD menekan tombol konfirmasi. */
+  const runAdminAction = async (sessionId: string, messageId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    const message = session?.messages.find((item) => item.id === messageId);
+    const action = message?.action;
+    if (
+      !session ||
+      !action ||
+      (action.kind !== 'create_division' && action.kind !== 'division_shift') ||
+      action.state !== 'pending' ||
+      busy
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    const result =
+      action.kind === 'create_division'
+        ? await addDivision(action.name)
+        : await saveCustomDivisionSession({
+            division: action.division as Division,
+            name: action.name,
+            startTime: action.startTime,
+            endTime: action.endTime,
+            toleranceMinutes: action.toleranceMinutes,
+          });
+    if (!result.ok) setError(result.error ?? 'Gagal menyimpan perubahan divisi.');
+
+    persist(
+      sessions.map((item) =>
+        item.id !== sessionId
+          ? item
+          : {
+              ...item,
+              updatedAt: new Date().toISOString(),
+              messages: item.messages.map((entry) => {
+                if (entry.id !== messageId || !entry.action) return entry;
+                if (entry.action.kind !== 'create_division' && entry.action.kind !== 'division_shift') {
+                  return entry;
+                }
+                return {
+                  ...entry,
+                  action: {
+                    ...entry.action,
+                    state: result.ok ? ('done' as const) : ('pending' as const),
+                    error: result.ok ? undefined : result.error,
+                  },
+                };
+              }),
+            }
+      )
+    );
+    setBusy(false);
+  };
+
+  const cancelAdminAction = (sessionId: string, messageId: string) => {
+    persist(
+      sessions.map((item) =>
+        item.id !== sessionId
+          ? item
+          : {
+              ...item,
+              messages: item.messages.map((entry) => {
+                if (entry.id !== messageId || !entry.action) return entry;
+                if (entry.action.kind !== 'create_division' && entry.action.kind !== 'division_shift') {
+                  return entry;
+                }
+                return { ...entry, action: { ...entry.action, state: 'cancelled' as const } };
+              }),
+            }
+      )
+    );
+  };
+
   /** Jalankan usulan aksi: buat akun lewat alur yang sama dengan Input Karyawan Baru. */
-  const runEmployeeAction = async (sessionId: string, messageId: string) => {
+  const runEmployeeAction = async (
+    sessionId: string,
+    messageId: string,
+    options?: { passwordVerified?: boolean }
+  ) => {
     const session = sessions.find((item) => item.id === sessionId);
     const message = session?.messages.find((item) => item.id === messageId);
     const action = message?.action;
     if (!session || !action || action.kind !== 'create_employees' || action.state !== 'pending' || busy) {
+      return;
+    }
+    if (currentUser?.role !== 'hrd') {
+      setError('Hanya Admin HRD yang dapat membuat akun karyawan lewat Asisten AI.');
       return;
     }
 
@@ -962,6 +1327,13 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     });
     const valid = rows.filter((row) => row.errors.length === 0);
     if (valid.length === 0) return;
+
+    // Aksi massal wajib membuktikan pemilik sesi lewat kata sandi. Verifikasi
+    // dilakukan Supabase Auth, bukan model, dan kata sandi tidak disimpan.
+    if (valid.length >= BULK_EMPLOYEE_REAUTH_THRESHOLD && !options?.passwordVerified) {
+      setReauthRequest({ sessionId, messageId, count: valid.length });
+      return;
+    }
 
     setBusy(true);
     setError(null);
@@ -1011,6 +1383,26 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       );
       setBusy(false);
     }
+  };
+
+  /** Verifikasi kata sandi pemilik sesi, lalu jalankan pembuatan akun massal. */
+  const handleReauthSubmit = async (password: string) => {
+    const request = reauthRequest;
+    if (!request || reauthBusy) return;
+    setReauthBusy(true);
+    const result = await verifyPasswordForUser(
+      supabase,
+      currentUser?.email ?? '',
+      currentUser?.uid ?? '',
+      password
+    );
+    setReauthBusy(false);
+    if (!result.ok) {
+      setReauthRequest({ ...request, error: result.error });
+      return;
+    }
+    setReauthRequest(null);
+    await runEmployeeAction(request.sessionId, request.messageId, { passwordVerified: true });
   };
 
   /** Formulir "buatkan user" → jadikan kartu konfirmasi berisi satu calon karyawan. */
@@ -1308,6 +1700,20 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                     })()}
                     {(() => {
                       const action = message.action;
+                      if (action?.kind !== 'create_division' && action?.kind !== 'division_shift') {
+                        return null;
+                      }
+                      return (
+                        <AiAdminActionCard
+                          action={action}
+                          busy={busy}
+                          onConfirm={() => void runAdminAction(activeSession?.id ?? message.id, message.id)}
+                          onCancel={() => cancelAdminAction(activeSession?.id ?? message.id, message.id)}
+                        />
+                      );
+                    })()}
+                    {(() => {
+                      const action = message.action;
                       if (action?.kind === 'schedule_plan') {
                         return (
                           <AiScheduleCard
@@ -1486,6 +1892,19 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           </form>
         </section>
       )}
+
+      <AiReauthDialog
+        open={reauthRequest !== null}
+        count={reauthRequest?.count ?? 0}
+        userName={currentUser?.name ?? ''}
+        email={currentUser?.email ?? ''}
+        busy={reauthBusy}
+        error={reauthRequest?.error ?? null}
+        onCancel={() => {
+          if (!reauthBusy) setReauthRequest(null);
+        }}
+        onSubmit={(password) => void handleReauthSubmit(password)}
+      />
 
       {docPreview &&
         createPortal(

@@ -4,7 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { AdminDashboardView } from './roles/admin/AdminDashboardView';
 import { AiAssistantView } from './roles/admin/AiAssistantView';
 import { AppVersionBadge } from './shared/AppVersionBadge';
@@ -33,6 +33,7 @@ import type {
 } from './types/hris';
 import { NO_SCHEDULE_ATTENDANCE_NOTICE } from './utils/hrisLogic';
 import { supabase } from './supabase';
+import { describeCloudTarget, formatWaitSeconds, shouldWarnSlowCloud } from './utils/cloudStatus';
 
 function recordPushClick(url: string): void {
   if (!supabase) return;
@@ -63,6 +64,66 @@ function isIsoDate(value: string | null): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** Layar tunggu boot: berputar biasa, lalu jadi peringatan + tombol bila lambat. */
+function CloudConnectingSplash({
+  elapsedMs,
+  cloudTarget,
+  onRetry,
+  onKeepWaiting,
+}: {
+  elapsedMs: number;
+  cloudTarget: string;
+  onRetry: () => void;
+  onKeepWaiting: () => void;
+}) {
+  const slow = shouldWarnSlowCloud(elapsedMs);
+  return (
+    <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
+      <StarryBackdrop />
+      <div className="relative z-10 rounded-3xl bg-white/90 border border-slate-200 px-6 py-5 shadow-lg flex flex-col items-center gap-3.5">
+        <SbumBadgeIcon className="w-14 h-14" />
+        <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
+          {slow ? (
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+          ) : (
+            <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
+          )}
+          <span>
+            {slow
+              ? 'Cloud HRIS belum merespons'
+              : 'Menghubungkan ke Cloud HRIS PT Sinar Bunga Mas...'}
+          </span>
+        </div>
+        {slow && (
+          <>
+            <p className="max-w-xs text-[11px] leading-relaxed text-slate-600">
+              Sudah menunggu {formatWaitSeconds(elapsedMs)} tanpa jawaban dari{' '}
+              <strong className="text-[#0B2453]">{cloudTarget}</strong>. Servernya sedang lambat,
+              sedang bangun dari mode tidur, atau tidak dapat dihubungi — data Anda tidak hilang.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={onRetry}
+                className="h-9 px-3 rounded-xl bg-[#C69214] hover:bg-[#b18212] text-[#0B2453] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Coba lagi
+              </button>
+              <button
+                type="button"
+                onClick={onKeepWaiting}
+                className="h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                Tetap tunggu
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function HrisShell() {
   const {
     authReady,
@@ -78,6 +139,27 @@ function HrisShell() {
     isDivisionShiftSwapAllowed,
     todayAttendanceAvailability,
   } = useHris();
+
+  // Layar tunggu dulu berputar tanpa batas waktu: bila Cloud HRIS tidak menjawab
+  // (project Supabase lambat/mati), pengguna menunggu tanpa tahu ada masalah.
+  const cloudTarget = describeCloudTarget(import.meta.env.VITE_SUPABASE_URL);
+  const bootWaiting = !authReady || (Boolean(firebaseUser) && !currentUser);
+  const [cloudWaitMs, setCloudWaitMs] = useState(0);
+  const [slowWarningDismissed, setSlowWarningDismissed] = useState(false);
+  useEffect(() => {
+    if (!bootWaiting) {
+      setCloudWaitMs(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setCloudWaitMs(0);
+    const timer = window.setInterval(() => setCloudWaitMs(Date.now() - startedAt), 1000);
+    return () => window.clearInterval(timer);
+  }, [bootWaiting]);
+  useEffect(() => {
+    if (!bootWaiting) setSlowWarningDismissed(false);
+  }, [bootWaiting]);
+  const waitMsShown = slowWarningDismissed ? 0 : cloudWaitMs;
 
   const [activeTab, setActiveTab] = useState<MainTab>('beranda');
   const [submissionSubTab, setSubmissionSubTab] = useState<SubmissionSubTab>('izin');
@@ -318,16 +400,12 @@ function HrisShell() {
   // Auth Firebase belum selesai dipulihkan atau profil karyawan sedang dimuat.
   if (!authReady) {
     return (
-      <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
-        <StarryBackdrop />
-        <div className="relative z-10 rounded-3xl bg-white/90 border border-slate-200 px-6 py-5 shadow-lg flex flex-col items-center gap-3.5">
-          <SbumBadgeIcon className="w-14 h-14" />
-          <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
-            <span>Menghubungkan ke Cloud HRIS PT Sinar Bunga Mas...</span>
-          </div>
-        </div>
-      </div>
+      <CloudConnectingSplash
+        elapsedMs={waitMsShown}
+        cloudTarget={cloudTarget}
+        onRetry={() => window.location.reload()}
+        onKeepWaiting={() => setSlowWarningDismissed(true)}
+      />
     );
   }
 
@@ -337,16 +415,12 @@ function HrisShell() {
 
   if (firebaseUser && !needsEmailVerification && !currentUser) {
     return (
-      <div className="relative min-h-screen bg-[#F4F7FB] flex flex-col items-center justify-center p-6 text-center gap-4">
-        <StarryBackdrop />
-        <div className="relative z-10 rounded-3xl bg-white/90 border border-slate-200 px-6 py-5 shadow-lg flex flex-col items-center gap-3.5">
-          <SbumBadgeIcon className="w-14 h-14" />
-          <div className="flex items-center gap-2 text-sm font-bold text-[#0B2453]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#C69214]" />
-            <span>Menghubungkan ke Cloud HRIS PT Sinar Bunga Mas...</span>
-          </div>
-        </div>
-      </div>
+      <CloudConnectingSplash
+        elapsedMs={waitMsShown}
+        cloudTarget={cloudTarget}
+        onRetry={() => window.location.reload()}
+        onKeepWaiting={() => setSlowWarningDismissed(true)}
+      />
     );
   }
 
