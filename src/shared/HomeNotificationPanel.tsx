@@ -30,6 +30,7 @@ import {
 } from './notificationPanelRules';
 import { checkSupabaseConnection, type ServiceHealthResult } from '../supabase';
 import { checkR2Connection } from '../utils/r2Storage';
+import { contractScanStatusOf } from '../utils/contractText';
 import {
   buildContractNotifications,
   checkLeaveBackupCoverage,
@@ -184,12 +185,13 @@ export function HomeNotificationPanel({
       return {
         waitingDocs: 0,
         incompleteDocs: 0,
+        waitingContractScans: 0,
         pendingApprovals: 0,
         pendingAttendance: 0,
         contractCritical: 0,
         contractSoon: 0,
         contractWatch: 0,
-        unsignedContracts: 0,
+        unuploadedContracts: 0,
         overtimeReadyHrd: 0,
         overtimeWaitingSupervisor: 0,
         leaveWithoutBackup: 0,
@@ -198,10 +200,11 @@ export function HomeNotificationPanel({
     }
     let waitingDocs = 0;
     let incompleteDocs = 0;
+    let waitingContractScans = 0;
     let contractCritical = 0; // sisa ≤ 14 hari
     let contractSoon = 0; // sisa 15–30 hari
     let contractWatch = 0; // sisa 31–60 hari
-    let unsignedContracts = 0;
+    let unuploadedContracts = 0;
     for (const emp of employees) {
       if (!emp.active) continue;
       const summary = evaluateEmployeeDocumentVerification({
@@ -219,9 +222,12 @@ export function HomeNotificationPanel({
         else if (rem <= 30) contractSoon += 1;
         else if (rem <= 60) contractWatch += 1;
       }
-      // Perjanjian sudah diperiksa/disiapkan HRD, tetapi karyawan belum menandatangani.
-      if (employeeContracts[emp.uid] && !emp.contractSigned) {
-        unsignedContracts += 1;
+      // Perjanjian sudah diperiksa/disiapkan HRD: cek belum unggah vs menunggu validasi scan.
+      const contractDoc = employeeContracts[emp.uid];
+      if (contractDoc && !contractDoc.signedScanUrl) {
+        unuploadedContracts += 1;
+      } else if (contractDoc && contractScanStatusOf(contractDoc) === 'Menunggu') {
+        waitingContractScans += 1;
       }
     }
     const pendingOvertimes = overtimes.filter(
@@ -267,12 +273,13 @@ export function HomeNotificationPanel({
     return {
       waitingDocs,
       incompleteDocs,
+      waitingContractScans,
       pendingApprovals,
       pendingAttendance,
       contractCritical,
       contractSoon,
       contractWatch,
-      unsignedContracts,
+      unuploadedContracts,
       overtimeReadyHrd,
       overtimeWaitingSupervisor,
       leaveWithoutBackup,
@@ -549,12 +556,12 @@ export function HomeNotificationPanel({
     });
   }
 
-  // 5. Kontrak Kerja (status TTD digital & masa berlaku)
+  // 5. Kontrak Kerja (status dokumen bertanda tangan & masa berlaku)
   for (const notice of buildContractNotifications({
     contractType: currentUser.contractType,
     contractEnd: currentUser.contractEnd,
-    contractSigned: currentUser.contractSigned,
-    contractSignedAt: currentUser.contractSignedAt,
+    documentStatus: contractScanStatusOf(employeeContracts[currentUser.uid]),
+    reviewNotes: employeeContracts[currentUser.uid]?.signedScanReviewNotes,
     hrdReviewed: Boolean(employeeContracts[currentUser.uid]),
     isoDate: wibNow.isoDate,
   })) {
@@ -735,6 +742,18 @@ export function HomeNotificationPanel({
 
   // 10. Notifikasi Khusus Admin HRD
   if (currentUser.role === 'hrd') {
+    if (adminStats.waitingContractScans > 0) {
+      items.push({
+        id: 'admin-contract-scan-waiting',
+        severity: 'warning',
+        category: 'Admin',
+        title: `${adminStats.waitingContractScans} Kontrak PKWT/PKO Menunggu Validasi HRD`,
+        description:
+          'Karyawan telah mengunggah hasil pindaian kontrak bertanda tangan basah & bermaterai. Periksa berkasnya sebelum menyetujui.',
+        actionLabel: onOpenDocumentValidation ? 'Validasi Kontrak' : undefined,
+        onAction: onOpenDocumentValidation,
+      });
+    }
     if (adminStats.waitingDocs > 0) {
       items.push({
         id: 'admin-doc-waiting',
@@ -809,14 +828,14 @@ export function HomeNotificationPanel({
         dismissible: true,
       });
     }
-    if (adminStats.unsignedContracts > 0) {
+    if (adminStats.unuploadedContracts > 0) {
       items.push({
-        id: 'admin-contract-unsigned',
+        id: 'admin-contract-unuploaded',
         severity: 'warning',
         category: 'Admin',
-        title: `${adminStats.unsignedContracts} Perjanjian Kerja Sudah Diperiksa, Belum Ditandatangani Karyawan`,
+        title: `${adminStats.unuploadedContracts} Perjanjian Kerja Belum Ada Dokumen Bertanda Tangan`,
         description:
-          'Dokumen perjanjian kerja sudah disiapkan/diperiksa HRD. Cek apakah karyawan sudah menandatanganinya secara digital.',
+          'Dokumen perjanjian sudah disiapkan/diperiksa HRD. Ingatkan karyawan mengunduh PDF, tanda tangan basah + materai, lalu unggah hasil pindaian.',
         actionLabel: onOpenContractManager ? 'Kelola Kontrak' : undefined,
         onAction: onOpenContractManager,
         dismissible: true,

@@ -58,6 +58,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
     employees,
     attendance,
     overtimes,
+    leaves,
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
@@ -111,6 +112,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
         components: payslipComponents,
         payrollSettings: mergedPayroll,
         userPayrollConfigs,
+        leaves,
       }),
     [
       employees,
@@ -118,6 +120,7 @@ export function AdminInvoicePanel({ onShowToast }: AdminInvoicePanelProps) {
       selectedPeriod.label,
       attendance,
       overtimes,
+      leaves,
       payslipComponents,
       mergedPayroll,
       userPayrollConfigs,

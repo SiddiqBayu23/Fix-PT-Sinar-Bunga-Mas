@@ -83,7 +83,9 @@ export function ImageZoomModal({ src, title, alt, onClose }: ImageZoomModalProps
   }, [scale]);
 
   const zoomed = scale > MIN_SCALE;
-  const canOpenExternally = resolved !== undefined && !resolved.startsWith('data:');
+  const canOpenExternally =
+    resolved !== undefined &&
+    (resolved.startsWith('blob:') || /^https:\/\//i.test(resolved));
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!zoomed) return;

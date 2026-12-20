@@ -219,6 +219,21 @@ export function hasCreateEmployeeIntent(text: string): boolean {
   return mentionsEmployee && mentionsCreate;
 }
 
+/**
+ * Apakah permintaan pembuatan akun hanya kalimat singkat tanpa detail calon karyawan
+ * (mis. "buatkan user" atau "tambah karyawan baru")? Jika ada detail di kalimat
+ * (email, nama, divisi, jabatan, gaji), biarlah AI mengekstraknya.
+ */
+export function isBareCreateEmployeeRequest(text: string): boolean {
+  if (!hasCreateEmployeeIntent(text)) return false;
+  const source = (text ?? '').trim();
+  if (/@/.test(source) || /[|;\t]/.test(source)) return false;
+  if (/\b(divisi|jabatan|posisi|gaji|email|kontrak|shift|bernama|atas nama)\b/i.test(source)) {
+    return false;
+  }
+  return source.split(/\s+/).length <= 8;
+}
+
 /** Ubah draft menjadi baris tervalidasi (dipakai kartu konfirmasi). */
 export function buildActionRows(
   drafts: DraftValues[],
@@ -442,6 +457,7 @@ export interface ScheduleRequest {
   division: string;
   startDate: string;
   endDate: string;
+  reasoning?: string;
 }
 
 export interface ParsedScheduleReply {
@@ -471,7 +487,7 @@ export function extractScheduleBlocks(reply: string): ParsedScheduleReply {
     }
     if (!parsed || typeof parsed !== 'object') continue;
     const candidate = parsed as Record<string, unknown>;
-    if (candidate.action !== 'schedule_plan') continue;
+    if (candidate.action !== 'schedule_plan' && candidate.action !== 'ai_schedule_plan') continue;
 
     const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
     const startDate = typeof candidate.startDate === 'string' ? candidate.startDate.trim() : '';
@@ -479,7 +495,8 @@ export function extractScheduleBlocks(reply: string): ParsedScheduleReply {
     if (!division || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
       continue;
     }
-    schedules.push({ division, startDate, endDate });
+    const reasoning = typeof candidate.reasoning === 'string' ? candidate.reasoning.trim() : undefined;
+    schedules.push({ division, startDate, endDate, ...(reasoning ? { reasoning } : {}) });
     kept.push(source.slice(cursor, match.index));
     cursor = match.index + match[0].length;
   }

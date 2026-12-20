@@ -441,8 +441,6 @@ interface HrisContextValue {
     notes?: string
   ) => Promise<void>;
   deleteEmployeeDocument: (uid: string, kind: EmployeeDocumentKind) => Promise<void>;
-  signContract: (uid: string, signatureDataUrl: string) => Promise<{ ok: boolean; error?: string }>;
-  resetContractSignature: (uid: string) => Promise<{ ok: boolean; error?: string }>;
   employeeContracts: Record<string, EmployeeContractDocument>;
   saveEmployeeContractDocument: (
     uid: string,
@@ -473,8 +471,9 @@ interface HrisContextValue {
   ) => Promise<{ ok: true; template: ContractTemplate; localOnly?: boolean } | { ok: false; error: string }>;
   deleteContractTemplate: (id: string) => Promise<{ ok: boolean; error?: string }>;
   /**
-   * Sebarkan template ke banyak karyawan sekaligus. Kontrak yang sudah TTD
-   * dilewati, kecuali `options.resetSigned` aktif (tanda tangan lama direset).
+   * Sebarkan template ke banyak karyawan sekaligus. Kontrak yang dokumen
+   * bertanda tangannya sudah diunggah dilewati, kecuali `options.resetSigned`
+   * aktif (hasil pindaian lama dihapus).
    */
   assignContractTemplate: (
     templateId: string,
@@ -1160,7 +1159,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       changedUserUid?: string
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
       if (!isFirebaseSynced) return { ok: true };
-      if (!isBootstrapAdmin && selfRole !== 'hrd') return { ok: true };
+      if (!isBootstrapAdmin && selfRole !== 'hrd') {
+        return { ok: false, error: 'Hanya Admin HRD yang diizinkan mengubah konfigurasi payroll.' };
+      }
       try {
         const cleanJson = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
         const mergedSettings = cleanJson(mergePayrollSettings(nextSettings));
@@ -1243,6 +1244,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         LOCAL_PAYROLL_SETTINGS_KEY,
         LOCAL_USER_PAYROLL_CONFIGS_KEY,
         LOCAL_EMPLOYEE_CONTRACTS_KEY,
+        LOCAL_CONTRACT_TEMPLATES_KEY,
+        'sbum.ai.chat.v1',
+        'sbum.ai.probe.v1',
       ];
       for (const key of sensitiveLocalKeys) {
         try {
@@ -1250,6 +1254,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         } catch {
           // ignore storage errors
         }
+      }
+      try {
+        const rawAiConfig = localStorage.getItem('sbum.ai.config.v1');
+        if (rawAiConfig) {
+          const parsedAi = JSON.parse(rawAiConfig) as Record<string, unknown>;
+          if (parsedAi && typeof parsedAi === 'object' && 'apiKey' in parsedAi) {
+            localStorage.setItem(
+              'sbum.ai.config.v1',
+              JSON.stringify({ ...parsedAi, apiKey: '' })
+            );
+          }
+        }
+      } catch {
+        // ignore storage errors
       }
       try {
         sessionStorage.removeItem(LOCAL_PHOTO_KEY);
@@ -1267,6 +1285,8 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   }, [clearSensitiveSessionData, isFirebaseSynced]);
 
   const closeSessionWithNotice = useCallback(async (message: string) => {
+    clearR2BlobCache();
+    clearSensitiveSessionData(true);
     setAccountDisabledNotice(message);
     setProfileReady(false);
     setSelfRole(null);
@@ -1274,7 +1294,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
-  }, []);
+  }, [clearSensitiveSessionData]);
 
   /**
    * "Nonaktifkan" di menu Data Karyawan menulis `active: false` pada dokumen kepegawaian,
@@ -1783,9 +1803,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
                   : 'PKWT',
               assignedAt: data.assignedAt ?? '',
               assignedBy: data.assignedBy ?? '',
-              signatureDataUrl: data.signatureDataUrl ?? '',
-              consentAt: data.consentAt ?? '',
-              signedAt: data.signedAt ?? '',
               signedScanUrl: data.signedScanUrl ?? '',
               signedScanUploadedAt: data.signedScanUploadedAt ?? '',
               signedScanReviewStatus:
@@ -3442,163 +3459,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signContract: HrisContextValue['signContract'] = async (uid, signatureDataUrl) => {
-    const nowWib = getWibComponents(new Date());
-    const signedAt = sanitizeString(`${nowWib.isoDate} ${nowWib.timeShort} WIB`, 40);
-    const signature = signatureDataUrl.trim();
-
-    const existingDoc = employeeContracts[uid];
-    if (!existingDoc) {
-      return {
-        ok: false,
-        error: 'Dokumen kontrak belum ditetapkan HRD. Hubungi Admin HRD terlebih dahulu.',
-      };
-    }
-    if (
-      signature.length === 0 ||
-      signature.length > 700_000 ||
-      !signature.startsWith('data:image/png;base64,')
-    ) {
-      return { ok: false, error: 'Tanda tangan tidak valid. Silakan coret ulang tanda tangan.' };
-    }
-
-    const nextDoc: EmployeeContractDocument = {
-      ...existingDoc,
-      signatureDataUrl: signature,
-      consentAt: signedAt,
-      signedAt,
-      updatedAt: signedAt,
-    };
-    const applyLocalSignature = () => {
-      setEmployeeContracts((prev) => {
-        const updated = { ...prev, [uid]: nextDoc };
-        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
-        return updated;
-      });
-      setEmployees((prev) =>
-        prev.map((e) =>
-          e.uid === uid ? { ...e, contractSigned: true, contractSignedAt: signedAt } : e
-        )
-      );
-    };
-
-    if (!isFirebaseSynced) {
-      applyLocalSignature();
-      return { ok: true };
-    }
-
-    // Karyawan tidak punya policy UPDATE pada tabel kontrak/employees. Tanda tangan
-    // sendiri karena itu lewat RPC SECURITY DEFINER yang juga mencatat consent_at.
-    if (currentUser && currentUser.uid === uid && currentUser.role !== 'hrd') {
-      if (!supabase) return { ok: false, error: 'Supabase belum dikonfigurasi.' };
-      const { error } = await supabase.rpc('submit_my_contract_signature', {
-        p_signature_data: signature,
-      });
-      if (error) {
-        console.error('Supabase RPC submit_my_contract_signature gagal:', error);
-        const missingFunction = error.code === 'PGRST202' || /could not find the function/i.test(error.message);
-        return {
-          ok: false,
-          error: missingFunction
-            ? 'Fungsi tanda tangan belum dipasang. Jalankan sql-produksi-tambahan-05-17.sql lalu coba lagi.'
-            : 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.',
-        };
-      }
-      applyLocalSignature();
-      return { ok: true };
-    }
-
-    try {
-      await updateDoc(doc(db, 'employeeContracts', uid), {
-        signatureDataUrl: signature,
-        consentAt: signedAt,
-        signedAt,
-      });
-      await updateDoc(doc(db, 'employees', uid), {
-        contractSigned: true,
-        contractSignedAt: signedAt,
-        updatedAt: serverTimestamp(),
-      });
-      applyLocalSignature();
-      return { ok: true };
-    } catch (err) {
-      console.error('Firestore Error (signContract):', err);
-      return { ok: false, error: 'Gagal menyimpan tanda tangan kontrak. Periksa koneksi lalu coba lagi.' };
-    }
-  };
-
-  const resetContractSignature: HrisContextValue['resetContractSignature'] = async (uid) => {
-    if (!currentUser || currentUser.role !== 'hrd') {
-      return { ok: false, error: 'Hanya Admin HRD yang dapat mereset tanda tangan kontrak.' };
-    }
-    const nowWib = getWibComponents(new Date());
-    const stamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
-    const existingDoc = employeeContracts[uid];
-
-    if (existingDoc) {
-      const nextDoc: EmployeeContractDocument = {
-        ...existingDoc,
-        signatureDataUrl: '',
-        consentAt: '',
-        signedAt: '',
-        signedScanUrl: '',
-        signedScanUploadedAt: '',
-        signedScanReviewStatus: 'Belum',
-        signedScanReviewNotes: '',
-        signedScanReviewedBy: '',
-        signedScanReviewedAt: '',
-        signedScanUploadedBy: '',
-        updatedAt: stamp,
-      };
-      setEmployeeContracts((prev) => {
-        const updated = { ...prev, [uid]: nextDoc };
-        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
-        return updated;
-      });
-    }
-    setEmployees((prev) =>
-      prev.map((e) => (e.uid === uid ? { ...e, contractSigned: false, contractSignedAt: '' } : e))
-    );
-
-    if (!isFirebaseSynced) {
-      if (existingDoc && isR2ObjectKey(existingDoc.signedScanUrl)) {
-        void deleteFromR2(existingDoc.signedScanUrl as string);
-      }
-      return { ok: true };
-    }
-
-    try {
-      if (existingDoc) {
-        await updateDoc(doc(db, 'employeeContracts', uid), {
-          signatureDataUrl: '',
-          consentAt: '',
-          signedAt: '',
-          signedScanUrl: '',
-          signedScanUploadedAt: '',
-          signedScanReviewStatus: 'Belum',
-          signedScanReviewNotes: '',
-          signedScanReviewedBy: '',
-          signedScanReviewedAt: '',
-          signedScanUploadedBy: '',
-        });
-      }
-      await updateDoc(doc(db, 'employees', uid), {
-        contractSigned: false,
-        contractSignedAt: '',
-        updatedAt: serverTimestamp(),
-      });
-      // Baru hapus berkas setelah kedua penulisan database berhasil; kalau gagal,
-      // baris kontrak masih merujuk berkas yang ada.
-      if (existingDoc && isR2ObjectKey(existingDoc.signedScanUrl)) {
-        void deleteFromR2(existingDoc.signedScanUrl as string);
-      }
-      return { ok: true };
-    } catch (err) {
-      console.error('Firestore Error (resetContractSignature):', err);
-      return { ok: false, error: 'Gagal mereset tanda tangan kontrak. Periksa koneksi lalu coba lagi.' };
-    }
-  };
-
   const saveEmployeeContractDocument: HrisContextValue['saveEmployeeContractDocument'] = async (
     uid,
     input
@@ -3637,7 +3497,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         previous.notes !== notes ||
         previous.clauses.length !== clauses.length ||
         previous.clauses.some((clause, idx) => clause !== clauses[idx]));
-    const resetSigned = contentChanged && Boolean(previous?.signedAt);
+    const resetScan = contentChanged && Boolean(previous?.signedScanUrl);
 
     const nextDoc: EmployeeContractDocument = {
       ...(previous ?? {}),
@@ -3647,33 +3507,31 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       introText: contractType === 'PKO' ? '' : introText,
       clauses,
       notes,
-      signatureDataUrl: resetSigned ? '' : (previous?.signatureDataUrl ?? ''),
-      consentAt: resetSigned ? '' : (previous?.consentAt ?? ''),
-      signedAt: resetSigned ? '' : (previous?.signedAt ?? ''),
-      signedScanUrl: resetSigned ? '' : (previous?.signedScanUrl ?? ''),
-      signedScanUploadedAt: resetSigned ? '' : (previous?.signedScanUploadedAt ?? ''),
-      signedScanReviewStatus: resetSigned
+      signedScanUrl: resetScan ? '' : (previous?.signedScanUrl ?? ''),
+      signedScanUploadedAt: resetScan ? '' : (previous?.signedScanUploadedAt ?? ''),
+      signedScanReviewStatus: resetScan
         ? 'Belum'
         : (previous?.signedScanReviewStatus ?? (previous?.signedScanUrl ? 'Menunggu' : 'Belum')),
-      signedScanReviewNotes: resetSigned ? '' : (previous?.signedScanReviewNotes ?? ''),
-      signedScanReviewedBy: resetSigned ? '' : (previous?.signedScanReviewedBy ?? ''),
-      signedScanReviewedAt: resetSigned ? '' : (previous?.signedScanReviewedAt ?? ''),
-      signedScanUploadedBy: resetSigned ? '' : (previous?.signedScanUploadedBy ?? ''),
+      signedScanReviewNotes: resetScan ? '' : (previous?.signedScanReviewNotes ?? ''),
+      signedScanReviewedBy: resetScan ? '' : (previous?.signedScanReviewedBy ?? ''),
+      signedScanReviewedAt: resetScan ? '' : (previous?.signedScanReviewedAt ?? ''),
+      signedScanUploadedBy: resetScan ? '' : (previous?.signedScanUploadedBy ?? ''),
     };
-    setEmployeeContracts((prev) => {
-      const updated = { ...prev, [uid]: nextDoc };
-      saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
-      return updated;
-    });
-    if (resetSigned) {
-      setEmployees((prev) =>
-        prev.map((e) => (e.uid === uid ? { ...e, contractSigned: false, contractSignedAt: '' } : e))
-      );
-    }
-
     if (!isFirebaseSynced) {
-      if (resetSigned && isR2ObjectKey(previous?.signedScanUrl)) {
-        void deleteFromR2(previous.signedScanUrl as string);
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+      if (resetScan) {
+        setEmployees((prev) =>
+          prev.map((emp) =>
+            emp.uid === uid ? { ...emp, contractSigned: false, contractSignedAt: '' } : emp
+          )
+        );
+        if (isR2ObjectKey(previous?.signedScanUrl)) {
+          void deleteFromR2(previous.signedScanUrl as string);
+        }
       }
       return { ok: true };
     }
@@ -3683,17 +3541,26 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         ...nextDoc,
         updatedAt: serverTimestamp(),
       });
-      if (resetSigned) {
+      if (resetScan) {
         await updateDoc(doc(db, 'employees', uid), {
           contractSigned: false,
           contractSignedAt: '',
-          updatedAt: serverTimestamp(),
         });
-        // Hapus hasil pindaian lama hanya setelah dokumen & status TTD tersimpan,
-        // agar kegagalan jaringan tidak meninggalkan rujukan ke berkas yang hilang.
         if (isR2ObjectKey(previous?.signedScanUrl)) {
           void deleteFromR2(previous.signedScanUrl as string);
         }
+      }
+      setEmployeeContracts((prev) => {
+        const updated = { ...prev, [uid]: nextDoc };
+        saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
+        return updated;
+      });
+      if (resetScan) {
+        setEmployees((prev) =>
+          prev.map((emp) =>
+            emp.uid === uid ? { ...emp, contractSigned: false, contractSignedAt: '' } : emp
+          )
+        );
       }
       return { ok: true };
     } catch (err) {
@@ -3729,12 +3596,20 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       signedScanReviewedAt: key ? stamp : '',
       signedScanUploadedBy: key ? 'Admin HRD' : '',
     };
+    const signed = Boolean(key);
     const applyScan = () => {
       setEmployeeContracts((prev) => {
         const updated = { ...prev, [uid]: nextDoc };
         saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
         return updated;
       });
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.uid === uid
+            ? { ...emp, contractSigned: signed, contractSignedAt: signed ? stamp : '' }
+            : emp
+        )
+      );
       if (typeof oldScan === 'string' && isR2ObjectKey(oldScan) && oldScan !== key) {
         void deleteFromR2(oldScan);
       }
@@ -3754,6 +3629,10 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         signedScanReviewedBy: nextDoc.signedScanReviewedBy ?? '',
         signedScanReviewedAt: key ? stamp : '',
         signedScanUploadedBy: nextDoc.signedScanUploadedBy ?? '',
+      });
+      await updateDoc(doc(db, 'employees', uid), {
+        contractSigned: signed,
+        contractSignedAt: signed ? stamp : '',
       });
       applyScan();
       return { ok: true };
@@ -3816,9 +3695,11 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
         return updated;
       });
-      // Key berbeda: hapus berkas lama juga saat karyawan menghapus pindaiannya
-      // sendiri, supaya tidak ada hasil pindai yatim di R2.
-      if (existing.signedScanUrl && isR2ObjectKey(existing.signedScanUrl)) {
+      if (
+        existing.signedScanUrl &&
+        existing.signedScanUrl !== key &&
+        isR2ObjectKey(existing.signedScanUrl)
+      ) {
         void deleteFromR2(existing.signedScanUrl);
       }
     };
@@ -3881,6 +3762,17 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, updated);
         return updated;
       });
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.uid === uid
+            ? {
+                ...emp,
+                contractSigned: status === 'Valid',
+                contractSignedAt: status === 'Valid' ? emp.contractSignedAt || stamp : '',
+              }
+            : emp
+        )
+      );
     };
 
     if (!isFirebaseSynced) {
@@ -4031,12 +3923,12 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     for (const emp of targets) {
       const existing = employeeContracts[emp.uid];
-      const wasSigned = Boolean(existing?.signedAt) || emp.contractSigned;
-      if (wasSigned && !resetSigned) {
+      const hasUploadedDocument = Boolean(existing?.signedScanUrl);
+      if (hasUploadedDocument && !resetSigned) {
         skipped += 1;
         continue;
       }
-      if (wasSigned) resetUids.push(emp.uid);
+      if (hasUploadedDocument) resetUids.push(emp.uid);
       const baseNumber = template.contractNumber.trim();
       const contractNumber = sanitizeString(
         baseNumber.includes(emp.nik) ? baseNumber : `${baseNumber}/${emp.nik}`,
@@ -4053,9 +3945,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         contractType: template.contractType,
         assignedAt: stamp,
         assignedBy,
-        signatureDataUrl: '',
-        consentAt: '',
-        signedAt: '',
         signedScanUrl: '',
         signedScanUploadedAt: '',
         signedScanReviewStatus: 'Belum',
@@ -4065,30 +3954,39 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         signedScanUploadedBy: '',
         updatedAt: stamp,
       };
-      if (isR2ObjectKey(existing?.signedScanUrl)) {
-        void deleteFromR2(existing.signedScanUrl as string);
-      }
       assignedUids.push(emp.uid);
     }
 
     if (assignedUids.length === 0) {
       return {
         ok: false,
-        error: 'Semua karyawan yang dipilih sudah menandatangani kontrak. Reset TTD mereka lebih dulu bila ingin menyebarkan ulang.',
+        error: 'Semua karyawan yang dipilih sudah mengunggah dokumen kontrak bertanda tangan. Centang opsi timpa bila ingin menyebarkan ulang.',
       };
     }
 
-    setEmployeeContracts(nextContracts);
-    saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, nextContracts);
-    if (resetUids.length > 0) {
-      const resetSet = new Set(resetUids);
+    const oldKeysToDelete = assignedUids
+      .map((uid) => employeeContracts[uid]?.signedScanUrl)
+      .filter((oldKey): oldKey is string => Boolean(oldKey) && isR2ObjectKey(oldKey));
+    const resetSet = new Set(resetUids);
+    const assignedSet = new Set(assignedUids);
+
+    if (!isFirebaseSynced) {
+      setEmployeeContracts(nextContracts);
+      saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, nextContracts);
       setEmployees((prev) =>
         prev.map((emp) =>
-          resetSet.has(emp.uid) ? { ...emp, contractSigned: false, contractSignedAt: '' } : emp
+          !assignedSet.has(emp.uid)
+            ? emp
+            : {
+                ...emp,
+                contractType: template.contractType,
+                ...(resetSet.has(emp.uid) || emp.contractSigned
+                  ? { contractSigned: false, contractSignedAt: '' }
+                  : {}),
+              }
         )
       );
-    }
-    if (!isFirebaseSynced) {
+      for (const oldKey of oldKeysToDelete) void deleteFromR2(oldKey);
       return {
         ok: true,
         assigned: assignedUids.length,
@@ -4103,14 +4001,35 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
           ...nextContracts[uid],
           updatedAt: serverTimestamp(),
         });
+        const targetEmp = employees.find((e) => e.uid === uid);
+        const empPatch: Record<string, unknown> = {};
+        if (targetEmp && targetEmp.contractType !== template.contractType) {
+          empPatch.contractType = template.contractType;
+        }
+        if (resetSet.has(uid) || targetEmp?.contractSigned) {
+          empPatch.contractSigned = false;
+          empPatch.contractSignedAt = '';
+        }
+        if (Object.keys(empPatch).length > 0) {
+          await updateDoc(doc(db, 'employees', uid), empPatch);
+        }
       }
-      for (const uid of resetUids) {
-        await updateDoc(doc(db, 'employees', uid), {
-          contractSigned: false,
-          contractSignedAt: '',
-          updatedAt: serverTimestamp(),
-        });
-      }
+      setEmployeeContracts(nextContracts);
+      saveStoredJson(LOCAL_EMPLOYEE_CONTRACTS_KEY, nextContracts);
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          !assignedSet.has(emp.uid)
+            ? emp
+            : {
+                ...emp,
+                contractType: template.contractType,
+                ...(resetSet.has(emp.uid) || emp.contractSigned
+                  ? { contractSigned: false, contractSignedAt: '' }
+                  : {}),
+              }
+        )
+      );
+      for (const oldKey of oldKeysToDelete) void deleteFromR2(oldKey);
       return {
         ok: true,
         assigned: assignedUids.length,
@@ -4264,13 +4183,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Akun Anda sedang dinonaktifkan oleh Admin HRD.' };
     }
     const nowWib = getWibComponents(new Date());
-    const activeLeave = findApprovedLeaveOnDate(leaves, currentUser.uid, nowWib.isoDate);
-    if (activeLeave) {
-      return {
-        ok: false,
-        error: `Anda tercatat ${activeLeave.type} disetujui (${activeLeave.startDate} s/d ${activeLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
-      };
-    }
     const existingToday = findActiveAttendanceForDate({
       uid: currentUser.uid,
       isoDate: nowWib.isoDate,
@@ -4279,6 +4191,13 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     });
     if (!existingToday || !existingToday.clockInTime) {
       return { ok: false, error: 'Anda belum melakukan Absen Masuk hari ini.' };
+    }
+    const activeLeave = findApprovedLeaveOnDate(leaves, currentUser.uid, existingToday.date);
+    if (activeLeave) {
+      return {
+        ok: false,
+        error: `Anda tercatat ${activeLeave.type} disetujui (${activeLeave.startDate} s/d ${activeLeave.endDate}), sehingga tidak dapat melakukan absensi.`,
+      };
     }
     if (existingToday.clockOutTime) {
       return { ok: false, error: 'Anda sudah melakukan Absen Pulang hari ini.' };
@@ -4994,14 +4913,28 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     let peerStatus: 'Menunggu' | 'Disetujui' = 'Disetujui';
 
     if (input.targetUid) {
-      const targetEmp = employees.find((e) => e.uid === input.targetUid);
-      if (targetEmp) {
-        targetEmployeeName = targetEmp.name;
-        targetShiftCode =
-          targetShiftCode ||
-          effectiveShiftForDate(targetEmp.uid, input.date, schedules, targetEmp.shiftCode);
-        peerStatus = 'Menunggu';
+      if (input.targetUid === currentUser.uid) {
+        return { ok: false, error: 'Tidak dapat menukar shift dengan diri sendiri.' };
       }
+      const targetEmp = employees.find((e) => e.uid === input.targetUid);
+      if (!targetEmp || !targetEmp.active) {
+        return { ok: false, error: 'Rekan tujuan tukar shift tidak ditemukan atau nonaktif.' };
+      }
+      if (targetEmp.division !== currentUser.division) {
+        return { ok: false, error: 'Tukar shift hanya dapat diajukan dengan rekan di divisi yang sama.' };
+      }
+      const targetLeave = findApprovedLeaveOnDate(leaves, targetEmp.uid, input.date);
+      if (targetLeave) {
+        return {
+          ok: false,
+          error: `${targetEmp.name} tercatat ${targetLeave.type} disetujui pada ${input.date}.`,
+        };
+      }
+      targetEmployeeName = targetEmp.name;
+      targetShiftCode =
+        targetShiftCode ||
+        effectiveShiftForDate(targetEmp.uid, input.date, schedules, targetEmp.shiftCode);
+      peerStatus = 'Menunggu';
     }
 
     const item: ShiftSwapRequest = {
@@ -5550,6 +5483,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     if (!canReview(target.uid, target.supervisorUid)) {
       throw new Error('Anda tidak berhak memutuskan pengajuan izin/cuti ini.');
     }
+    if (target.status !== 'Menunggu') {
+      throw new Error('Pengajuan izin/cuti ini sudah diputuskan sebelumnya.');
+    }
     const nowWib = getWibComponents(new Date());
     const nowStamp = `${nowWib.isoDate} ${nowWib.timeShort} WIB`;
     const isSup = currentUser?.role === 'supervisor';
@@ -5609,7 +5545,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
     if (!isFirebaseSynced) {
       setLeaves((prev) => prev.map((l) => (l.id === id ? { ...l, ...updatedItem } : l)));
-      if (target.status !== 'Disetujui' && overallStatus === 'Disetujui') {
+      if (overallStatus === 'Disetujui') {
         if (target.type === 'Cuti Tahunan') {
           setEmployees((prev) =>
             prev.map((e) =>
@@ -5701,7 +5637,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
         ...updatedItem,
         updatedAt: serverTimestamp(),
       });
-      if (target.status !== 'Disetujui' && overallStatus === 'Disetujui') {
+      if (overallStatus === 'Disetujui') {
         if (target.type === 'Cuti Tahunan') {
           const emp = employees.find((e) => e.uid === target.uid);
           if (emp) {
@@ -6003,25 +5939,24 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     };
 
     if (!isFirebaseSynced) {
+      await applyApprovedSwap();
       setShiftSwaps((prev) =>
         prev.map((s) => (s.id === id ? { ...s, status, reviewedBy: reviewer } : s))
       );
-      await applyApprovedSwap();
       return { ok: true };
     }
 
-    const path = `shiftSwaps/${id}`;
     try {
+      await applyApprovedSwap();
       await updateDoc(doc(db, 'shiftSwaps', id), {
         status,
         reviewedBy: reviewer,
         updatedAt: serverTimestamp(),
       });
-      await applyApprovedSwap();
       return { ok: true };
     } catch (err) {
       console.error('Firestore Error (reviewShiftSwap):', err);
-      return { ok: false, error: 'Gagal menyimpan keputusan tukar shift.' };
+      return { ok: false, error: 'Gagal memperbarui jadwal atau menyimpan keputusan tukar shift.' };
     }
   };
 
@@ -7385,6 +7320,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
 
   // Komponen gaji (BPJS, tunjangan, kasbon) — dapat diset global, per divisi, atau per karyawan
   const addPayslipComponent: HrisContextValue['addPayslipComponent'] = async (input) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang diizinkan mengubah komponen gaji.' };
+    }
     const name = sanitizeString(input.name, 80);
     if (name.length < 3) {
       return { ok: false, error: 'Nama komponen minimal 3 karakter.' };
@@ -7417,6 +7355,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updatePayslipComponent: HrisContextValue['updatePayslipComponent'] = async (id, updates) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang diizinkan mengubah komponen gaji.' };
+    }
     if (updates.amount !== undefined && (!Number.isFinite(updates.amount) || updates.amount < 0)) {
       return { ok: false, error: 'Nominal komponen tidak valid.' };
     }
@@ -7439,6 +7380,7 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deletePayslipComponent: HrisContextValue['deletePayslipComponent'] = async (id) => {
+    if (!currentUser || currentUser.role !== 'hrd') return;
     const existing = payslipComponents.find((item) => item.id === id);
     const next = payslipComponents.filter((item) => item.id !== id);
     setPayslipComponents(next);
@@ -7448,6 +7390,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updatePayrollSettings: HrisContextValue['updatePayrollSettings'] = async (patch) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang diizinkan mengubah pengaturan payroll.' };
+    }
     const mergedInvoice = patch.invoiceSettings
       ? { ...(payrollSettings.invoiceSettings ?? {}), ...patch.invoiceSettings }
       : payrollSettings.invoiceSettings;
@@ -7502,6 +7447,9 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     uid,
     patch
   ) => {
+    if (!currentUser || currentUser.role !== 'hrd') {
+      return { ok: false, error: 'Hanya Admin HRD yang diizinkan mengubah konfigurasi gaji karyawan.' };
+    }
     const prev = userPayrollConfigs[uid] ?? { workDaysTarget: 0 };
     const rawTarget = patch.workDaysTarget ?? prev.workDaysTarget ?? 0;
     const parsedTarget = Math.round(Number(rawTarget));
@@ -8170,8 +8118,6 @@ export function HrisProvider({ children }: { children: React.ReactNode }) {
     saveEmployeeDocument,
     validateEmployeeDocument,
     deleteEmployeeDocument,
-    signContract,
-    resetContractSignature,
     employeeContracts,
     saveEmployeeContractDocument,
     setContractSignedScan,

@@ -675,9 +675,6 @@ function mapContractDocumentFromDb(input: unknown): Record<string, unknown> {
         : 'PKWT',
     assignedAt: isoToWibStamp(row.assigned_at),
     assignedBy: emptyIfNull(row.assigned_by),
-    signatureDataUrl: emptyIfNull(row.signature_data_url),
-    consentAt: isoToWibStamp(row.consent_at),
-    signedAt: isoToWibStamp(row.signed_at),
     signedScanUrl,
     signedScanUploadedAt: isoToWibStamp(row.signed_scan_uploaded_at),
     signedScanReviewStatus: contractScanReviewStatus(
@@ -1030,7 +1027,7 @@ export async function getDoc(ref: DocRef): Promise<DocSnapshot> {
       bosDeduction: num(cfg?.bos_deduction),
       bosNote: emptyIfNull(cfg?.bos_note),
       includeInInvoice: cfg ? cfg.include_in_invoice !== false : true,
-      employerBpjsActive: cfg ? cfg.employer_bpjs_active !== false : true,
+      employerBpjsActive: Boolean(cfg?.employer_bpjs_active),
       bpjsBaseMode: cfg?.bpjs_base_mode ?? 'baseSalary',
       bpjsCustomBase: num(cfg?.bpjs_custom_base),
       employerBpjsKesRate:
@@ -1446,7 +1443,7 @@ async function readDocs(target: ColRef | QueryRef): Promise<QuerySnapshot> {
           bosDeduction: num(r.bos_deduction),
           bosNote: emptyIfNull(r.bos_note),
           includeInInvoice: r.include_in_invoice !== false,
-          employerBpjsActive: r.employer_bpjs_active !== false,
+          employerBpjsActive: Boolean(r.employer_bpjs_active),
           bpjsBaseMode: r.bpjs_base_mode ?? 'baseSalary',
           bpjsCustomBase: num(r.bpjs_custom_base),
           employerBpjsKesRate:
@@ -1695,9 +1692,6 @@ export async function setDoc(
             : 'PKWT',
         assigned_at: wibStampToIso(data.assignedAt),
         assigned_by: String(data.assignedBy ?? ''),
-        signature_data_url: String(data.signatureDataUrl ?? ''),
-        consent_at: wibStampToIso(data.consentAt),
-        signed_at: wibStampToIso(data.signedAt),
         signed_scan_url: String(data.signedScanUrl ?? ''),
         signed_scan_uploaded_at: wibStampToIso(data.signedScanUploadedAt),
         signed_scan_review_status:
@@ -1823,7 +1817,7 @@ export async function setDoc(
         bos_deduction: num(data.bosDeduction),
         bos_note: data.bosNote ?? '',
         include_in_invoice: data.includeInInvoice !== false,
-        employer_bpjs_active: data.employerBpjsActive !== false,
+        employer_bpjs_active: Boolean(data.employerBpjsActive),
         bpjs_base_mode: data.bpjsBaseMode ?? 'baseSalary',
         bpjs_custom_base: num(data.bpjsCustomBase),
         employer_bpjs_kes_rate: data.employerBpjsKesRate ?? null,
@@ -2272,11 +2266,6 @@ export async function updateDoc(ref: DocRef, patchData: Record<string, unknown>)
     }
     if ('assignedAt' in patchData) out.assigned_at = wibStampToIso(patchData.assignedAt);
     if ('assignedBy' in patchData) out.assigned_by = String(patchData.assignedBy ?? '');
-    if ('signatureDataUrl' in patchData) {
-      out.signature_data_url = String(patchData.signatureDataUrl ?? '');
-    }
-    if ('consentAt' in patchData) out.consent_at = wibStampToIso(patchData.consentAt);
-    if ('signedAt' in patchData) out.signed_at = wibStampToIso(patchData.signedAt);
     if ('signedScanUrl' in patchData) out.signed_scan_url = String(patchData.signedScanUrl ?? '');
     if ('signedScanUploadedAt' in patchData) {
       out.signed_scan_uploaded_at = wibStampToIso(patchData.signedScanUploadedAt);

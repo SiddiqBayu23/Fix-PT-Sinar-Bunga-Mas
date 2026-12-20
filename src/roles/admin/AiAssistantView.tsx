@@ -26,11 +26,23 @@ import { AiExportCard } from './AiExportCard';
 import { AiReauthDialog } from './AiReauthDialog';
 import { AiScheduleCard } from './AiScheduleCard';
 import {
-  buildSchedulePlan,
+  buildAiSchedulePrompt,
+  buildFairSchedulePlan,
   collectApprovedLeaveDates,
   detectScheduleIntent,
+  evaluateScheduleFairness,
+  finalizeAiSchedulePlan,
+  listDates,
+  parseAiScheduleReply,
+  selectPlanningShifts,
+  type ParsedAiScheduleReply,
   type SchedulePlan,
+  type ScheduleShiftInfo,
 } from '../../utils/schedulePlanner';
+import {
+  buildEmployeeAiContext,
+  buildEmployeeDataAudit,
+} from '../../utils/employeeDataAudit';
 import {
   detectAddDivisionIntent,
   detectDivisionShiftIntent,
@@ -75,6 +87,7 @@ import {
 import {
   evaluateEmployeeDocumentVerification,
   resolveDivisionShiftRule,
+  resolveShiftTemplate,
   shiftTemplateName,
 } from '../../utils/hrisLogic';
 import {
@@ -116,6 +129,7 @@ import {
   extractExportBlocks,
   extractScheduleBlocks,
   hasCreateEmployeeIntent,
+  isBareCreateEmployeeRequest,
   parseEmployeeDraftsFromDocuments,
   parseQuickEmployeeLines,
   summarizeActionRows,
@@ -213,6 +227,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     addEmployeeByHrd,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     divisionShiftRules,
     saveCustomDivisionSession,
     saveShiftRoster,
@@ -234,6 +249,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
   const [subTab, setSubTab] = useState<SubTab>('chat');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Permintaan verifikasi kata sandi untuk pembuatan akun massal. */
   const [reauthRequest, setReauthRequest] = useState<{
@@ -262,6 +278,52 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
   const dataContext = useMemo(
     () => buildDataContext({ employees, attendance, leaves, overtimes }),
     [attendance, employees, leaves, overtimes]
+  );
+
+  const employeeAudit = useMemo(
+    () =>
+      buildEmployeeDataAudit({
+        employees,
+        attendance,
+        schedules,
+        leaves,
+        employeeDocuments,
+        employeeDocumentMeta,
+        employeeContracts,
+        today: wibNow.isoDate,
+      }),
+    [
+      attendance,
+      employeeContracts,
+      employeeDocumentMeta,
+      employeeDocuments,
+      employees,
+      leaves,
+      schedules,
+      wibNow.isoDate,
+    ]
+  );
+
+  const employeeNames = useMemo(
+    () => Object.fromEntries(employees.map((employee) => [employee.uid, employee.name])),
+    [employees]
+  );
+
+  const divisionShiftsSummary = useMemo(
+    () =>
+      divisions
+        .map((division) => {
+          const rule = resolveDivisionShiftRule(division as Division, divisionShiftRules);
+          const labels = rule.allowedShiftCodes
+            .filter((code) => code.trim().length > 0)
+            .map((code) => {
+              const tpl = resolveShiftTemplate(code, rule);
+              return `${code} (${tpl.startTime}-${tpl.endTime})`;
+            });
+          return `- ${division}: ${labels.join(', ') || 'REGULER'}`;
+        })
+        .join('\n'),
+    [divisionShiftRules, divisions]
   );
 
   const activeSession = useMemo(
@@ -541,8 +603,11 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     }
 
     // Cek data karyawan dari lampiran Excel/CSV: hanya validasi, tidak membuat akun.
-    if (detectEmployeeDataCheckIntent(text)) {
-      const attachedDocuments = nextSession.messages[nextSession.messages.length - 1]?.documents ?? [];
+    // Permintaan cek database karyawan ("cek data karyawan", "cek kontrak", dll.)
+    // diteruskan ke AI yang membaca snapshot aman dari `buildEmployeeAiContext`.
+    const attachedForCheck = nextSession.messages[nextSession.messages.length - 1]?.documents ?? [];
+    if (detectEmployeeDataCheckIntent(text, attachedForCheck.length > 0)) {
+      const attachedDocuments = attachedForCheck;
       if (attachedDocuments.length === 0) {
         respond(
           'Untuk memeriksa data karyawan, lampirkan berkas **Excel/CSV** lewat ikon klip di kolom pesan, lalu kirim lagi. Saya akan mencocokkan kolom wajib (Nama Lengkap, Email, Divisi, Jabatan) dan menandai baris yang bermasalah.'
@@ -659,72 +724,75 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       return;
     }
 
-    // Niat menyusun jadwal shift: parameter saja dari bahasa alami, rotasinya
-    // dihitung schedulePlanner dari data karyawan/shift/cuti yang nyata.
+    // Niat menyusun jadwal shift: panggil AI dengan riwayat shift 14 hari + aturan
+    // kesehatan rotasi, lalu validasi & lengkapi lewat schedulePlanner.
     const scheduleIntent = detectScheduleIntent(text, divisions, wibNow.isoDate);
     if (scheduleIntent) {
-      const scheduleNow = new Date().toISOString();
-      const plan = buildSchedulePlan({
-        employees: employees.map((employee) => ({
-          uid: employee.uid,
-          name: employee.name,
-          division: employee.division,
-          active: employee.active,
-        })),
-        division: scheduleIntent.division,
-        shifts: shiftsForDivision(scheduleIntent.division),
-        startDate: scheduleIntent.startDate,
-        endDate: scheduleIntent.endDate,
-        leaveDatesByUid: collectApprovedLeaveDates(
-          leaves,
-          scheduleIntent.startDate,
-          scheduleIntent.endDate
-        ),
-        existingSchedules: schedules,
-      });
-      const content =
-        plan.entries.length > 0
-          ? [
-              `Usulan jadwal **${scheduleIntent.division}** untuk **${plan.startDate} s/d ${plan.endDate}**`,
-              `(${plan.dates.length} hari, ${plan.shifts.length} shift, ${plan.assignments} penugasan).`,
-              '',
-              'Rotasi dibuat merata dan bergilir; karyawan yang cuti/izin disetujui dilewati.' +
-                (plan.skipped.length > 0 ? ` ${plan.skipped.length} penugasan dilewati karena cuti.` : '') +
-                (plan.conflicts.length > 0
-                  ? ` ${plan.conflicts.length} penugasan dilewati karena sudah ada jadwal lain pada tanggal yang sama (tidak ditimpa).`
-                  : ''),
-              ...(plan.shifts.length === 1
-                ? [
-                    `Catatan: divisi ini hanya punya 1 shift aktif (**${shiftTemplateName(
-                      plan.shifts[0]
-                    )}**), jadi semua karyawan masuk shift itu. Tambahkan shift lain di menu Jadwal & Shift untuk rotasi.`,
-                  ]
-                : []),
-              'Periksa pratinjau di kartu bawah, lalu tekan **Simpan Jadwal**.',
-            ].join('\n')
-          : `Belum bisa menyusun jadwal ${scheduleIntent.division}: tidak ada karyawan aktif atau shift yang cocok. Cek pembagian divisi & shift di menu Jadwal & Shift.`;
-      const scheduleSession: ChatSession = {
-        ...nextSession,
-        updatedAt: scheduleNow,
-        messages: [
-          ...nextSession.messages,
-          {
-            id: createId('msg'),
-            role: 'assistant',
-            content,
-            createdAt: scheduleNow,
-            action: {
-              kind: 'schedule_plan',
-              state: 'pending',
-              division: scheduleIntent.division,
-              startDate: scheduleIntent.startDate,
-              endDate: scheduleIntent.endDate,
+      setBusy(true);
+      setBusyLabel(`AI sedang menyusun jadwal adil untuk ${scheduleIntent.division}…`);
+      try {
+        const { plan, fallbackNote } = await generateAiSchedulePlan({
+          division: scheduleIntent.division,
+          startDate: scheduleIntent.startDate,
+          endDate: scheduleIntent.endDate,
+          instruction: text,
+        });
+        const scheduleNow = new Date().toISOString();
+        const content =
+          plan.entries.length > 0
+            ? [
+                `Usulan jadwal **${scheduleIntent.division}** untuk **${plan.startDate} s/d ${plan.endDate}**`,
+                `(${plan.dates.length} hari, ${plan.shifts.length} shift, ${plan.assignments} penugasan).`,
+                ...(plan.reasoning ? ['', `**Strategi AI:** ${plan.reasoning}`] : []),
+                ...(fallbackNote ? ['', `> ${fallbackNote}`] : []),
+                '',
+                (plan.fairness?.balanced
+                  ? 'Pembagian shift merata tanpa transisi Malam→Pagi.'
+                  : plan.fairness?.warnings[0] ?? 'Periksa keseimbangan shift di kartu bawah.') +
+                  (plan.skipped.length > 0 ? ` ${plan.skipped.length} penugasan dilewati karena cuti.` : '') +
+                  (plan.conflicts.length > 0
+                    ? ` ${plan.conflicts.length} penugasan dilewati karena bentrok jadwal lama.`
+                    : ''),
+                ...(plan.shifts.length === 1
+                  ? [
+                      `Catatan: divisi ini hanya punya 1 shift aktif (**${shiftTemplateName(
+                        plan.shifts[0]
+                      )}**). Tambahkan shift lain di menu Jadwal & Shift untuk rotasi.`,
+                    ]
+                  : []),
+                'Periksa pratinjau & analisis keadilan shift di kartu bawah, lalu tekan **Simpan Jadwal**.',
+              ].join('\n')
+            : `Belum bisa menyusun jadwal ${scheduleIntent.division}: tidak ada karyawan aktif atau shift yang cocok. Cek pembagian divisi & shift di menu Jadwal & Shift.`;
+        const scheduleSession: ChatSession = {
+          ...nextSession,
+          updatedAt: scheduleNow,
+          messages: [
+            ...nextSession.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content,
+              createdAt: scheduleNow,
+              action: {
+                kind: 'schedule_plan',
+                state: 'pending',
+                division: scheduleIntent.division,
+                startDate: scheduleIntent.startDate,
+                endDate: scheduleIntent.endDate,
+                entries: plan.entries,
+                source: plan.source,
+                ...(plan.model ? { model: plan.model } : {}),
+                ...(plan.reasoning ? { reasoning: plan.reasoning } : {}),
+                instruction: text,
+              },
             },
-          },
-        ],
-      };
-      persist(upsertSession(withUser, scheduleSession));
-      setBusy(false);
+          ],
+        };
+        persist(upsertSession(withUser, scheduleSession));
+      } finally {
+        setBusy(false);
+        setBusyLabel(null);
+      }
       return;
     }
 
@@ -818,14 +886,11 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       return;
     }
 
-    // Niat membuat akun ditangani deterministik (tanpa memanggil model):
-    // - lampiran Excel/CSV berisi baris karyawan  -> kartu konfirmasi
-    // - data lengkap di pesan (format cepat)      -> kartu konfirmasi
-    // - data kurang                               -> formulir singkat data wajib
+    // Niat membuat akun:
+    // - format cepat (`Nama | email | Divisi | Jabatan`) atau Excel lengkap -> langsung kartu konfirmasi
+    // - kalimat singkat tanpa detail ("buatkan user") tanpa lampiran -> formulir singkat
+    // - bahasa alami berdetail / dokumen tak terstruktur -> diteruskan ke model AI untuk diekstrak!
     if (hasCreateEmployeeIntent(text)) {
-      const intentNow = new Date().toISOString();
-      // Lampiran sudah berisi data karyawan (mis. ekspor formulir/Excel): jangan
-      // menanyakan ulang hal yang sudah ada di berkasnya.
       const attachedDocuments = nextSession.messages[nextSession.messages.length - 1]?.documents ?? [];
       const fromDocuments = parseEmployeeDraftsFromDocuments(attachedDocuments);
       const documentDrafts =
@@ -833,69 +898,71 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       const quickDrafts = parseQuickEmployeeLines(text);
       const useDocument = quickDrafts.length === 0 && documentDrafts.length > 0;
       const sourceDrafts = useDocument ? documentDrafts : quickDrafts;
-      const validated = buildActionRows(sourceDrafts, {
-        existingEmails: employees.map((employee) => employee.email),
-        divisions,
-        today: wibNow.isoDate,
-      });
-      const readyCount = validated.filter((row) => row.errors.length === 0).length;
-      const allReady = validated.length > 0 && readyCount === validated.length;
-      const hasRows = validated.length > 0;
 
-      const contentLines: string[] = [];
-      if (hasRows) {
-        contentLines.push(
-          useDocument
-            ? `Saya baca lampiran **${fromDocuments?.documentName ?? 'dokumen'}** dan menemukan **${validated.length} baris** data karyawan. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
-            : `Saya menangkap **${sourceDrafts.length} calon karyawan** dari pesan Anda. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
-        );
-        if (!allReady) {
+      if (sourceDrafts.length > 0 || (isBareCreateEmployeeRequest(text) && attachedDocuments.length === 0)) {
+        const intentNow = new Date().toISOString();
+        const validated = buildActionRows(sourceDrafts, {
+          existingEmails: employees.map((employee) => employee.email),
+          divisions,
+          today: wibNow.isoDate,
+        });
+        const readyCount = validated.filter((row) => row.errors.length === 0).length;
+        const allReady = validated.length > 0 && readyCount === validated.length;
+        const hasRows = validated.length > 0;
+
+        const contentLines: string[] = [];
+        if (hasRows) {
           contentLines.push(
-            '',
-            `**${readyCount} baris siap**, ${validated.length - readyCount} baris masih perlu dilengkapi (terlihat merah di kartu). Email yang sudah terdaftar otomatis dilewati.`
+            useDocument
+              ? `Saya baca lampiran **${fromDocuments?.documentName ?? 'dokumen'}** dan menemukan **${validated.length} baris** data karyawan. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
+              : `Saya menangkap **${sourceDrafts.length} calon karyawan** dari pesan Anda. Periksa kartu di bawah, lalu tekan tombol untuk membuat akunnya.`
+          );
+          if (!allReady) {
+            contentLines.push(
+              '',
+              `**${readyCount} baris siap**, ${validated.length - readyCount} baris masih perlu dilengkapi (klik ikon pensil di kartu). Email yang sudah terdaftar otomatis dilewati.`
+            );
+          }
+        } else {
+          contentLines.push(
+            'Baik, saya bantu buatkan akunnya. Isi formulir singkat di bawah — data wajibnya **nama lengkap, email, divisi, dan jabatan** — atau tulis langsung di chat seperti: *"Buatkan akun Budi Santoso, email budi@sbm.local, divisi Operasional, jabatan Staf"*.'
           );
         }
-      } else {
-        contentLines.push(
-          'Baik, saya bantu buatkan akunnya. Supaya hak aksesnya tepat, saya perlu tahu dulu:',
-          '',
-          '1. **Dia siapa** — nama lengkap dan email kantornya?',
-          '2. **Dia HRD/Admin atau karyawan divisi lain?** Kalau HRD, divisinya HRD; kalau bukan, sebutkan divisinya.',
-          '3. **Jabatan** yang dipegang (mis. Staf Operasional).',
-          '',
-          'Isi formulir singkat di bawah — data wajibnya hanya **nama, email, divisi, dan jabatan**' +
-            (sourceDrafts.length > 0 ? ' (yang sudah Anda sebutkan saya isikan lebih dulu).' : '.')
-        );
-        if (fromDocuments && fromDocuments.missingHeaders.length > 0) {
-          contentLines.push(
-            '',
-            `Catatan: tabel di lampiran **${fromDocuments.documentName}** terbaca, tetapi kolom wajib ini belum ada: **${fromDocuments.missingHeaders.join(', ')}**. Lengkapi header berkasnya (Nama Lengkap, Email, Divisi, Jabatan) lalu kirim ulang — atau pakai **Impor Excel** di Panel HRD → Data Karyawan.`
-          );
-        }
-      }
 
-      const intentSession: ChatSession = {
-        ...nextSession,
-        updatedAt: intentNow,
-        messages: [
-          ...nextSession.messages,
-          {
-            id: createId('msg'),
-            role: 'assistant',
-            content: contentLines.join('\n'),
-            createdAt: intentNow,
-            action: {
-              kind: 'create_employees',
-              drafts: hasRows ? sourceDrafts : sourceDrafts.slice(0, 1),
-              state: hasRows ? 'pending' : 'collecting',
+        const intentSession: ChatSession = {
+          ...nextSession,
+          updatedAt: intentNow,
+          messages: [
+            ...nextSession.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content: contentLines.join('\n'),
+              createdAt: intentNow,
+              action: {
+                kind: 'create_employees',
+                drafts: hasRows ? sourceDrafts : [],
+                state: hasRows ? 'pending' : 'collecting',
+              },
             },
-          },
-        ],
-      };
-      persist(upsertSession(withUser, intentSession));
-      setBusy(false);
-      return;
+          ],
+        };
+        persist(upsertSession(withUser, intentSession));
+        setBusy(false);
+        return;
+      }
     }
+
+    const needsEmployeeSnapshot =
+      /\b(karyawan|pegawai|kontrak|pkwt|pko|pkwtt|cek|periksa|audit|telat|terlambat|hadir|absen|cuti|shift|jadwal|divisi|lengkap|ktp|kk|siapa|daftar)\b/i.test(
+        text
+      );
+    const employeeContext = needsEmployeeSnapshot
+      ? buildEmployeeAiContext(employeeAudit, {
+          query: text,
+          divisions,
+        })
+      : undefined;
 
     const messages: AiChatMessage[] = [
       {
@@ -903,7 +970,10 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
         content: buildChatSystemPrompt({
           contextText: retrieval.contextText,
           dataContext,
+          employeeContext,
+          divisionShiftsSummary,
           userName: currentUser?.name,
+          today: wibNow.isoDate,
           divisions,
         }),
       },
@@ -918,15 +988,67 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     ];
 
     setBusy(true);
+    setBusyLabel('Asisten AI sedang memproses…');
     try {
-      const result = await requestAiChat(config, messages, { maxTokens: 900 });
+      const result = await requestAiChat(config, messages, { maxTokens: 1500 });
       // Model boleh MENGAJUKAN pembuatan karyawan lewat blok JSON; kartu konfirmasi
       // yang menjalankan, sehingga model tidak pernah menulis ke database sendiri.
       const parsed = extractActionBlocks(result.content);
       // Blok `export_employees` / `export_table` → kartu unduhan (baris karyawan tetap
       // diambil dari database, bukan dari tulisan model).
+      const directAiSchedule = parseAiScheduleReply(parsed.text);
       const scheduleParsed = extractScheduleBlocks(parsed.text);
       const scheduleRequest = scheduleParsed.schedules[0];
+
+      // Jika AI memutuskan membuat jadwal (lewat schedule_plan / ai_schedule_plan),
+      // jalankan pipeline penjadwalan AI khusus agar riwayat 14 hari & cuti terpakai.
+      if (scheduleRequest) {
+        const matchedDivision =
+          divisions.find(
+            (div) => div.trim().toLowerCase() === scheduleRequest.division.trim().toLowerCase()
+          ) ?? scheduleRequest.division;
+        const normalizedReq = { ...scheduleRequest, division: matchedDivision };
+        setBusyLabel(`AI sedang menyusun jadwal adil untuk ${matchedDivision}…`);
+        const aiGenerated =
+          directAiSchedule && directAiSchedule.assignments.length > 0
+            ? await finalizeDirectChatSchedule(directAiSchedule, normalizedReq, result.model, text)
+            : await generateAiSchedulePlan({
+                division: matchedDivision,
+                startDate: scheduleRequest.startDate,
+                endDate: scheduleRequest.endDate,
+                instruction: text,
+              });
+        const schedNow = new Date().toISOString();
+        const doneSchedule: ChatSession = {
+          ...nextSession,
+          updatedAt: schedNow,
+          messages: [
+            ...nextSession.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content:
+                scheduleParsed.text ||
+                `Siap, saya susun usulan jadwal **${matchedDivision}** (${scheduleRequest.startDate} s/d ${scheduleRequest.endDate}).`,
+              createdAt: schedNow,
+              action: {
+                kind: 'schedule_plan',
+                state: 'pending',
+                division: matchedDivision,
+                startDate: scheduleRequest.startDate,
+                endDate: scheduleRequest.endDate,
+                entries: aiGenerated.plan.entries,
+                source: aiGenerated.plan.source,
+                ...(aiGenerated.plan.model ? { model: aiGenerated.plan.model } : {}),
+                ...(aiGenerated.plan.reasoning ? { reasoning: aiGenerated.plan.reasoning } : {}),
+                instruction: text,
+              },
+            },
+          ],
+        };
+        persist(upsertSession(withUser, doneSchedule));
+        return;
+      }
       const exportParsed = extractExportBlocks(scheduleParsed.text);
       const exportRequest = exportParsed.exports[0];
       const adminParsed = extractAdminActionBlocks(exportParsed.text);
@@ -955,15 +1077,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
               endTime: adminRequest.endTime ?? '',
               toleranceMinutes: adminRequest.toleranceMinutes ?? 10,
             }
-        : scheduleRequest
-          ? {
-              kind: 'schedule_plan',
-              state: 'pending',
-              division: scheduleRequest.division,
-              startDate: scheduleRequest.startDate,
-              endDate: scheduleRequest.endDate,
-            }
-          : exportRequest
+        : exportRequest
             ? exportRequest.kind === 'employees'
               ? {
                   kind: 'export_employees',
@@ -998,7 +1112,6 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                 ? 'Siap, perubahan konfigurasi menunggu konfirmasi Anda di kartu bawah.'
                 : '') ||
               (exportRequest ? 'Siap, berkasnya sudah saya susun. Pilih format unduhan di kartu bawah.' : '') ||
-              (scheduleRequest ? 'Siap, saya susun usulan jadwalnya. Periksa lalu simpan di kartu bawah.' : '') ||
               result.content,
             createdAt: doneNow,
             ...(action ? { action } : {}),
@@ -1011,6 +1124,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
       // pesan user tetap tersimpan supaya tidak hilang saat mencoba lagi
     } finally {
       setBusy(false);
+      setBusyLabel(null);
     }
   };
 
@@ -1090,31 +1204,275 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     );
   };
 
-  /**
-   * Shift yang dipakai untuk rotasi: HANYA shift yang diizinkan aturan divisi
-   * (`saveShiftRoster` menolak shift lain). Bila divisi baru punya satu shift,
-   * rencana tetap dibuat satu shift dan HRD diberi tahu cara menambah shift.
-   */
-  const shiftsForDivision = (division: string): string[] => {
-    // Pakai resolver yang sama dengan `saveShiftRoster` (mencakup shift yang
-    // dihapus HRD), supaya pratinjau & penyimpanan tidak pernah berbeda.
+  /** Kumpulkan info shift efektif untuk penjadwalan AI satu divisi. */
+  const divisionPlanningPayload = (division: string, instruction = '') => {
     const rule = resolveDivisionShiftRule(division as Division, divisionShiftRules);
     const allowed = rule.allowedShiftCodes.filter((code) => code.trim().length > 0);
-    return allowed.length > 0 ? allowed : ['REGULER'];
+    const pool = allowed.length > 0 ? allowed : ['REGULER'];
+    const effectiveShifts = selectPlanningShifts(pool, instruction);
+    const shiftInfos: ScheduleShiftInfo[] = effectiveShifts.map((code) => {
+      const tpl = resolveShiftTemplate(code, rule);
+      return {
+        code,
+        name: tpl.name,
+        startTime: tpl.startTime,
+        endTime: tpl.endTime,
+      };
+    });
+    const planEmployees = employees.map((employee) => ({
+      uid: employee.uid,
+      name: employee.name,
+      division: employee.division,
+      active: employee.active,
+    }));
+    return { effectiveShifts, shiftInfos, planEmployees };
   };
 
-  /** Hitung usulan jadwal dari data terkini (dipakai kartu & saat menyimpan). */
+  /** Panggil AI untuk menyusun jadwal shift adil, dengan validasi & fallback sadar-riwayat. */
+  const generateAiSchedulePlan = async (params: {
+    division: string;
+    startDate: string;
+    endDate: string;
+    instruction: string;
+  }): Promise<{ plan: SchedulePlan; fallbackNote?: string }> => {
+    const { effectiveShifts, shiftInfos, planEmployees } = divisionPlanningPayload(
+      params.division,
+      params.instruction
+    );
+    const leaveDatesByUid = collectApprovedLeaveDates(leaves, params.startDate, params.endDate);
+    const promptPayload = buildAiSchedulePrompt({
+      employees: planEmployees,
+      division: params.division,
+      shifts: shiftInfos,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      leaveDatesByUid,
+      existingSchedules: schedules,
+      userInstruction: params.instruction,
+    });
+
+    if (promptPayload.roster.length === 0 || promptPayload.effectiveShifts.length === 0) {
+      return {
+        plan: buildFairSchedulePlan({
+          employees: planEmployees,
+          division: params.division,
+          shifts: effectiveShifts,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          leaveDatesByUid,
+          existingSchedules: schedules,
+        }),
+      };
+    }
+
+    try {
+      const aiResult = await requestAiChat(
+        { ...config, temperature: Math.min(config.temperature, 0.25) },
+        [
+          { role: 'system', content: promptPayload.system },
+          { role: 'user', content: promptPayload.user },
+        ],
+        { maxTokens: 3200, timeoutMs: 65000 }
+      );
+      const parsed = parseAiScheduleReply(aiResult.content);
+      const plan = finalizeAiSchedulePlan({
+        parsed,
+        aliasToUid: promptPayload.aliasToUid,
+        model: aiResult.model,
+        employees: planEmployees,
+        division: params.division,
+        shifts: promptPayload.effectiveShifts,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        leaveDatesByUid,
+        existingSchedules: schedules,
+      });
+      return {
+        plan,
+        ...(plan.source === 'local_fallback'
+          ? { fallbackNote: 'Format jawaban AI belum lengkap, jadwal disusun dengan rotasi sadar-riwayat lokal.' }
+          : {}),
+      };
+    } catch (aiErr) {
+      const reason = aiErr instanceof Error ? aiErr.message : 'Server AI tidak merespons.';
+      return {
+        plan: buildFairSchedulePlan({
+          employees: planEmployees,
+          division: params.division,
+          shifts: effectiveShifts,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          leaveDatesByUid,
+          existingSchedules: schedules,
+        }),
+        fallbackNote: `Server AI sedang tidak terjangkau (${reason}), jadwal disusun memakai rotasi sadar-riwayat & anti-Malam→Pagi lokal.`,
+      };
+    }
+  };
+
+  /** Validasi jawaban jadwal yang langsung muncul dari percakapan chat. */
+  const finalizeDirectChatSchedule = async (
+    parsed: ParsedAiScheduleReply | null,
+    req: { division: string; startDate: string; endDate: string },
+    model: string,
+    instruction = ''
+  ): Promise<{ plan: SchedulePlan }> => {
+    const { effectiveShifts, planEmployees } = divisionPlanningPayload(req.division, instruction);
+    const leaveDatesByUid = collectApprovedLeaveDates(leaves, req.startDate, req.endDate);
+    const roster = planEmployees
+      .filter((e) => e.active && e.division === req.division)
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+    const aliasToUid: Record<string, string> = {};
+    roster.forEach((emp, i) => {
+      aliasToUid[`E${i + 1}`] = emp.uid;
+    });
+    return {
+      plan: finalizeAiSchedulePlan({
+        parsed,
+        aliasToUid,
+        model,
+        employees: planEmployees,
+        division: req.division,
+        shifts: effectiveShifts,
+        startDate: req.startDate,
+        endDate: req.endDate,
+        leaveDatesByUid,
+        existingSchedules: schedules,
+      }),
+    };
+  };
+
+  /** Susun ulang satu kartu jadwal memakai AI. */
+  const regenerateSchedulePlan = async (sessionId: string, messageId: string) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    const message = session?.messages.find((item) => item.id === messageId);
+    const action = message?.action;
+    if (!session || !action || action.kind !== 'schedule_plan' || action.state !== 'pending' || busy) {
+      return;
+    }
+    setBusy(true);
+    setBusyLabel(`AI sedang menyusun ulang jadwal ${action.division}…`);
+    setError(null);
+    try {
+      const { plan, fallbackNote } = await generateAiSchedulePlan({
+        division: action.division,
+        startDate: action.startDate,
+        endDate: action.endDate,
+        instruction:
+          action.instruction ||
+          'Susun ulang dengan variasi rotasi yang tetap adil dan hindari Malam→Pagi.',
+      });
+      if (fallbackNote) setError(fallbackNote);
+      persist(
+        sessions.map((item) =>
+          item.id !== sessionId
+            ? item
+            : {
+                ...item,
+                updatedAt: new Date().toISOString(),
+                messages: item.messages.map((entry) => {
+                  if (entry.id !== messageId || entry.action?.kind !== 'schedule_plan') return entry;
+                  return {
+                    ...entry,
+                    action: {
+                      ...entry.action,
+                      entries: plan.entries,
+                      source: plan.source,
+                      ...(plan.model ? { model: plan.model } : {}),
+                      ...(plan.reasoning ? { reasoning: plan.reasoning } : {}),
+                    },
+                  };
+                }),
+              }
+        )
+      );
+    } finally {
+      setBusy(false);
+      setBusyLabel(null);
+    }
+  };
+
+  /** Hitung / muat usulan jadwal dari data terkini (mendukung hasil AI tersimpan). */
   const schedulePlanFor = (action: ChatSchedulePlanAction): SchedulePlan => {
     const leaveDates = collectApprovedLeaveDates(leaves, action.startDate, action.endDate);
-    return buildSchedulePlan({
-      employees: employees.map((employee) => ({
-        uid: employee.uid,
-        name: employee.name,
-        division: employee.division,
-        active: employee.active,
-      })),
+    const { effectiveShifts, planEmployees } = divisionPlanningPayload(
+      action.division,
+      action.instruction ?? ''
+    );
+
+    if (action.entries && action.entries.length > 0) {
+      const roster = planEmployees
+        .filter((e) => e.active && e.division === action.division)
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+      const empByUid = new Map(roster.map((e) => [e.uid, e]));
+      const existingMap = new Map<string, string>();
+      for (const s of schedules) existingMap.set(`${s.uid}|${s.date}`, s.shiftCode);
+
+      const skipped: SchedulePlan['skipped'] = [];
+      const conflicts: SchedulePlan['conflicts'] = [];
+      let alreadyScheduled = 0;
+      let assignments = 0;
+      const cleanEntries: SchedulePlan['entries'] = [];
+      const dateSet = new Set<string>();
+
+      for (const entry of action.entries) {
+        dateSet.add(entry.date);
+        const keptUids: string[] = [];
+        for (const uid of entry.primaryUids) {
+          const emp = empByUid.get(uid);
+          if (!emp) continue;
+          if ((leaveDates[uid] ?? []).includes(entry.date)) {
+            skipped.push({ uid, name: emp.name, date: entry.date });
+            continue;
+          }
+          const existing = existingMap.get(`${uid}|${entry.date}`);
+          if (existing && existing !== entry.shiftCode) {
+            conflicts.push({
+              uid,
+              name: emp.name,
+              date: entry.date,
+              existingShift: existing,
+              plannedShift: entry.shiftCode,
+            });
+            continue;
+          }
+          if (existing === entry.shiftCode) alreadyScheduled += 1;
+          keptUids.push(uid);
+          assignments += 1;
+        }
+        if (keptUids.length > 0) {
+          cleanEntries.push({ date: entry.date, shiftCode: entry.shiftCode, primaryUids: keptUids });
+        }
+      }
+
+      const usedShifts = Array.from(
+        new Set([...effectiveShifts, ...cleanEntries.map((e) => e.shiftCode)])
+      );
+      const fullDates = listDates(action.startDate, action.endDate);
+      const dates = fullDates.length > 0 ? fullDates : Array.from(dateSet).sort();
+      const basePlan: SchedulePlan = {
+        division: action.division,
+        startDate: action.startDate,
+        endDate: action.endDate,
+        dates,
+        shifts: usedShifts,
+        entries: cleanEntries,
+        assignments,
+        skipped,
+        conflicts,
+        alreadyScheduled,
+        source: action.source ?? 'ai',
+        model: action.model,
+        reasoning: action.reasoning,
+      };
+      basePlan.fairness = evaluateScheduleFairness(basePlan, roster, schedules, action.startDate);
+      return basePlan;
+    }
+
+    return buildFairSchedulePlan({
+      employees: planEmployees,
       division: action.division,
-      shifts: shiftsForDivision(action.division),
+      shifts: effectiveShifts,
       startDate: action.startDate,
       endDate: action.endDate,
       leaveDatesByUid: leaveDates,
@@ -1192,8 +1550,8 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     }
     if (failure) setError(failure);
 
-    persist(
-      sessions.map((item) =>
+    setSessions((prev) => {
+      const updated = prev.map((item) =>
         item.id !== sessionId
           ? item
           : {
@@ -1203,12 +1561,18 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                 if (entry.id !== messageId || entry.action?.kind !== 'schedule_plan') return entry;
                 return {
                   ...entry,
-                  action: { ...entry.action, state: 'done' as const, created, skippedConflicts },
+                  action: {
+                    ...entry.action,
+                    state: failure ? ('pending' as const) : ('done' as const),
+                    created,
+                    skippedConflicts,
+                  },
                 };
               }),
             }
-      )
-    );
+      );
+      return saveChatSessions(updated);
+    });
     setBusy(false);
   };
 
@@ -1338,6 +1702,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
     setBusy(true);
     setError(null);
     const results: Array<{ name: string; ok: boolean; message: string }> = [];
+    let fatalError: string | null = null;
     try {
       for (const row of valid) {
         const supervisorUid = row.input.supervisorEmail
@@ -1368,19 +1733,32 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
             : result.error,
         });
       }
+    } catch (err) {
+      fatalError = err instanceof Error ? err.message : 'Gagal membuat akun karyawan.';
+      setError(fatalError);
     } finally {
       const stamp = new Date().toISOString();
-      persist(
-        upsertSession(sessions, {
-          ...session,
-          updatedAt: stamp,
-          messages: session.messages.map((item) =>
-            item.id === messageId && item.action
-              ? { ...item, action: { ...item.action, state: 'done' as const, results } }
-              : item
-          ),
-        })
-      );
+      const anySucceeded = results.some((r) => r.ok);
+      const nextState = !fatalError && anySucceeded ? ('done' as const) : ('pending' as const);
+      if (!fatalError && !anySucceeded && results.length > 0) {
+        setError(results[0].message);
+      }
+      setSessions((prev) => {
+        const updated = prev.map((sess) =>
+          sess.id !== sessionId
+            ? sess
+            : {
+                ...sess,
+                updatedAt: stamp,
+                messages: sess.messages.map((item) =>
+                  item.id === messageId && item.action?.kind === 'create_employees'
+                    ? { ...item, action: { ...item.action, state: nextState, results } }
+                    : item
+                ),
+              }
+        );
+        return saveChatSessions(updated);
+      });
       setBusy(false);
     }
   };
@@ -1420,6 +1798,25 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
         messages: session.messages.map((item) => {
           if (item.id !== messageId || item.action?.kind !== 'create_employees') return item;
           return { ...item, action: { ...item.action, drafts: [draft], state: 'pending' as const } };
+        }),
+      })
+    );
+  };
+
+  const updateEmployeeDrafts = (
+    sessionId: string,
+    messageId: string,
+    drafts: Array<Record<string, unknown>>
+  ) => {
+    const session = sessions.find((item) => item.id === sessionId);
+    if (!session) return;
+    persist(
+      upsertSession(sessions, {
+        ...session,
+        updatedAt: new Date().toISOString(),
+        messages: session.messages.map((item) => {
+          if (item.id !== messageId || item.action?.kind !== 'create_employees') return item;
+          return { ...item, action: { ...item.action, drafts } };
         }),
       })
     );
@@ -1629,7 +2026,45 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
           )}
 
           <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-3">
-            
+            {messages.length === 0 && (
+              <div className="rounded-2xl border border-slate-200 bg-[#F9FBFE] p-4 space-y-3">
+                <p className="text-xs font-extrabold text-[#0B2453]">
+                  Asisten AI siap membantu 3 pekerjaan utama HRD:
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {[
+                    {
+                      label: '1. Input User',
+                      desc: 'Ekstrak data dari kalimat bebas, Excel, atau PDF.',
+                      prompt:
+                        'Tolong buatkan akun karyawan: Andi Wijaya, email andi@sbm.local, divisi Operasional, jabatan Staf Operasional, gaji 4500000',
+                    },
+                    {
+                      label: '2. Jadwal Shift AI',
+                      desc: 'Rotasi adil & anti-Malam terus dengan analisis AI.',
+                      prompt:
+                        'Buatkan jadwal divisi Security 7 hari ke depan dengan AI agar pembagian shift pagi, siang, malam adil dan tidak malam terus',
+                    },
+                    {
+                      label: '3. Cek Data Karyawan',
+                      desc: 'Audit kelengkapan data, kontrak habis, & keterlambatan.',
+                      prompt:
+                        'Cek data seluruh karyawan aktif: siapa yang datanya belum lengkap, kontraknya hampir habis, atau sering terlambat bulan ini?',
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => void sendMessage(item.prompt)}
+                      className="text-left rounded-xl border border-slate-200 bg-white p-3 hover:border-[#C69214] hover:bg-[#FFFBEB] transition cursor-pointer"
+                    >
+                      <p className="text-[11px] font-extrabold text-[#0B2453]">{item.label}</p>
+                      <p className="text-[10px] text-slate-600 mt-0.5">{item.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {messages.map((message) => {
               const isUser = message.role === 'user';
@@ -1695,6 +2130,9 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                         onStartConfirmation={(draft) =>
                           startEmployeeConfirmation(activeSession.id, message.id, draft)
                         }
+                        onUpdateDrafts={(drafts) =>
+                          updateEmployeeDrafts(activeSession.id, message.id, drafts)
+                        }
                       />
                       );
                     })()}
@@ -1721,10 +2159,14 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                             plan={schedulePlanFor(action)}
                             busy={busy}
                             shiftLabel={(code) => shiftTemplateName(code)}
+                            employeeNames={employeeNames}
                             onConfirm={() =>
                               void runSchedulePlan(activeSession?.id ?? message.id, message.id)
                             }
                             onCancel={() => cancelSchedulePlan(activeSession?.id ?? message.id, message.id)}
+                            onRegenerate={() =>
+                              void regenerateSchedulePlan(activeSession?.id ?? message.id, message.id)
+                            }
                           />
                         );
                       }
@@ -1771,7 +2213,7 @@ export function AiAssistantView({ onOpenSettings }: AiAssistantViewProps) {
                 </span>
                 <div className="rounded-2xl border border-slate-200 bg-[#F4F7FB] px-3.5 py-2.5 text-xs text-slate-600 inline-flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C69214]" />
-                  Asisten sedang menyusun jawaban…
+                  {busyLabel ?? 'Asisten sedang menyusun jawaban…'}
                 </div>
               </div>
             )}

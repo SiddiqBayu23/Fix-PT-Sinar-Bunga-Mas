@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAiSchedulePrompt,
+  buildFairSchedulePlan,
   buildSchedulePlan,
   collectApprovedLeaveDates,
   detectScheduleIntent,
+  evaluateScheduleFairness,
+  finalizeAiSchedulePlan,
   listDates,
+  parseAiScheduleReply,
   resolveDateRange,
+  selectPlanningShifts,
   type SchedulePlanEmployee,
 } from './schedulePlanner';
 import { extractScheduleBlocks } from './aiActions';
@@ -242,4 +248,130 @@ test('buildSchedulePlan: jadwal yang bentrok dilewati, bukan ditimpa', () => {
   assert.equal(sama.assignments, 3);
   assert.equal(sama.conflicts.length, 0);
   assert.equal(sama.alreadyScheduled, 1);
+});
+
+test('resolveDateRange mendukung N minggu & selectPlanningShifts memisahkan SECURITY24', () => {
+  assert.deepEqual(resolveDateRange('jadwal 2 minggu', '2026-12-14'), {
+    startDate: '2026-12-14',
+    endDate: '2026-12-27',
+  });
+  assert.deepEqual(
+    selectPlanningShifts(['SECURITY24', 'PAGI', 'SIANG', 'MALAM'], 'buatkan jadwal adil'),
+    ['PAGI', 'SIANG', 'MALAM']
+  );
+  assert.deepEqual(
+    selectPlanningShifts(['SECURITY24', 'PAGI', 'SIANG', 'MALAM'], 'pakai shift 24 jam'),
+    ['PAGI', 'SIANG', 'MALAM', 'SECURITY24']
+  );
+});
+
+test('buildFairSchedulePlan menghindari transisi Malam->Pagi dan menyeimbangkan riwayat', () => {
+  const history = [
+    { uid: 'u1', date: '2026-12-10', shiftCode: 'MALAM' },
+    { uid: 'u1', date: '2026-12-11', shiftCode: 'MALAM' },
+    { uid: 'u1', date: '2026-12-12', shiftCode: 'MALAM' },
+    { uid: 'u1', date: '2026-12-13', shiftCode: 'MALAM' },
+  ];
+  const plan = buildFairSchedulePlan({
+    employees: EMPLOYEES,
+    division: 'Security',
+    shifts: ['PAGI', 'SIANG', 'MALAM'],
+    startDate: '2026-12-14',
+    endDate: '2026-12-19',
+    existingSchedules: history,
+  });
+  assert.equal(plan.fairness?.clopeningTotal, 0, 'tidak ada Malam langsung diikuti Pagi');
+  // u1 baru 4x MALAM -> hari pertama tidak langsung dapat PAGI (clopening) dan lebih sedikit MALAM
+  const u1FirstDay = plan.entries.find(
+    (e) => e.date === '2026-12-14' && e.primaryUids.includes('u1')
+  );
+  assert.notEqual(u1FirstDay?.shiftCode, 'PAGI');
+});
+
+test('AI schedule pipeline: prompt -> parse -> validasi & perbaikan tanggal terlewat', () => {
+  const payload = buildAiSchedulePrompt({
+    employees: EMPLOYEES,
+    division: 'Security',
+    shifts: [
+      { code: 'PAGI', name: 'Shift Pagi', startTime: '07:00', endTime: '15:00' },
+      { code: 'SIANG', name: 'Shift Siang', startTime: '15:00', endTime: '23:00' },
+      { code: 'MALAM', name: 'Shift Malam', startTime: '23:00', endTime: '07:00' },
+    ],
+    startDate: '2026-12-14',
+    endDate: '2026-12-16',
+    leaveDatesByUid: { u2: ['2026-12-14'] },
+    userInstruction: 'jangan malam terus',
+  });
+  assert.match(payload.user, /jangan malam terus/);
+  assert.match(payload.user, /WAJIB dilewati/);
+
+  // Simulasi balasan AI yang hanya mengisi 2 hari dan coba menjadwalkan u2 saat cuti + dobel
+  const aiReply = [
+    'Rotasi dibuat maju agar tidak ada transisi Malam ke Pagi.',
+    '```json',
+    JSON.stringify({
+      action: 'ai_schedule_plan',
+      division: 'Security',
+      startDate: '2026-12-14',
+      endDate: '2026-12-16',
+      reasoning: 'Rotasi merata Pagi -> Siang -> Malam.',
+      assignments: [
+        { date: '2026-12-14', shiftCode: 'PAGI', employees: ['E1', 'E2'] },
+        { date: '2026-12-14', shiftCode: 'SIANG', employees: ['E3'] },
+        { date: '2026-12-15', shiftCode: 'SIANG', employees: ['E1'] },
+        { date: '2026-12-15', shiftCode: 'MALAM', employees: ['E2', 'E3'] },
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  const parsed = parseAiScheduleReply(aiReply);
+  assert.ok(parsed);
+  const finalized = finalizeAiSchedulePlan({
+    parsed,
+    aliasToUid: payload.aliasToUid,
+    model: 'deepseek-test',
+    employees: EMPLOYEES,
+    division: 'Security',
+    shifts: payload.effectiveShifts,
+    startDate: '2026-12-14',
+    endDate: '2026-12-16',
+    leaveDatesByUid: { u2: ['2026-12-14'] },
+  });
+
+  assert.equal(finalized.source, 'ai_repaired', 'tanggal 2026-12-16 terlewat oleh AI -> dilengkapi sistem');
+  assert.equal(finalized.model, 'deepseek-test');
+  assert.equal(finalized.skipped.length, 1, 'cuti u2 tetap dilewati');
+  assert.equal(finalized.assignments, 8, '3 hari x 3 aktif - 1 cuti');
+  assert.ok(finalized.fairness);
+});
+
+test('evaluateScheduleFairness mengabaikan jeda libur untuk clopening & buildFairSchedulePlan menjaga jadwal lama', () => {
+  // u1 MALAM tgl 10, libur tgl 11..13, lalu PAGI tgl 14 -> bukan Malam->Pagi berturut-turut
+  const fairness = evaluateScheduleFairness(
+    {
+      dates: ['2026-12-14', '2026-12-15', '2026-12-16'],
+      shifts: ['PAGI', 'SIANG', 'MALAM'],
+      entries: [
+        { date: '2026-12-14', shiftCode: 'PAGI', primaryUids: ['u1'] },
+        { date: '2026-12-16', shiftCode: 'PAGI', primaryUids: ['u1'] },
+      ],
+    },
+    EMPLOYEES.slice(0, 1),
+    [{ uid: 'u1', date: '2026-12-10', shiftCode: 'MALAM' }],
+    '2026-12-14'
+  );
+  assert.equal(fairness.clopeningTotal, 0);
+
+  // buildFairSchedulePlan: jadwal yang sudah ada dan sah tidak dimasukkan ulang ke entries
+  const plan = buildFairSchedulePlan({
+    employees: EMPLOYEES.slice(0, 2),
+    division: 'Security',
+    shifts: ['PAGI', 'SIANG'],
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+    existingSchedules: [{ uid: 'u1', date: '2026-12-14', shiftCode: 'PAGI' }],
+  });
+  assert.equal(plan.alreadyScheduled, 1);
+  assert.equal(plan.assignments, 1, 'hanya penugasan baru untuk u2 yang dimasukkan ke entries');
 });

@@ -5,7 +5,7 @@
  * Ubah APP_VERSION setiap kali merilis pembaruan agar penanda versi di halaman
  * Login, Pengaturan, dan footer aplikasi selalu konsisten.
  */
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 /** Tim yang mengembangkan aplikasi ini. */
 export const APP_AUTHOR = 'SBUM IT Division';

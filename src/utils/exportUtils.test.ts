@@ -24,6 +24,8 @@ import {
   buildPayrollRecapExcel,
   buildSchedulesExcel,
   buildShiftSwapsExcel,
+  csvCell,
+  neutralizeSpreadsheetFormula,
   type FullExportDataset,
 } from './exportUtils';
 import {
@@ -436,17 +438,6 @@ test('every Excel export escapes XML entities and strips illegal control charact
   assert.ok(xml.includes('😀'), 'Emoji valid tidak boleh ikut terbuang');
 });
 
-test('buildFullJsonExport memuat seluruh tabel, ringkasan payroll, dan bukti transfer', () => {
-  const parsed = JSON.parse(buildFullJsonExport(sampleDataset));
-  assert.equal(parsed.totals.employees, sampleEmployees.length);
-  assert.equal(parsed.totals.attendance, sampleAttendance.length);
-  assert.equal(parsed.totals.payrollPayouts, sampleDataset.payrollPayouts.length);
-  assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
-  assert.equal(parsed.data.payrollPayouts[0].transferRef, 'FULL-1');
-  assert.equal('qrCheckpoints' in parsed.totals, false);
-  assert.equal('pin' in parsed.data.employees[0], false);
-});
-
 test('buildExcelWorkbookXml generates valid 8-sheet SpreadsheetML workbook without QR sheet', () => {
   const xml = buildExcelWorkbookXml(sampleDataset);
   assert.ok(xml.includes('<?mso-application progid="Excel.Sheet"?>'));
@@ -523,4 +514,24 @@ test('buildInvoiceExcel emits INV IMUN, INV PAYROLL, and Saltab BPJS worksheets'
     summaryWithExtras.subtotalTagihan,
     summaryWithExtras.subtotalBiayaTenagaKerja + 500_000
   );
+});
+
+test('buildFullJsonExport memuat seluruh tabel, ringkasan payroll, dan bukti transfer', () => {
+  const parsed = JSON.parse(buildFullJsonExport(sampleDataset));
+  assert.equal(parsed.totals.employees, sampleEmployees.length);
+  assert.equal(parsed.totals.attendance, sampleAttendance.length);
+  assert.equal(parsed.totals.payrollPayouts, sampleDataset.payrollPayouts.length);
+  assert.equal(parsed.data.payrollSummary.length, sampleEmployees.length);
+  assert.equal(parsed.data.payrollPayouts[0].transferRef, 'FULL-1');
+  assert.equal('qrCheckpoints' in parsed.totals, false);
+  assert.equal('pin' in parsed.data.employees[0], false);
+});
+
+test('neutralizeSpreadsheetFormula & csvCell menetralkan injeksi rumus tapi membiarkan angka negatif', () => {
+  assert.equal(neutralizeSpreadsheetFormula('=HYPERLINK("http://x")'), '\'=HYPERLINK("http://x")');
+  assert.equal(neutralizeSpreadsheetFormula('+cmd|calc'), '\'+cmd|calc');
+  assert.equal(neutralizeSpreadsheetFormula('@SUM(A1:A2)'), '\'@SUM(A1:A2)');
+  assert.equal(neutralizeSpreadsheetFormula('-1+1'), '\'-1+1');
+  assert.equal(neutralizeSpreadsheetFormula('-15000'), '-15000');
+  assert.equal(csvCell('=1+1'), '\'=1+1');
 });

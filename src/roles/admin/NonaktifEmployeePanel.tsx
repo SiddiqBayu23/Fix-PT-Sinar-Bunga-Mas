@@ -134,6 +134,7 @@ export function NonaktifEmployeePanel({
       mergedSettings,
       userPayrollConfigs,
       periodIncomes,
+      leaves,
     ]
   );
 

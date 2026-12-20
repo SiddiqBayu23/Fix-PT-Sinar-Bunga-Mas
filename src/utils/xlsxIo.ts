@@ -6,6 +6,8 @@
  * membengkak untuk fitur yang jarang dipakai.
  */
 
+import { neutralizeSpreadsheetFormula } from './exportUtils';
+
 export interface SpreadsheetSheet {
   name: string;
   rows: Array<Array<string | number>>;
@@ -72,7 +74,10 @@ export async function downloadSpreadsheet(filename: string, sheets: SpreadsheetS
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   for (const sheet of sheets) {
-    const worksheet = XLSX.utils.aoa_to_sheet(sheet.rows);
+    const safeRows = sheet.rows.map((row) =>
+      row.map((cell) => (typeof cell === 'string' ? neutralizeSpreadsheetFormula(cell) : cell))
+    );
+    const worksheet = XLSX.utils.aoa_to_sheet(safeRows);
     const widths = (sheet.rows[0] ?? []).map((cell) => ({
       wch: Math.min(48, Math.max(12, String(cell ?? '').length + 4)),
     }));

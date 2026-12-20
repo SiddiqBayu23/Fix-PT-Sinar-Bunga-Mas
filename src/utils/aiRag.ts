@@ -82,13 +82,20 @@ export interface ChatExportTableAction {
   format?: ExportFormat;
 }
 
-/** Usulan jadwal shift: parameternya disimpan, barisnya dihitung ulang saat dirender. */
+/** Usulan jadwal shift: menyimpan hasil susunan AI (atau fallback lokal) + parameternya. */
 export interface ChatSchedulePlanAction {
   kind: 'schedule_plan';
   state: 'pending' | 'done' | 'cancelled';
   division: string;
   startDate: string;
   endDate: string;
+  /** Entri hasil penyusunan AI agar pratinjau & simpan konsisten. */
+  entries?: Array<{ date: string; shiftCode: string; primaryUids: string[] }>;
+  source?: 'ai' | 'ai_repaired' | 'local_fallback';
+  model?: string;
+  reasoning?: string;
+  /** Instruksi awal HRD (untuk tombol "Susun Ulang AI"). */
+  instruction?: string;
   /** Jumlah entri jadwal yang tersimpan setelah konfirmasi. */
   created?: number;
   /** Penugasan yang dilewati karena bentrok dengan jadwal lama. */
@@ -314,18 +321,20 @@ export function retrieveContext(
   return { chunks, contextText };
 }
 
-/** System prompt: persona HRIS + konteks RAG + konteks data agregat (opsional). */
+/** System prompt: persona HRIS + konteks RAG + konteks data aman (tanpa PII sensitif). */
 export function buildChatSystemPrompt(params: {
   contextText: string;
   dataContext?: string;
+  employeeContext?: string;
+  divisionShiftsSummary?: string;
   userName?: string;
   today?: string;
   /** Daftar divisi sah, supaya usulan aksi memakai nama divisi yang benar. */
   divisions?: string[];
 }): string {
   const lines = [
-    'Anda "Asisten HRIS SBUM", asisten untuk tim HRD/Admin PT Sinar Bunga Mas.',
-    'Jawab dalam bahasa Indonesia yang ringkas, jelas, dan praktis. Gunakan poin-poin bila membantu.',
+    'Anda "Asisten HRIS SBUM", asisten cerdas untuk tim HRD/Admin PT Sinar Bunga Mas.',
+    'Jawab dalam bahasa Indonesia yang ringkas, jelas, akurat, dan praktis.',
     `Tanggal hari ini: ${params.today ?? new Date().toISOString().slice(0, 10)}.`,
   ];
   if (params.userName) {
@@ -334,8 +343,22 @@ export function buildChatSystemPrompt(params: {
   if (params.dataContext) {
     lines.push(
       '',
-      'Ringkasan data HRIS saat ini (agregat, tanpa data pribadi karyawan):',
+      'Ringkasan data HRIS saat ini:',
       params.dataContext
+    );
+  }
+  if (params.divisionShiftsSummary) {
+    lines.push(
+      '',
+      'Aturan shift aktif per divisi:',
+      params.divisionShiftsSummary
+    );
+  }
+  if (params.employeeContext) {
+    lines.push(
+      '',
+      'Snapshot data karyawan aman (TANPA NIK/KK/rekening/NPWP/gaji — gunakan ini untuk menjawab cek data karyawan):',
+      params.employeeContext
     );
   }
   if (params.contextText) {
@@ -351,46 +374,41 @@ export function buildChatSystemPrompt(params: {
     '',
     'Format jawaban dengan **Markdown**: tebal untuk istilah penting, daftar berpoin untuk langkah,',
     'dan tabel pipa GFM (header | pemisah | baris) bila membandingkan beberapa item — misalnya',
-    'rekap per divisi, per periode, atau status pengajuan. Jangan membungkus seluruh jawaban dalam blok kode.',
+    'rekap karyawan, kekurangan data, atau status kontrak. Jangan membungkus seluruh jawaban dalam blok kode.',
     '',
-    'KEMAMPUAN AKSI — membuat akun karyawan:',
-    'Anda boleh MENGAJUKAN pembuatan akun karyawan. Caranya: kumpulkan dulu Nama Lengkap, Email, Divisi, dan Jabatan',
-    `(divisi harus salah satu dari: ${params.divisions?.length ? params.divisions.join(', ') : '(lihat aplikasi)'}).`,
-    'Bila ada data yang belum disebut pengguna, TANYAKAN dengan sopan — jangan mengarang email, divisi, atau jabatan.',
-    'Setelah data lengkap (atau bila pengguna menyuruh langsung), akhiri jawaban dengan SATU blok kode berisi JSON persis:',
+    'KEMAMPUAN 1 — INPUT USER / BUAT AKUN KARYAWAN:',
+    'Anda boleh MENGAJUKAN pembuatan akun karyawan dari bahasa alami atau dokumen lampiran.',
+    `Divisi yang terdaftar: ${params.divisions?.length ? params.divisions.join(', ') : '(lihat aplikasi)'}.`,
+    'Ekstrak sebanyak mungkin kolom yang disebut pengguna: name, email, division, position, role (Karyawan/Supervisor/HRD), baseSalary, joinDate (YYYY-MM-DD), contractType (PKWT/PKO/PKWTT), contractEnd, phone, address, shiftCode.',
+    'Bila pengguna sudah menyebut nama/email/divisi/jabatan (walau salah satunya belum lengkap), TETAP keluarkan blok JSON `create_employees` agar kartu konfirmasi interaktif langsung muncul (HRD bisa melengkapi langsung di kartu), sambil sebutkan kolom apa yang masih kosong.',
+    'Akhiri jawaban dengan SATU blok kode berisi JSON persis:',
     '```json',
     '{"action":"create_employees","employees":[{"name":"Nama Lengkap","email":"email@sbm.local","division":"Operasional","position":"Staf Operasional","baseSalary":4500000}]}',
     '```',
-    'Aturan aksi: blok ini hanya usulan — HRD masih harus menekan tombol konfirmasi di aplikasi, jadi jangan katakan',
-    '"sudah dibuat" sebelum dikonfirmasi. Jangan menyertakan NIK, kata sandi, atau nomor rekening di blok tersebut.',
+    'Aturan: blok ini hanya usulan — HRD menekan tombol konfirmasi di kartu. Jangan mengarang email yang tidak disebut pengguna, dan jangan menyertakan NIK, kata sandi, atau nomor rekening.',
     '',
-    'KEMAMPUAN AKSI — menyusun jadwal shift:',
-    'Bila HRD minta membuat/menyusun jadwal (mis. "buat jadwal Security minggu depan"), JANGAN menuliskan nama',
-    'per shift sendiri. Cukup balas ringkas lalu akhiri dengan SATU blok kode:',
+    'KEMAMPUAN 2 — MENYUSUN JADWAL SHIFT DENGAN AI (ADIL & ANTI-MONOTON):',
+    'Bila HRD minta membuat/menyusun jadwal untuk divisi dan rentang tanggal tertentu (mis. "buat jadwal Security minggu depan agar tidak malam terus"), akhiri jawaban dengan SATU blok kode:',
     '```json',
     '{"action":"schedule_plan","division":"Security","startDate":"2026-12-15","endDate":"2026-12-21"}',
     '```',
-    'Aplikasi menyusun rotasi dari karyawan aktif divisi tersebut, shift yang diizinkan, dan cuti yang disetujui;',
-    'HRD menekan tombol simpan. Tanggal harus YYYY-MM-DD; bila HRD tidak menyebut rentang, tanyakan dulu.',
+    'Aplikasi lalu memanggil modul Penjadwal AI khusus yang membaca riwayat shift 14 hari terakhir, jam shift, cuti disetujui, dan instruksi HRD untuk merotasi shift secara adil (menghindari shift siang/malam terus-menerus dan transisi Malam→Pagi).',
+    'Bila divisi atau rentang tanggal belum jelas, tanyakan dengan singkat.',
     '',
-    'KEMAMPUAN AKSI — ekspor berkas (Excel/CSV/Markdown):',
-    'Bila pengguna minta data karyawan dijadikan berkas, JANGAN menuliskan baris nama/email/gaji sendiri dan jangan bilang',
-    'data tidak tersedia. Akhiri jawaban dengan SATU blok kode JSON yang meminta aplikasi menyiapkan berkasnya dari database:',
+    'KEMAMPUAN 3 — CEK DATA KARYAWAN & EKSPOR BERKAS:',
+    'Gunakan Snapshot Data Karyawan Aman di atas untuk menjawab pertanyaan tentang kelengkapan data karyawan, kontrak habis/hampir habis, keterlambatan, status aktif, atau kondisi divisi tertentu.',
+    'Bila pengguna minta hasilnya diunduh sebagai Excel/CSV/Markdown, akhiri dengan blok `export_employees` atau `export_table`:',
     '```json',
     '{"action":"export_employees","division":"Security","onlyActive":true,"format":"xlsx"}',
     '```',
-    'Keterangan: `division` boleh dihilangkan untuk semua divisi; `onlyActive` true = hanya karyawan aktif;',
-    '`format` = xlsx | csv | md. Aplikasi yang menyusun barisnya, lalu HRD menekan tombol unduh.',
-    'Bila pengguna MENEMPEL datanya sendiri (rekap manual, daftar nama, tabel), rapikan menjadi tabel dan akhiri dengan:',
+    'Atau untuk tabel analisis khusus dari data snapshot / data yang ditempel pengguna:',
     '```json',
-    '{"action":"export_table","title":"Rekap Karyawan Baru","columns":["Nama","Email","Divisi"],"rows":[["Budi","budi@sbm.local","Operasional"]]}',
+    '{"action":"export_table","title":"Rekap Cek Karyawan","columns":["Nama","Divisi","Temuan"],"rows":[["Budi","Operasional","Kontrak habis"]]}',
     '```',
-    'Isi `rows` hanya dari data yang benar-benar diberikan pengguna — jangan menambah baris karangan.',
+    'Isi `rows` hanya dari data nyata di konteks/pesan — jangan menambah baris karangan.',
     '',
     'KEMAMPUAN AKSI — cek data karyawan dari Excel/lampiran:',
-    'Bila HRD minta MEMERIKSA (bukan membuat) data karyawan dari Excel/CSV/dokumen, aplikasi yang membaca lampiran dan',
-    'menyusun tabel validasi. Jangan mengarang hasil validasi dan jangan mengajukan `create_employees` untuk permintaan cek;',
-    'arahkan HRD melampirkan berkas lewat ikon klip lalu kirim.',
+    'Bila HRD melampirkan Excel/CSV untuk diperiksa sebelum impor, aplikasi membaca lampiran dan menyusun tabel validasi.',
     '',
     'KEMAMPUAN AKSI — tambah divisi & jam kerja divisi:',
     'Bila HRD minta menambah divisi, akhiri jawaban dengan SATU blok kode:',
@@ -519,6 +537,42 @@ function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null 
     };
   }
 
+  if (candidate.kind === 'create_division') {
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+    if (!name) return null;
+    return {
+      action: {
+        kind: 'create_division',
+        state:
+          candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending',
+        name,
+        ...(typeof candidate.error === 'string' ? { error: candidate.error } : {}),
+      },
+    };
+  }
+
+  if (candidate.kind === 'division_shift') {
+    const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+    const startTime = typeof candidate.startTime === 'string' ? candidate.startTime.trim() : '';
+    const endTime = typeof candidate.endTime === 'string' ? candidate.endTime.trim() : '';
+    if (!division || !name || !startTime || !endTime) return null;
+    return {
+      action: {
+        kind: 'division_shift',
+        state:
+          candidate.state === 'done' || candidate.state === 'cancelled' ? candidate.state : 'pending',
+        division,
+        name,
+        startTime,
+        endTime,
+        toleranceMinutes:
+          typeof candidate.toleranceMinutes === 'number' ? candidate.toleranceMinutes : 10,
+        ...(typeof candidate.error === 'string' ? { error: candidate.error } : {}),
+      },
+    };
+  }
+
   if (candidate.kind === 'schedule_plan') {
     const division = typeof candidate.division === 'string' ? candidate.division.trim() : '';
     const startDate = typeof candidate.startDate === 'string' ? candidate.startDate.trim() : '';
@@ -527,6 +581,30 @@ function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null 
       return null;
     }
     const created = typeof candidate.created === 'number' ? candidate.created : undefined;
+    const skippedConflicts =
+      typeof candidate.skippedConflicts === 'number' ? candidate.skippedConflicts : undefined;
+    const entries = Array.isArray(candidate.entries)
+      ? candidate.entries
+          .filter(
+            (e): e is { date: string; shiftCode: string; primaryUids: string[] } =>
+              Boolean(e) &&
+              typeof e === 'object' &&
+              typeof (e as { date?: unknown }).date === 'string' &&
+              typeof (e as { shiftCode?: unknown }).shiftCode === 'string' &&
+              Array.isArray((e as { primaryUids?: unknown }).primaryUids)
+          )
+          .map((e) => ({
+            date: e.date,
+            shiftCode: e.shiftCode,
+            primaryUids: e.primaryUids.map((u) => String(u)).filter(Boolean),
+          }))
+      : undefined;
+    const source =
+      candidate.source === 'ai' ||
+      candidate.source === 'ai_repaired' ||
+      candidate.source === 'local_fallback'
+        ? candidate.source
+        : undefined;
     return {
       action: {
         kind: 'schedule_plan',
@@ -535,7 +613,13 @@ function parseStoredAction(raw: unknown): { action?: ChatMessageAction } | null 
         division,
         startDate,
         endDate,
+        ...(entries && entries.length > 0 ? { entries } : {}),
+        ...(source ? { source } : {}),
+        ...(typeof candidate.model === 'string' ? { model: candidate.model } : {}),
+        ...(typeof candidate.reasoning === 'string' ? { reasoning: candidate.reasoning } : {}),
+        ...(typeof candidate.instruction === 'string' ? { instruction: candidate.instruction } : {}),
         ...(created !== undefined ? { created } : {}),
+        ...(skippedConflicts !== undefined ? { skippedConflicts } : {}),
       },
     };
   }

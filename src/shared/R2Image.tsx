@@ -8,14 +8,25 @@ import { fetchR2ObjectBlobUrl, fetchR2ThumbnailBlobUrl, isR2ObjectKey } from '..
  * `thumbnail: true` meminta varian ≤24 KB (sisi 192 px) untuk elemen kecil;
  * record lama tanpa thumbnail otomatis memakai foto penuh.
  */
+const SAFE_DATA_IMAGE_URL = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+/** Tolak skema berbahaya (javascript:, data:text/html, vbscript:, dll.). */
+export function isSafeMediaUrl(value: string | undefined | null): boolean {
+  const clean = typeof value === 'string' ? value.trim() : '';
+  if (!clean) return false;
+  if (clean.startsWith('blob:') || /^https:\/\//i.test(clean)) return true;
+  return SAFE_DATA_IMAGE_URL.test(clean);
+}
+
 export function useR2MediaUrl(
   src: string | undefined | null,
   thumbnail = false
 ): string | undefined {
   const clean = typeof src === 'string' ? src.trim() : '';
   const isR2 = isR2ObjectKey(clean);
+  const safeDirect = !isR2 && isSafeMediaUrl(clean) ? clean : undefined;
   const [resolvedUrl, setResolvedUrl] = useState<string | undefined>(() =>
-    !clean ? undefined : isR2 ? undefined : clean
+    !clean ? undefined : isR2 ? undefined : safeDirect
   );
 
   useEffect(() => {
@@ -24,7 +35,7 @@ export function useR2MediaUrl(
       return;
     }
     if (!isR2) {
-      setResolvedUrl(clean);
+      setResolvedUrl(isSafeMediaUrl(clean) ? clean : undefined);
       return;
     }
     let cancelled = false;

@@ -566,6 +566,7 @@ export function AdminPayrollPanel({
     payrollSettings,
     userPayrollConfigs,
     periodIncomes,
+    leaves,
     payoutByUid,
   ]);
 

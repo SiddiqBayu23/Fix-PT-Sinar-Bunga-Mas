@@ -55,6 +55,7 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
     payslipComponents,
     payrollSettings,
     userPayrollConfigs,
+    employeeContracts,
     wibNow,
     migrateExistingMediaToStorage,
   } = useHris();
@@ -288,7 +289,11 @@ export function ExportAllPanel({ scope, onExportDone }: ExportAllPanelProps) {
       icon: <Users className="w-4 h-4 text-[#0B2453]" />,
       onExport: () => {
         const file = `${prefix}-karyawan-${wibNow.isoDate}.xls`;
-        downloadTextFile(file, buildEmployeesExcel(dataset.employees), EXCEL_MIME);
+        downloadTextFile(
+          file,
+          buildEmployeesExcel(dataset.employees, undefined, undefined, employeeContracts),
+          EXCEL_MIME
+        );
         notify(`Excel Data Karyawan diunduh (${file}).`);
       },
     },

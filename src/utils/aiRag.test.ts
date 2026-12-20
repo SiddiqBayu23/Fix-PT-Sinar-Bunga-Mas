@@ -111,16 +111,20 @@ test('retrieveContext menyusun konteks berlabel dan bisa mengecualikan sesi akti
   assert.equal(none.contextText, '');
 });
 
-test('buildChatSystemPrompt memuat konteks RAG, data agregat, dan aturan PII', () => {
+test('buildChatSystemPrompt memuat konteks RAG, data agregat, snapshot karyawan, dan aturan PII', () => {
   const prompt = buildChatSystemPrompt({
     contextText: '[1] (2026-12-01 · Sesi lama) HRD: rekap terlambat',
     dataContext: 'Total karyawan terdaftar: 50.',
+    employeeContext: '- Budi | Security | Aktif | Cek: Lengkap',
+    divisionShiftsSummary: '- Security: PAGI, SIANG, MALAM',
     userName: 'Bagus Prakoso',
     today: '2026-12-13',
   });
   assert.match(prompt, /Asisten HRIS SBUM/);
   assert.match(prompt, /2026-12-13/);
   assert.match(prompt, /Total karyawan terdaftar: 50\./);
+  assert.match(prompt, /Snapshot data karyawan aman/);
+  assert.match(prompt, /Aturan shift aktif per divisi/);
   assert.match(prompt, /Konteks dari histori percakapan lama/);
   assert.match(prompt, /rekap terlambat/);
   assert.match(prompt, /NIK/);
@@ -128,6 +132,55 @@ test('buildChatSystemPrompt memuat konteks RAG, data agregat, dan aturan PII', (
 
   const withoutContext = buildChatSystemPrompt({ contextText: '' });
   assert.match(withoutContext, /Tidak ada potongan histori lama/);
+});
+
+test('schedule_plan AI entries, reasoning, dan admin actions ikut tersimpan dan dimuat ulang', () => {
+  const store = memStore();
+  const session = createChatSession('Jadwal AI Security');
+  saveChatSessions(
+    [
+      {
+        ...session,
+        messages: [
+          {
+            id: 'm-sched',
+            role: 'assistant',
+            content: 'Jadwal siap.',
+            createdAt: session.createdAt,
+            action: {
+              kind: 'schedule_plan',
+              state: 'pending',
+              division: 'Security',
+              startDate: '2026-12-21',
+              endDate: '2026-12-22',
+              source: 'ai',
+              model: 'deepseek-test',
+              reasoning: 'Rotasi merata Pagi ke Siang.',
+              entries: [{ date: '2026-12-21', shiftCode: 'PAGI', primaryUids: ['u1'] }],
+            },
+          },
+          {
+            id: 'm-div',
+            role: 'assistant',
+            content: 'Tambah divisi.',
+            createdAt: session.createdAt,
+            action: { kind: 'create_division', state: 'pending', name: 'Marketing' },
+          },
+        ],
+      },
+    ],
+    store
+  );
+  const loaded = loadChatSessions(store);
+  assert.equal(loaded.length, 1);
+  const sched = loaded[0].messages[0].action;
+  assert.equal(sched?.kind, 'schedule_plan');
+  if (sched?.kind === 'schedule_plan') {
+    assert.equal(sched.source, 'ai');
+    assert.equal(sched.model, 'deepseek-test');
+    assert.equal(sched.entries?.length, 1);
+  }
+  assert.equal(loaded[0].messages[1].action?.kind, 'create_division');
 });
 
 test('buildSessionTitle memotong judul panjang', () => {

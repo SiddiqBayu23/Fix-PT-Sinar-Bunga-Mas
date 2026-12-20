@@ -13,6 +13,7 @@
  */
 
 import { rowsToMarkdownTable } from './documentToMarkdown';
+import { neutralizeSpreadsheetFormula } from './exportUtils';
 
 export type ExportFormat = 'xlsx' | 'csv' | 'md';
 
@@ -157,7 +158,7 @@ export function normalizeCustomTable(raw: {
 function csvCell(value: string): string {
   // Baris baru di dalam sel dirapatkan jadi spasi supaya baris CSV tetap utuh
   // saat dibuka di Excel atau dipecah per baris oleh skrip lain.
-  const text = String(value ?? '').replace(/\r?\n/g, ' ');
+  const text = neutralizeSpreadsheetFormula(String(value ?? '').replace(/\r?\n/g, ' '));
   return /[";]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

@@ -219,18 +219,19 @@ export function detectDivisionShiftIntent(
 
 /**
  * Permintaan memeriksa data karyawan dari lampiran (Excel/CSV/PDF), bukan
- * membuat akun. Contoh: "cek input data user menggunakan excel".
+ * membuat akun dan bukan cek data karyawan di database HRIS.
+ * Contoh: "cek input data user menggunakan excel".
  */
-export function detectEmployeeDataCheckIntent(text: string): boolean {
+export function detectEmployeeDataCheckIntent(text: string, hasAttachments = false): boolean {
   const source = (text ?? '').toLowerCase();
   if (!source.trim()) return false;
-  const check = /\b(cek|periksa|validasi|validasi|audit|tinjau|review|verifikasi)\b/.test(source);
-  const data =
-    /\b(excel|xlsx|csv|berkas|file|dokumen|lampiran|import|impor|data karyawan|input data|data user)\b/.test(
-      source
-    );
+  const check = /\b(cek|periksa|validasi|audit|tinjau|review|verifikasi)\b/.test(source);
+  const fileMention = /\b(excel|xlsx|csv|berkas|file|dokumen|lampiran|import|impor)\b/.test(source);
+  const dataMention = /\b(data karyawan|input data|data user|karyawan|pegawai|user)\b/.test(source);
   const create = /\b(tambah(?:kan)?|buat(?:kan)?|daftar(?:kan)?|bikin)\b/.test(source);
-  return check && data && !create;
+  if (!check || create) return false;
+  if (hasAttachments) return fileMention || dataMention;
+  return fileMention;
 }
 
 /** Permintaan cek 26 hari kerja / target hari kerja per periode. */

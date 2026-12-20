@@ -72,8 +72,8 @@ function formFromTemplate(template: ContractTemplate): TemplateFormState {
 
 /**
  * Panel HRD untuk membuat template PKO/PKWT/PKWTT dan menyebarkannya ke
- * banyak karyawan sekaligus. Kontrak yang sudah ditandatangani dilewati agar
- * tanda tangan lama tidak hilang tanpa persetujuan.
+ * banyak karyawan sekaligus. Kontrak yang dokumen bertanda tangannya sudah
+ * diunggah dilewati agar hasil pindaian lama tidak hilang tanpa persetujuan.
  */
 export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplatePanelProps) {
   const {
@@ -208,9 +208,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
     () =>
       filteredDistributionEmployees
         .filter(
-          (emp) =>
-            overwriteSigned ||
-            (!employeeContracts[emp.uid]?.signedAt && !emp.contractSigned)
+          (emp) => overwriteSigned || !employeeContracts[emp.uid]?.signedScanUrl
         )
         .map((emp) => emp.uid),
     [filteredDistributionEmployees, employeeContracts, overwriteSigned]
@@ -239,7 +237,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
       }
       onShowToast(
         `Template “${distributing.title}” disebarkan ke ${res.assigned} karyawan.${
-          res.reset > 0 ? ` ${res.reset} tanda tangan lama direset.` : ''
+          res.reset > 0 ? ` ${res.reset} dokumen bertanda tangan lama dihapus.` : ''
         }${res.skipped > 0 ? ` ${res.skipped} karyawan dilewati.` : ''}`
       );
       setDistributing(null);
@@ -263,7 +261,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Buat isi perjanjian sekali, lalu sebarkan ke karyawan yang dipilih. Karyawan
-                menandatangani dengan coretan setelah menekan tombol setuju.
+                mengunduh PDF, menandatangani basah + materai, lalu mengunggah hasil pindaian.
               </p>
             </div>
           </div>
@@ -625,7 +623,8 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                   Sebarkan “{distributing.title}”
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Pilih karyawan penerima. Kontrak yang sudah TTD otomatis dilewati.
+                  Pilih karyawan penerima. Kontrak yang dokumen bertanda tangannya sudah diunggah
+                  otomatis dilewati.
                 </p>
               </div>
               <button
@@ -660,7 +659,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                 }
                 className="h-10 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-[#0B2453] cursor-pointer whitespace-nowrap"
               >
-                Pilih semua yang belum TTD
+                Pilih semua yang belum unggah dokumen
               </button>
             </div>
 
@@ -672,7 +671,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
               ) : (
                 filteredDistributionEmployees.map((emp) => {
                   const doc = employeeContracts[emp.uid];
-                  const signed = Boolean(doc?.signedAt) || emp.contractSigned;
+                  const signed = Boolean(doc?.signedScanUrl);
                   const hasDoc = Boolean(doc);
                   return (
                     <label
@@ -703,12 +702,12 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                           overwriteSigned ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-amber-700">
                               <AlertTriangle className="w-3 h-3" />
-                              TTD akan direset
+                              Dokumen akan dihapus
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700">
                               <CheckCircle2 className="w-3 h-3" />
-                              Sudah TTD
+                              Dokumen sudah diunggah
                             </span>
                           )
                         ) : hasDoc ? (
@@ -730,8 +729,9 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Menyebarkan template akan mengganti isi kontrak karyawan yang belum TTD. Kontrak
-                  yang sudah ditandatangani tidak diubah kecuali opsi di bawah dicentang.
+                  Menyebarkan template akan mengganti isi kontrak karyawan yang dokumennya belum
+                  diunggah. Kontrak yang dokumennya sudah diunggah tidak diubah kecuali opsi di
+                  bawah dicentang.
                 </span>
               </div>
               <label className="flex items-start gap-2 font-bold cursor-pointer">
@@ -744,7 +744,7 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                       setSelectedUids((prev) =>
                         prev.filter((uid) => {
                           const emp = employees.find((item) => item.uid === uid);
-                          return Boolean(emp) && !employeeContracts[uid]?.signedAt && !emp?.contractSigned;
+                          return Boolean(emp) && !employeeContracts[uid]?.signedScanUrl;
                         })
                       );
                     }
@@ -752,8 +752,8 @@ export function AdminContractTemplatePanel({ onShowToast }: AdminContractTemplat
                   className="mt-0.5 h-4 w-4 accent-[#0B2453]"
                 />
                 <span>
-                  Timpa kontrak yang sudah TTD dan reset tanda tangan/persetujuan lamanya agar
-                  karyawan menandatangani template baru.
+                  Timpa kontrak yang dokumennya sudah diunggah dan hapus hasil pindaian lamanya
+                  agar dokumen template baru dapat diunggah.
                 </span>
               </label>
             </div>

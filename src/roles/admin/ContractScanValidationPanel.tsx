@@ -157,8 +157,10 @@ export function ContractScanValidationPanel({
                 Validasi Kontrak Bertanda Tangan
               </h2>
               <p className="text-xs text-slate-500">
-                Periksa hasil pindaian PKO/PKWT/PKWTT yang diunggah karyawan. Validasi HRD
-                menandai berkas legal sudah benar dan tersimpan di Cloudflare R2.
+                Periksa hasil pindaian PKO/PKWT/PKWTT yang diunggah karyawan. Pastikan
+                <strong> tanda tangan basah Pihak Kedua</strong> dan{' '}
+                <strong>materai Rp10.000</strong> terlihat jelas sebelum menekan{' '}
+                <strong>Valid</strong>.
               </p>
             </div>
           </div>

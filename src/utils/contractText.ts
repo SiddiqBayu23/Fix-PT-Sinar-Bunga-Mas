@@ -1,4 +1,23 @@
-import type { Employee, EmployeeContractDocument } from '../types/hris';
+import type { ContractScanReviewStatus, Employee, EmployeeContractDocument } from '../types/hris';
+
+/** Status dokumen kontrak bertanda tangan: turunkan dari unggahan bila status belum tercatat. */
+export function contractScanStatusOf(
+  doc?: Pick<EmployeeContractDocument, 'signedScanUrl' | 'signedScanReviewStatus'>
+): ContractScanReviewStatus {
+  if (doc?.signedScanReviewStatus) return doc.signedScanReviewStatus;
+  return doc?.signedScanUrl ? 'Menunggu' : 'Belum';
+}
+
+const CONTRACT_SCAN_STATUS_LABEL: Record<ContractScanReviewStatus, string> = {
+  Belum: 'Belum Unggah',
+  Menunggu: 'Menunggu Verifikasi',
+  Valid: 'Valid',
+  Ditolak: 'Ditolak',
+};
+
+export function contractScanStatusLabel(status: ContractScanReviewStatus): string {
+  return CONTRACT_SCAN_STATUS_LABEL[status];
+}
 
 /**
  * Satu pasal kontrak yang sudah diurai dari format teks `clauses`.
@@ -18,7 +37,7 @@ export interface ParsedContractArticle {
 export const CONTRACT_COMPANY = {
   name: 'PT SINAR BUNGA MAS',
   tagline: 'ONE STOP BUSINESS SERVICES',
-  directorName: 'Reza Dwi Rukmono',
+  directorName: 'Farendra',
   directorTitle: 'Direktur',
   address: 'Kalibata Utara IV No.46 Kalibata, Jakarta Selatan',
 } as const;

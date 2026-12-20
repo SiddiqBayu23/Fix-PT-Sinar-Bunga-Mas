@@ -20,8 +20,9 @@ import {
 } from 'lucide-react';
 import { useHris } from '../../context/HrisContext';
 import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
+import { contractScanStatusLabel, contractScanStatusOf } from '../../utils/contractText';
 import { ImageZoomModal } from '../../shared/ImageZoomModal';
-import { R2Image } from '../../shared/R2Image';
+import { isSafeMediaUrl, R2Image } from '../../shared/R2Image';
 import {
   buildR2ObjectKey,
   deleteFromR2,
@@ -252,6 +253,7 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
     divisionShiftRules,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     updateEmployeeProfile,
     saveEmployeeDocument,
     validateEmployeeDocument,
@@ -643,9 +645,11 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-      } else {
-        // Nilai lama berupa data URL (mis. gambar) — buka langsung.
+      } else if (isSafeMediaUrl(key)) {
+        // Nilai lama berupa data URL gambar / https yang aman — buka langsung.
         window.open(key, '_blank', 'noopener');
+      } else {
+        setAttachmentError('Format tautan lampiran tidak diizinkan.');
       }
     } catch (err) {
       setAttachmentError(friendlyError(err, 'Dokumen tidak bisa dibuka. Coba lagi.'));
@@ -1017,12 +1021,14 @@ export function EmployeeDetailPage({ employee, onBack, onShowToast }: EmployeeDe
                 </span>
                 <span
                   className={`${chip} ${
-                    employee.contractSigned
+                    contractScanStatusOf(employeeContracts[employee.uid]) === 'Valid'
                       ? 'bg-emerald-400/15 border-emerald-300/40 text-emerald-100'
-                      : 'bg-amber-400/15 border-amber-300/40 text-amber-100'
+                      : contractScanStatusOf(employeeContracts[employee.uid]) === 'Ditolak'
+                        ? 'bg-rose-400/15 border-rose-300/40 text-rose-100'
+                        : 'bg-amber-400/15 border-amber-300/40 text-amber-100'
                   }`}
                 >
-                  {employee.contractSigned ? 'TTD Digital' : 'Belum TTD'}
+                  Dokumen: {contractScanStatusLabel(contractScanStatusOf(employeeContracts[employee.uid]))}
                 </span>
               </div>
             </div>

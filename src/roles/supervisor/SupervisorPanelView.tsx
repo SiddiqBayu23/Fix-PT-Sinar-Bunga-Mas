@@ -35,6 +35,7 @@ import { DocumentValidationPanel } from '../admin/DocumentValidationPanel';
 import { EmployeeDetailPage } from '../admin/EmployeeDetailPage';
 import { NewEmployeePage } from '../admin/NewEmployeePage';
 import { ROLE_LABELS, type ApprovalStatus } from '../../types/hris';
+import { contractScanStatusLabel, contractScanStatusOf } from '../../utils/contractText';
 import {
   checkLeaveBackupCoverage,
   formatRupiah,
@@ -143,6 +144,7 @@ export function SupervisorPanelView({
     schedules,
     employeeDocuments,
     employeeDocumentMeta,
+    employeeContracts,
     reviewLeave,
     reviewOvertime,
     reviewShiftSwap,
@@ -576,7 +578,9 @@ export function SupervisorPanelView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredTeamMembers.map((emp) => (
+                  {filteredTeamMembers.map((emp) => {
+                    const contractScanStatus = contractScanStatusOf(employeeContracts[emp.uid]);
+                    return (
                     <tr key={emp.uid} className="hover:bg-slate-50/70 align-middle">
                       <td className="py-3 px-3 font-mono font-bold text-[#0B2453] whitespace-nowrap">
                         {emp.nik}
@@ -637,10 +641,16 @@ export function SupervisorPanelView({
                         <div className="text-[11px] font-bold text-[#0B2453]">{emp.contractType}</div>
                         <div
                           className={`text-[10px] font-semibold ${
-                            emp.contractSigned ? 'text-emerald-700' : 'text-amber-700'
+                            contractScanStatus === 'Valid'
+                              ? 'text-emerald-700'
+                              : contractScanStatus === 'Ditolak'
+                                ? 'text-rose-700'
+                                : contractScanStatus === 'Menunggu'
+                                  ? 'text-sky-700'
+                                  : 'text-amber-700'
                           }`}
                         >
-                          {emp.contractSigned ? 'TTD Digital' : 'Belum TTD'}
+                          {contractScanStatusLabel(contractScanStatus)}
                         </div>
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap">
@@ -656,7 +666,8 @@ export function SupervisorPanelView({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

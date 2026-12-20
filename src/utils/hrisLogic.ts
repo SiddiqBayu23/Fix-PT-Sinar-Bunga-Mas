@@ -1455,7 +1455,7 @@ export const DEFAULT_INVOICE_SETTINGS: InvoiceSettings = {
   vendorEmail: 'bussiness@sinarbungamas.co.id',
   vendorPhone: '0878-9996-4440 & 0813-1038-107',
   vendorNpwp: '1000000005792990',
-  vendorSignatoryName: 'Reza Dwi Rukmono',
+  vendorSignatoryName: 'Farendra',
   vendorSignatoryTitle: 'Direktur',
   clientName: 'PT. Internet Mulia Untuk Negeri',
   clientAttn: 'Attn : Finance Dept',
@@ -3254,7 +3254,12 @@ export function contractRemainingDays(contractEnd: string, todayIso: string): nu
 }
 
 export interface ContractNotificationDraft {
-  id: 'contract-unsigned' | 'contract-signed' | 'contract-expiring';
+  id:
+    | 'contract-unuploaded'
+    | 'contract-pending'
+    | 'contract-rejected'
+    | 'contract-verified'
+    | 'contract-expiring';
   severity: 'warning' | 'success' | 'error';
   title: string;
   description: string;
@@ -3262,15 +3267,15 @@ export interface ContractNotificationDraft {
 }
 
 /**
- * Notifikasi kontrak kerja untuk karyawan: peringatan belum TTD, konfirmasi sudah
- * ditandatangani, dan pengingat masa kontrak hampir berakhir.
+ * Notifikasi kontrak kerja untuk karyawan: pengingat unggah dokumen bertanda
+ * tangan, status verifikasi HRD, dan pengingat masa kontrak hampir berakhir.
  * `hrdReviewed` = dokumen perjanjian sudah diperiksa/disiapkan HRD.
  */
 export function buildContractNotifications(input: {
   contractType: string;
   contractEnd: string;
-  contractSigned: boolean;
-  contractSignedAt?: string;
+  documentStatus: 'Belum' | 'Menunggu' | 'Valid' | 'Ditolak';
+  reviewNotes?: string;
   hrdReviewed: boolean;
   isoDate: string;
   expiryWarningDays?: number;
@@ -3278,43 +3283,66 @@ export function buildContractNotifications(input: {
   const {
     contractType,
     contractEnd,
-    contractSigned,
-    contractSignedAt = '',
+    documentStatus,
+    reviewNotes = '',
     hrdReviewed,
     isoDate,
     expiryWarningDays = 30,
   } = input;
 
-  if (!contractSigned) {
+  if (documentStatus === 'Belum') {
     return [
       {
-        id: 'contract-unsigned',
+        id: 'contract-unuploaded',
         severity: 'warning',
         title: hrdReviewed
-          ? `Perjanjian Kerja (${contractType}) Sudah Diperiksa HRD — Cek Tanda Tangan`
-          : `Dokumen Perjanjian Kerja (${contractType}) Belum Ditandatangani`,
+          ? `Perjanjian Kerja (${contractType}) Sudah Diperiksa HRD — Unggah Dokumen Bertanda Tangan`
+          : `Dokumen Perjanjian Kerja (${contractType}) Belum Diunggah`,
         description: hrdReviewed
-          ? 'HRD sudah memeriksa isi perjanjian kerja Anda. Buka dokumen, cek apakah isinya sudah sesuai, lalu pastikan sudah ditandatangani secara digital.'
-          : 'Dokumen perjanjian kerja sudah tersedia. Cek apakah sudah ditandatangani, lalu tinjau dan tanda tangani secara digital.',
+          ? 'HRD sudah memeriksa isi perjanjian kerja Anda. Unduh PDF, minta Pihak Kedua menandatangani basah + materai Rp10.000, lalu unggah hasil pindaian di menu Dokumen.'
+          : 'Dokumen perjanjian kerja sudah tersedia. Unduh PDF, tanda tangani basah + materai Rp10.000, lalu unggah hasil pindaian di menu Dokumen.',
+        dismissible: false,
+      },
+    ];
+  }
+
+  if (documentStatus === 'Ditolak') {
+    return [
+      {
+        id: 'contract-rejected',
+        severity: 'error',
+        title: `Dokumen Kontrak (${contractType}) Ditolak HRD — Unggah Ulang`,
+        description: reviewNotes
+          ? `Catatan HRD: ${reviewNotes}. Unggah hasil pindaian pengganti di menu Dokumen.`
+          : 'Unggah hasil pindaian pengganti di menu Dokumen.',
         dismissible: false,
       },
     ];
   }
 
   const drafts: ContractNotificationDraft[] = [
-    {
-      id: 'contract-signed',
-      severity: 'success',
-      title: `Perjanjian Kerja (${contractType}) Sudah Ditandatangani`,
-      description: [
-        `Tanda tangan digital tercatat${contractSignedAt ? ` pada ${contractSignedAt}` : ''}.`,
-        isValidIsoDateString(contractEnd) ? `Masa kerja tercatat hingga ${contractEnd}.` : '',
-        'Tidak ada tindakan lanjutan.',
-      ]
-        .filter(Boolean)
-        .join(' '),
-      dismissible: true,
-    },
+    documentStatus === 'Menunggu'
+      ? {
+          id: 'contract-pending',
+          severity: 'warning',
+          title: `Dokumen Kontrak (${contractType}) Menunggu Verifikasi HRD`,
+          description:
+            'Dokumen bertanda tangan basah & bermaterai sudah diunggah dan sedang diperiksa Admin HRD.',
+          dismissible: true,
+        }
+      : {
+          id: 'contract-verified',
+          severity: 'success',
+          title: `Dokumen Kontrak (${contractType}) Sudah Diverifikasi HRD`,
+          description: [
+            'Dokumen bertanda tangan basah & bermaterai sudah diverifikasi HRD.',
+            isValidIsoDateString(contractEnd) ? `Masa kerja tercatat hingga ${contractEnd}.` : '',
+            'Tidak ada tindakan lanjutan.',
+          ]
+            .filter(Boolean)
+            .join(' '),
+          dismissible: true,
+        },
   ];
 
   const daysLeft = contractRemainingDays(contractEnd, isoDate);

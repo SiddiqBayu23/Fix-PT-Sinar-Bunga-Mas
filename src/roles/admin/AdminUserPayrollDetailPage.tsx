@@ -399,6 +399,8 @@ export function AdminUserPayrollDetailPage({
       overtimeMultiplierInput,
       overtimeSessionRateInput,
       payoutStatus,
+      resignDate,
+      employerBpjsActive,
       bosAdditionInput,
       bosDeductionInput,
       bosNote,
@@ -411,6 +413,7 @@ export function AdminUserPayrollDetailPage({
       payslipComponents,
       mergedSettings,
       periodIncomes,
+      leaves,
     ]
   );
 
@@ -537,6 +540,8 @@ export function AdminUserPayrollDetailPage({
     overtimeMultiplierInput,
     overtimeSessionRateInput,
     payoutStatus,
+    resignDate,
+    employerBpjsActive,
     bosAdditionInput,
     bosDeductionInput,
     selectedPeriod.key,
@@ -546,6 +551,7 @@ export function AdminUserPayrollDetailPage({
     mergedSettings,
     employee.uid,
     periodIncomes,
+    leaves,
   ]);
 
   // Log aktual kehadiran & lembur di periode ini

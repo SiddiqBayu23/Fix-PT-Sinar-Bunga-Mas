@@ -55,17 +55,13 @@ test('kontrak pendek bertanda tangan tidak dipecah ke halaman kedua', () => {
       'Kompensasi bulanan terdiri dari Gaji Pokok sebesar Rp 4.350.000 serta tunjangan jabatan dan operasional sesuai peraturan perusahaan.',
       'Hak cuti tahunan diberikan sebesar 12 hari kerja per tahun setelah memenuhi masa kerja ketentuan peraturan ketenagakerjaan.',
     ],
-    signedAt: '2026-01-01 08:00 WIB',
   });
   assert.equal(doc.getNumberOfPages(), 1);
 });
 
-test('renderContractPdf mencetak gambar tanda tangan elektronik', async () => {
-  // PNG 1x1 transparan: memastikan jalur addImage tidak melempar untuk TTD asli.
-  const signatureDataUrl =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+test('renderContractPdf mencetak gambar tanda tangan direktur', async () => {
   const text = Buffer.from(
-    await (await buildContractPdfBlob(employee, { ...contract, signatureDataUrl })).arrayBuffer()
+    await (await buildContractPdfBlob(employee, contract)).arrayBuffer()
   ).toString('latin1');
   assert.match(text, /\/Subtype \/Image\b/);
 });

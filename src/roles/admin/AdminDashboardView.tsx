@@ -147,6 +147,7 @@ export function AdminDashboardView({
     payrollSettings,
     userPayrollConfigs,
     periodIncomes,
+    leaves,
     wibNow.periodKey,
     wibNow.periodLabel,
   ]);

@@ -257,6 +257,16 @@ export async function convertFileToMarkdown(file: File): Promise<ConvertedDocume
   };
 }
 
+/** Masking NIK/KK/NPWP 15-16 digit dan nomor rekening sebelum dikirim ke model AI eksternal. */
+export function redactSensitiveDocumentText(markdown: string): string {
+  return markdown
+    .replace(/\b(\d{4})\d{7,8}(\d{4})\b/g, '$1********$2')
+    .replace(
+      /(\b(?:rekening|no\.?\s*rek(?:ening)?|bank)\b[^\d\n]{0,16})(\d{2})\d{4,14}(\d{2})/gi,
+      '$1$2******$3'
+    );
+}
+
 /** Blok konteks yang disisipkan ke pesan model untuk tiap dokumen. */
 export function buildDocumentContext(
   documents: Array<{ name: string; markdown: string }>,
@@ -265,7 +275,10 @@ export function buildDocumentContext(
   return documents
     .map(
       (document) =>
-        `### Dokumen: ${document.name}\n\n${truncateForModel(document.markdown, limit)}`
+        `### Dokumen: ${document.name}\n\n${truncateForModel(
+          redactSensitiveDocumentText(document.markdown),
+          limit
+        )}`
     )
     .join('\n\n');
 }

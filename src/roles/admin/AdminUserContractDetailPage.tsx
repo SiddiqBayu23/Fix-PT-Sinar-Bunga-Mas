@@ -11,7 +11,6 @@ import {
   Printer,
   RotateCcw,
   Save,
-  ShieldAlert,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -20,7 +19,7 @@ import { EmployeeAvatar } from '../../shared/EmployeeAvatar';
 import { ContractDocumentBody } from '../../shared/ContractDocumentBody';
 import { ContractSignatureBlock } from '../../shared/ContractSignatureBlock';
 import { downloadContractPdf } from '../../utils/contractPdf';
-import { contractHeaderSubtitle } from '../../utils/contractText';
+import { contractHeaderSubtitle, contractScanStatusOf } from '../../utils/contractText';
 import {
   CONTRACT_SCAN_ACCEPT,
   CONTRACT_SCAN_IMAGE_MAX_BYTES,
@@ -80,8 +79,6 @@ interface ContractFormState {
   contractEnd: string;
   baseSalary: string;
   leaveQuota: string;
-  contractSigned: boolean;
-  contractSignedAt: string;
   contractNumber: string;
   introText: string;
   clauses: string[];
@@ -98,13 +95,11 @@ function buildInitialContractForm(
     position: emp.position,
     division: emp.division,
     shiftCode: emp.shiftCode,
-    contractType: emp.contractType,
+    contractType: savedDoc?.contractType ?? emp.contractType,
     joinDate: emp.joinDate,
     contractEnd: emp.contractEnd,
     baseSalary: String(emp.baseSalary ?? 0),
     leaveQuota: String(emp.leaveQuota ?? 12),
-    contractSigned: Boolean(emp.contractSigned),
-    contractSignedAt: emp.contractSignedAt ?? '',
     contractNumber: doc.contractNumber,
     introText: doc.introText,
     clauses: [...doc.clauses],
@@ -126,7 +121,7 @@ const selectClass = `${inputClass} font-semibold`;
 /**
  * Halaman Editor PKO / PKWT per Karyawan (Admin HRD):
  * Mengedit jenis kontrak, masa berlaku, penempatan, gaji pokok,
- * hak cuti tahunan, serta status tanda tangan digital + pratinjau dokumen.
+ * hak cuti tahunan, serta status dokumen bertanda tangan + pratinjau dokumen.
  */
 export function AdminUserContractDetailPage({
   employee,
@@ -140,7 +135,6 @@ export function AdminUserContractDetailPage({
     divisionShiftRules,
     employeeContracts,
     saveEmployeeContractDocument,
-    resetContractSignature,
     setContractSignedScan,
     updateEmployeeProfile,
     wibNow,
@@ -181,6 +175,15 @@ export function AdminUserContractDetailPage({
     () => contractRemainingDays(form.contractEnd, wibNow.isoDate),
     [form.contractEnd, wibNow.isoDate]
   );
+  const contractScanStatus = contractScanStatusOf(savedContractDoc);
+  const contractScanLabel =
+    contractScanStatus === 'Belum'
+      ? 'Belum Unggah'
+      : contractScanStatus === 'Menunggu'
+        ? 'Menunggu Verifikasi'
+        : contractScanStatus === 'Valid'
+          ? 'Valid'
+          : 'Ditolak';
 
   const baseDoc = useMemo(
     () => savedContractDoc ?? buildDefaultContractDocument(employee),
@@ -196,11 +199,10 @@ export function AdminUserContractDetailPage({
     form.joinDate !== employee.joinDate ||
     form.contractEnd !== employee.contractEnd ||
     baseSalaryNum !== employee.baseSalary ||
-    leaveQuotaNum !== (employee.leaveQuota ?? 12) ||
-    form.contractSigned !== Boolean(employee.contractSigned) ||
-    form.contractSignedAt.trim() !== (employee.contractSignedAt ?? '');
+    leaveQuotaNum !== (employee.leaveQuota ?? 12);
 
   const isContractDocDirty =
+    form.contractType !== (savedContractDoc?.contractType ?? employee.contractType) ||
     form.contractNumber.trim() !== baseDoc.contractNumber ||
     form.introText.trim() !== baseDoc.introText ||
     form.notes.trim() !== (baseDoc.notes ?? '') ||
@@ -224,19 +226,6 @@ export function AdminUserContractDetailPage({
       joinDate: baseDate,
       contractEnd: addMonthsToIsoDate(baseDate, months),
     }));
-  };
-
-  const handleResetSignature = () => {
-    if (
-      !window.confirm(
-        `Reset tanda tangan ${employee.name}? Coretan, persetujuan, dan waktu TTD akan dihapus agar karyawan menandatangani ulang.`
-      )
-    ) {
-      return;
-    }
-    void resetContractSignature(employee.uid).then((res) => {
-      onShowToast(res.ok ? `Tanda tangan ${employee.name} berhasil direset.` : (res.error ?? 'Gagal mereset tanda tangan.'));
-    });
   };
 
   const handleResetForm = () => {
@@ -396,20 +385,6 @@ export function AdminUserContractDetailPage({
     if (baseSalaryNum !== employee.baseSalary) next.baseSalary = baseSalaryNum;
     if (rawQuota !== (employee.leaveQuota ?? 12)) next.leaveQuota = rawQuota;
 
-    const signedAtClean = form.contractSigned
-      ? form.contractSignedAt.trim() || `${wibNow.isoDate} ${wibNow.timeShort} WIB`
-      : '';
-    if (isContractDocDirty && employee.contractSigned) {
-      // Isi kontrak berubah: tanda tangan lama tidak lagi mewakili dokumen baru.
-      next.contractSigned = false;
-      next.contractSignedAt = '';
-    } else if (form.contractSigned !== Boolean(employee.contractSigned)) {
-      next.contractSigned = form.contractSigned;
-      next.contractSignedAt = signedAtClean;
-    } else if (signedAtClean !== (employee.contractSignedAt ?? '')) {
-      next.contractSignedAt = signedAtClean;
-    }
-
     const cleanNumber = form.contractNumber.trim();
     const cleanIntro = form.contractType === 'PKO' ? '' : form.introText.trim();
     const cleanClauses = form.clauses.map((c) => c.trim()).filter((c) => c.length > 0);
@@ -508,12 +483,16 @@ export function AdminUserContractDetailPage({
                 </span>
                 <span
                   className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
-                    form.contractSigned
+                    contractScanStatus === 'Valid'
                       ? 'bg-emerald-400/15 border-emerald-300/40 text-emerald-100'
-                      : 'bg-amber-400/15 border-amber-300/40 text-amber-100'
+                      : contractScanStatus === 'Ditolak'
+                        ? 'bg-rose-400/15 border-rose-300/40 text-rose-100'
+                        : contractScanStatus === 'Menunggu'
+                          ? 'bg-amber-400/15 border-amber-300/40 text-amber-100'
+                          : 'bg-white/15 border-white/25 text-white'
                   }`}
                 >
-                  {form.contractSigned ? 'TTD Digital Tercatat' : 'Belum TTD Digital'}
+                  Dokumen: {contractScanLabel}
                 </span>
                 {remainingDays !== null && (
                   <span
@@ -559,9 +538,6 @@ export function AdminUserContractDetailPage({
                   clauses: form.clauses,
                   notes: form.notes,
                   contractType: form.contractType,
-                  signatureDataUrl: savedContractDoc?.signatureDataUrl,
-                  consentAt: savedContractDoc?.consentAt,
-                  signedAt: savedContractDoc?.signedAt || employee.contractSignedAt,
                 })
                   .then((filename) => onShowToast(`Kontrak PDF diunduh: ${filename}`))
                   .catch(() => onShowToast('Gagal membuat PDF kontrak. Periksa koneksi lalu coba lagi.'));
@@ -817,63 +793,72 @@ export function AdminUserContractDetailPage({
             </div>
           </section>
 
-          {/* Section 4: Status Tanda Tangan Digital */}
+          {/* Section 4: Status Dokumen Bertanda Tangan */}
           <section className="rounded-3xl bg-white p-5 shadow-xs border border-slate-200/80 space-y-3">
             <h3 className="text-sm sm:text-base font-extrabold text-[#0B2453] pb-2 border-b border-slate-100">
-              Status Tanda Tangan Digital
+              Status Dokumen Bertanda Tangan
             </h3>
 
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div className="space-y-2 min-w-0">
-                {form.contractSigned ? (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      Sudah TTD Digital ({savedContractDoc?.signedAt || form.contractSignedAt || 'Tercatat'})
-                    </span>
-                  </div>
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-xs">
+              <div
+                className={`inline-flex items-center gap-1.5 font-extrabold ${
+                  contractScanStatus === 'Valid'
+                    ? 'text-emerald-700'
+                    : contractScanStatus === 'Ditolak'
+                      ? 'text-rose-700'
+                      : contractScanStatus === 'Menunggu'
+                        ? 'text-amber-700'
+                        : 'text-slate-600'
+                }`}
+              >
+                {contractScanStatus === 'Valid' ? (
+                  <CheckCircle2 className="w-4 h-4" />
                 ) : (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-700">
-                    <ShieldAlert className="w-4 h-4" />
-                    <span>Belum TTD Digital (menunggu tanda tangan karyawan)</span>
-                  </div>
+                  <FileBadge2 className="w-4 h-4" />
                 )}
-                {savedContractDoc?.consentAt && (
-                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Sudah membaca &amp; setuju pada {savedContractDoc.consentAt}</span>
-                  </div>
-                )}
-                {savedContractDoc?.signatureDataUrl && (
-                  <div className="rounded-xl border border-slate-200 bg-white p-2 inline-block">
-                    <img
-                      src={savedContractDoc.signatureDataUrl}
-                      alt={`Tanda tangan ${employee.name}`}
-                      className="h-16 w-48 object-contain"
-                    />
-                  </div>
-                )}
-                {savedContractDoc?.templateTitle && (
-                  <div className="text-[11px] text-slate-500">
-                    Template: <strong className="text-[#0B2453]">{savedContractDoc.templateTitle}</strong>
-                  </div>
-                )}
-                <p className="text-[11px] text-slate-500">
-                  Tanda tangan hanya dapat dilakukan karyawan lewat coretan di aplikasi. Isi kontrak
-                  yang diubah otomatis mereset TTD agar karyawan menandatangani ulang.
-                </p>
+                <span>{contractScanLabel}</span>
               </div>
-
-              {(form.contractSigned || savedContractDoc?.signedAt) && (
-                <button
-                  type="button"
-                  onClick={handleResetSignature}
-                  className="h-9 px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset TTD</span>
-                </button>
+              {savedContractDoc?.signedScanUrl && (
+                <div className="text-slate-700">
+                  Berkas:{' '}
+                  <strong className="text-[#0B2453]">
+                    {attachmentDisplayName(savedContractDoc.signedScanUrl)}
+                  </strong>
+                </div>
               )}
+              {savedContractDoc?.signedScanUploadedAt && (
+                <div className="text-[11px] text-slate-500">
+                  Diunggah {savedContractDoc.signedScanUploadedAt}
+                  {savedContractDoc.signedScanUploadedBy
+                    ? ` oleh ${savedContractDoc.signedScanUploadedBy}`
+                    : ''}
+                </div>
+              )}
+              {savedContractDoc?.signedScanReviewStatus === 'Valid' &&
+                savedContractDoc.signedScanReviewedBy && (
+                  <div className="text-[11px] font-semibold text-emerald-700">
+                    Diverifikasi {savedContractDoc.signedScanReviewedBy}
+                    {savedContractDoc.signedScanReviewedAt
+                      ? ` • ${savedContractDoc.signedScanReviewedAt}`
+                      : ''}
+                  </div>
+                )}
+              {savedContractDoc?.signedScanReviewNotes && (
+                <div className="text-[11px] font-semibold text-rose-700">
+                  Catatan HRD: {savedContractDoc.signedScanReviewNotes}
+                </div>
+              )}
+              {savedContractDoc?.templateTitle && (
+                <div className="text-[11px] text-slate-500">
+                  Template: <strong className="text-[#0B2453]">{savedContractDoc.templateTitle}</strong>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500">
+                Tidak ada tanda tangan digital di aplikasi. Unduh PDF, minta Pihak Kedua
+                menandatangani basah + materai Rp10.000, lalu unggah hasil pindaian di panel kanan.
+                Karyawan juga dapat mengunggah sendiri dari menu Dokumen. Mengubah isi kontrak
+                otomatis menghapus hasil pindaian lama.
+              </p>
             </div>
           </section>
 
@@ -1063,28 +1048,13 @@ export function AdminUserContractDetailPage({
             />
 
             <div className="pt-4 border-t border-slate-200">
-              <ContractSignatureBlock
-                employee={employee}
-                signatureDataUrl={savedContractDoc?.signatureDataUrl}
-              />
+              <ContractSignatureBlock employee={employee} />
             </div>
 
-            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-[#0B2453]">Status Tanda Tangan Digital</div>
-                {form.contractSigned ? (
-                  <div className="mt-1 inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      Telah Ditandatangani secara elektronik ({form.contractSignedAt || 'Tercatat'})
-                    </span>
-                  </div>
-                ) : (
-                  <div className="mt-1 text-xs font-bold text-amber-700">
-                    Menunggu tanda tangan elektronik karyawan.
-                  </div>
-                )}
-              </div>
+            <div className="pt-3 border-t border-slate-200 text-[11px] leading-relaxed text-slate-500">
+              Pihak Kedua menandatangani dokumen secara basah dan membubuhkan materai Rp10.000,
+              lalu unggah hasil pindaian pada panel “Kontrak Bertanda Tangan &amp; Bermaterai” di
+              bawah.
             </div>
           </div>
 
@@ -1096,8 +1066,8 @@ export function AdminUserContractDetailPage({
                   <span>Kontrak Bertanda Tangan &amp; Bermaterai</span>
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                  Unduh PDF, bubuhkan tanda tangan basah + materai Rp10.000 pada tempat yang
-                  disediakan, lalu unggah hasil pindaiannya di sini. Karyawan juga dapat
+                  Unduh PDF, minta Pihak Kedua menandatangani basah + membubuhkan materai
+                  Rp10.000, lalu unggah hasil pindaiannya di sini. Karyawan juga dapat
                   mengunggah sendiri dari menu Dokumen.
                 </p>
               </div>

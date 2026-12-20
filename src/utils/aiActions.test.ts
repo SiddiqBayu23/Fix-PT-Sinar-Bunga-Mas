@@ -6,6 +6,7 @@ import {
   extractActionBlocks,
   extractAdminActionBlocks,
   hasCreateEmployeeIntent,
+  isBareCreateEmployeeRequest,
   normalizeDraftKeys,
   parseEmployeeDraftsFromDocuments,
   parseQuickEmployeeLines,
@@ -108,13 +109,24 @@ test('parseQuickEmployeeLines: boleh hanya nama + email (sisanya kosong)', () =>
   assert.equal(drafts[0].position, '');
 });
 
-test('hasCreateEmployeeIntent membedakan permintaan tambah vs pertanyaan biasa', () => {
+test('hasCreateEmployeeIntent & isBareCreateEmployeeRequest membedakan kalimat kosong vs kalimat berdetail', () => {
   assert.equal(hasCreateEmployeeIntent('tolong tambahkan karyawan baru'), true);
   assert.equal(hasCreateEmployeeIntent('bisa input user lewat AI?'), true);
   assert.equal(hasCreateEmployeeIntent('daftarkan akun untuk Budi'), true);
   assert.equal(hasCreateEmployeeIntent('berapa jumlah karyawan aktif?'), false);
   assert.equal(hasCreateEmployeeIntent('jelaskan alur persetujuan cuti'), false);
   assert.equal(hasCreateEmployeeIntent(''), false);
+
+  assert.equal(isBareCreateEmployeeRequest('buatkan user baru'), true);
+  assert.equal(isBareCreateEmployeeRequest('tolong tambahkan karyawan baru'), true);
+  assert.equal(
+    isBareCreateEmployeeRequest('tolong buatkan akun karyawan atas nama Budi divisi Security jabatan Satpam'),
+    false
+  );
+  assert.equal(
+    isBareCreateEmployeeRequest('daftarkan Budi Santoso budi@sbm.local Operasional'),
+    false
+  );
 });
 
 test('buildActionRows memvalidasi draft seperti Impor Excel', () => {

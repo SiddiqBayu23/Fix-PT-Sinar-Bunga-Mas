@@ -70,9 +70,12 @@ test('detectDivisionShiftIntent: menolak divisi tak dikenal dan jam tidak lengka
   );
 });
 
-test('detectEmployeeDataCheckIntent: cek lampiran bukan pembuatan akun', () => {
+test('detectEmployeeDataCheckIntent: cek lampiran bukan pembuatan akun atau cek database', () => {
   assert.equal(detectEmployeeDataCheckIntent('cek input data user menggunakan excel'), true);
   assert.equal(detectEmployeeDataCheckIntent('validasi data karyawan dari file csv'), true);
+  assert.equal(detectEmployeeDataCheckIntent('cek data karyawan ini', true), true);
+  assert.equal(detectEmployeeDataCheckIntent('cek data karyawan', false), false);
+  assert.equal(detectEmployeeDataCheckIntent('cek kelengkapan data karyawan'), false);
   assert.equal(detectEmployeeDataCheckIntent('tambahkan karyawan dari excel ini'), false);
   assert.equal(detectEmployeeDataCheckIntent('berapa karyawan aktif?'), false);
 });

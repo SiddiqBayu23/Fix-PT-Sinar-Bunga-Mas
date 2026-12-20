@@ -9,6 +9,7 @@ import {
   isSupportedDocument,
   markdownFileName,
   normalizeExtractedText,
+  redactSensitiveDocumentText,
   rowsToMarkdownTable,
   truncateForModel,
   truncateMarkdown,
@@ -136,4 +137,14 @@ test('buildDocumentContext menyusun blok konteks untuk model', () => {
   assert.match(context, /### Dokumen: kontrak\.md/);
   assert.match(context, /### Dokumen: rekap\.csv/);
   assert.match(context, /dipotong/);
+});
+
+test('redactSensitiveDocumentText menyamarkan NIK/KK 16 digit dan nomor rekening', () => {
+  const masked = redactSensitiveDocumentText(
+    'NIK 3175011505900001 | Rekening: 1234567890 | Gaji 5000000'
+  );
+  assert.ok(!masked.includes('3175011505900001'));
+  assert.ok(masked.includes('3175********0001'));
+  assert.ok(!masked.includes('1234567890'));
+  assert.ok(masked.includes('5000000'), 'nominal gaji tetap terbaca untuk input karyawan');
 });

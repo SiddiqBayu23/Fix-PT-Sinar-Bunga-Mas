@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Banknote,
   CheckCircle2,
   Clock3,
@@ -10,7 +9,6 @@ import {
   Image as ImageIcon,
   Loader2,
   Pencil,
-  PenTool,
   Printer,
   Trash2,
   Upload,
@@ -58,7 +56,6 @@ import {
   isR2StorageConfigured,
   uploadToR2,
 } from '../../utils/r2Storage';
-import { ContractSignatureModal } from './ContractSignatureModal';
 
 interface DocumentsViewProps {
   activeSubTab: DocumentSubTab;
@@ -79,7 +76,6 @@ export function DocumentsView({
     userPayrollConfigs,
     employeeContracts,
     wibNow,
-    signContract,
     submitMyContractScan,
     leaves,
   } = useHris();
@@ -94,7 +90,6 @@ export function DocumentsView({
       key: wibNow.periodKey,
       label: wibNow.periodLabel,
     };
-  const [signModalOpen, setSignModalOpen] = useState(false);
   const [contractPdfError, setContractPdfError] = useState('');
   const contractScanInputRef = useRef<HTMLInputElement>(null);
   const [contractScanBusy, setContractScanBusy] = useState(false);
@@ -154,6 +149,7 @@ export function DocumentsView({
     payrollSettings,
     userPayrollConfigs,
     periodIncomes,
+    leaves,
   ]);
   if (!currentUser || !payslip) return null;
 
@@ -603,7 +599,7 @@ export function DocumentsView({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
             <div>
               <h1 className="text-base sm:text-lg font-extrabold text-[#0B2453]">
-                Dokumen Perjanjian Kerja ({currentUser.contractType})
+                Dokumen Perjanjian Kerja ({contractDoc.contractType ?? currentUser.contractType})
               </h1>
               <p className="text-xs text-slate-500">{contractDoc.contractNumber}</p>
             </div>
@@ -618,16 +614,6 @@ export function DocumentsView({
                   <span>Edit PKO/PKWT Karyawan</span>
                 </button>
               )}
-              {!currentUser.contractSigned && employeeContracts[currentUser.uid] && (
-                <button
-                  type="button"
-                  onClick={() => setSignModalOpen(true)}
-                  className="h-10 px-4 rounded-xl bg-gradient-to-r from-[#C69214] to-[#A6760B] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <PenTool className="w-4 h-4" />
-                  <span>Baca &amp; Tanda Tangani</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -635,7 +621,6 @@ export function DocumentsView({
                   void downloadContractPdf(currentUser, {
                     ...contractDoc,
                     contractType: contractDoc.contractType ?? currentUser.contractType,
-                    signedAt: contractDoc.signedAt || currentUser.contractSignedAt,
                   }).catch(() =>
                     setContractPdfError(
                       'Gagal membuat PDF kontrak. Muat ulang halaman lalu coba lagi.'
@@ -675,9 +660,9 @@ export function DocumentsView({
                   <span>Hasil Pindaian Kontrak Bertanda Tangan &amp; Bermaterai</span>
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-                  Unduh PDF, bubuhkan tanda tangan basah + materai Rp10.000, lalu unggah hasil
-                  pindaian (PDF atau foto). Berkas disimpan di Cloudflare R2 dan diverifikasi
-                  Admin HRD.
+                  Unduh PDF, minta Pihak Kedua menandatangani basah + membubuhkan materai
+                  Rp10.000, lalu unggah hasil pindaian (PDF atau foto). Berkas disimpan di
+                  Cloudflare R2 dan diverifikasi Admin HRD.
                 </p>
               </div>
               <span
@@ -817,57 +802,10 @@ export function DocumentsView({
             </p>
           </div>
 
-          {/* Pengingat cek TTD: hanya tampil selama kontrak belum ditandatangani. */}
-          {!currentUser.contractSigned && !employeeContracts[currentUser.uid] && (
-            <div className="no-print rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-              Tombol tanda tangan digital aktif setelah Admin HRD menetapkan isi perjanjian kerja
-              Anda. Hubungi HRD bila kontrak belum bisa ditandatangani.
-            </div>
-          )}
-          {!currentUser.contractSigned && (
-            <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div
-                className={`rounded-2xl border px-3.5 py-2.5 text-xs ${
-                  employeeContracts[currentUser.uid]
-                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                    : 'border-slate-200 bg-slate-50 text-slate-700'
-                }`}
-              >
-                <div className="font-extrabold flex items-center gap-1.5">
-                  <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {employeeContracts[currentUser.uid]
-                      ? 'Sudah Diperiksa HRD'
-                      : 'Belum Diperiksa HRD'}
-                  </span>
-                </div>
-                <p className="mt-0.5 font-semibold opacity-90">
-                  {employeeContracts[currentUser.uid]
-                    ? `Isi perjanjian sudah ditetapkan HRD${
-                        employeeContracts[currentUser.uid]?.templateTitle
-                          ? ` dari template “${employeeContracts[currentUser.uid]?.templateTitle}”`
-                          : ''
-                      }. Baca seluruh isinya sebelum menyetujui.`
-                    : 'Isi perjanjian masih memakai template bawaan dan belum ditetapkan HRD.'}
-                </p>
-              </div>
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
-                <div className="font-extrabold flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#C69214]" />
-                  <span>Cek: Apakah Sudah Ditandatangani?</span>
-                </div>
-                <p className="mt-0.5 font-semibold opacity-90">
-                  Dokumen ini belum bertanda tangan digital. Tekan &ldquo;Baca &amp; Tanda
-                  Tangani&rdquo;, centang pernyataan setuju, lalu coret tanda tangan Anda.
-                </p>
-              </div>
-            </div>
-          )}
-
           <div className="rounded-2xl border border-slate-200 bg-[#FAFBFD] p-5 space-y-4 text-xs sm:text-sm text-slate-700 leading-relaxed">
             <div className="text-center pb-3 border-b border-slate-200">
               <div className="text-sm sm:text-base font-extrabold text-[#0B2453]">
-                {contractTypeFullLabel(currentUser.contractType)}
+                {contractTypeFullLabel(contractDoc.contractType ?? currentUser.contractType)}
               </div>
               <div className="text-xs font-semibold text-[#9A6F0B]">
                 {contractHeaderSubtitle(contractDoc.contractType ?? currentUser.contractType)}
@@ -885,55 +823,15 @@ export function DocumentsView({
             />
 
             <div className="pt-4 border-t border-slate-200">
-              <ContractSignatureBlock
-                employee={currentUser}
-                signatureDataUrl={employeeContracts[currentUser.uid]?.signatureDataUrl}
-              />
+              <ContractSignatureBlock employee={currentUser} />
             </div>
 
-            <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-[#0B2453]">Status Tanda Tangan Digital</div>
-                {currentUser.contractSigned ? (
-                  <>
-                    <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-700">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        Telah Ditandatangani secara elektronik (
-                        {employeeContracts[currentUser.uid]?.signedAt ||
-                          currentUser.contractSignedAt ||
-                          'Tercatat'}
-                        )
-                      </span>
-                    </div>
-                    {employeeContracts[currentUser.uid]?.consentAt && (
-                      <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          Saya sudah membaca dan setuju pada{' '}
-                          {employeeContracts[currentUser.uid]?.consentAt}
-                        </span>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="text-xs font-bold text-amber-700">
-                    Menunggu persetujuan dan tanda tangan elektronik karyawan.
-                  </div>
-                )}
-              </div>
+            <div className="pt-3 border-t border-slate-200 text-[11px] leading-relaxed text-slate-500">
+              Pihak Kedua menandatangani dokumen secara basah dan membubuhkan materai Rp10.000,
+              lalu unggah hasil pindaian melalui panel “Hasil Pindaian Kontrak” di atas.
             </div>
           </div>
         </section>
-      )}
-
-      {signModalOpen && employeeContracts[currentUser.uid] && (
-        <ContractSignatureModal
-          contractNumber={contractDoc.contractNumber}
-          templateTitle={employeeContracts[currentUser.uid]?.templateTitle}
-          onSubmit={(signatureDataUrl) => signContract(currentUser.uid, signatureDataUrl)}
-          onClose={() => setSignModalOpen(false)}
-        />
       )}
 
       {contractScanPreview && (

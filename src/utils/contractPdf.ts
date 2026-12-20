@@ -9,6 +9,7 @@ import {
   resolveContractIdentity,
   safeContractFileName,
 } from './contractText';
+import { DIRECTOR_SIGNATURE_DATA_URL } from './directorSignature';
 
 type ContractPdfSource = Pick<
   EmployeeContractDocument,
@@ -17,9 +18,6 @@ type ContractPdfSource = Pick<
   | 'clauses'
   | 'notes'
   | 'contractType'
-  | 'signatureDataUrl'
-  | 'consentAt'
-  | 'signedAt'
 >;
 
 /** Ukuran A4 dalam poin (1 pt = 1/72 inci), sama dengan margin 2 cm dokumen Word lama. */
@@ -196,15 +194,11 @@ function drawIdentityTable(cursor: PdfCursor, rows: IdentityTableRow[]) {
 }
 
 /**
- * Blok tanda tangan dua kolom: tempat materai, garis tanda tangan, dan nama
- * terang. Gambar tanda tangan elektronik (bila ada) dicetak di atas garis
- * Pihak Kedua supaya hasil PDF sama dengan pratinjau aplikasi.
+ * Blok tanda tangan dua kolom: Pihak Pertama memakai gambar tanda tangan
+ * direktur tanpa materai; Pihak Kedua menyediakan tempat materai Rp10.000
+ * dan garis tanda tangan basah.
  */
-function drawSignatureBlock(
-  cursor: PdfCursor,
-  employee: Employee,
-  document: ContractPdfSource
-) {
+function drawSignatureBlock(cursor: PdfCursor, employee: Employee) {
   const identity = resolveContractIdentity(employee);
   // Blok dipadatkan (174 pt) supaya kontrak pendek tetap satu halaman.
   const blockHeight = 174;
@@ -230,17 +224,12 @@ function drawSignatureBlock(
   doc.text(CONTRACT_COMPANY.name, leftCenter, top + 50, { align: 'center' });
   doc.text(identity.name, rightCenter, top + 50, { align: 'center' });
 
-  drawMateraiBox(cursor, leftCenter, top + 57);
   drawMateraiBox(cursor, rightCenter, top + 57);
 
   const lineY = top + 149;
-  if (document.signatureDataUrl) {
-    try {
-      doc.addImage(document.signatureDataUrl, 'PNG', rightCenter - 66, lineY - 34, 132, 32);
-    } catch {
-      // Tanda tangan elektronik tidak bisa digambar (PNG rusak): tetap sediakan garis basah.
-    }
-  }
+  const sigW = 90;
+  const sigH = (sigW * 399) / 430;
+  doc.addImage(DIRECTOR_SIGNATURE_DATA_URL, 'PNG', leftCenter - sigW / 2, lineY - sigH + 2, sigW, sigH);
   doc.setLineWidth(0.7);
   doc.line(leftCenter - 72, lineY, leftCenter + 72, lineY);
   doc.line(rightCenter - 72, lineY, rightCenter + 72, lineY);
@@ -250,37 +239,6 @@ function drawSignatureBlock(
   doc.text(identity.name, rightCenter, top + 163, { align: 'center' });
 
   cursor.y = top + blockHeight;
-}
-
-/**
- * Catatan penutup (TTD elektronik/persetujuan). Bila tidak cukup ruang di badan
- * dokumen, catatan dicetak sebagai catatan kaki di atas footer halaman yang sama
- * agar tidak menjadi halaman yatim.
- */
-function drawClosingNotes(cursor: PdfCursor, notes: string[]) {
-  if (notes.length === 0) return;
-  const { doc } = cursor;
-  setFont(cursor, 'italic', 9);
-  const lines = notes.flatMap(
-    (note) => doc.splitTextToSize(note, CONTENT_W) as string[]
-  );
-  const noteGap = 10;
-  const noteLineHeight = 13;
-
-  if (cursor.y + noteGap + lines.length * noteLineHeight <= BOTTOM) {
-    cursor.y += noteGap;
-    for (const line of lines) {
-      doc.text(line, MARGIN, cursor.y + 9);
-      cursor.y += noteLineHeight;
-    }
-    return;
-  }
-
-  // Badan dokumen sudah penuh: catatan menjadi footnote di atas footer.
-  const footerNoteY = BOTTOM + 14;
-  lines.forEach((line, index) => {
-    doc.text(line, MARGIN, footerNoteY + index * noteLineHeight);
-  });
 }
 
 /** Nomor dokumen + nomor halaman pada semua halaman setelah isi selesai. */
@@ -406,20 +364,7 @@ export function renderContractPdf(employee: Employee, document: ContractPdfSourc
     drawParagraph(cursor, document.notes.trim(), { align: 'justify', after: 10 });
   }
 
-  drawSignatureBlock(cursor, employee, document);
-
-  const closingNotes: string[] = [];
-  if (document.signedAt) {
-    closingNotes.push(
-      `Ditandatangani secara elektronik oleh ${identity.name} pada ${document.signedAt}.`
-    );
-  }
-  if (document.consentAt) {
-    closingNotes.push(
-      `Pihak Kedua menyatakan telah membaca dan menyetujui seluruh isi perjanjian pada ${document.consentAt}.`
-    );
-  }
-  drawClosingNotes(cursor, closingNotes);
+  drawSignatureBlock(cursor, employee);
 
   drawFooters(cursor, document.contractNumber);
   return doc;
@@ -446,8 +391,7 @@ export async function downloadContractPdf(
   link.download = filename;
   document.body.appendChild(link);
   link.click();
-  link.remove();
-  // Jangan cabut URL sebelum peramban memulai unduhan (Safari/Firefox).
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
   return filename;
 }

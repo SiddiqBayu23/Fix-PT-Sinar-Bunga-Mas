@@ -26,6 +26,7 @@ import type {
   SubmissionSubTab,
 } from '../../types/hris';
 import { EXCEL_MIME, buildAttendanceExcel, downloadTextFile } from '../../utils/exportUtils';
+import { contractScanStatusOf } from '../../utils/contractText';
 import {
   formatDuration,
   formatIndonesianDateFromIso,
@@ -57,6 +58,7 @@ export function DashboardHome({
     overtimes,
     shiftSwaps,
     exitClearances,
+    employeeContracts,
     localPhotos,
     userPayrollConfigs,
     wibNow,
@@ -656,8 +658,11 @@ export function DashboardHome({
               <span>Kontrak Kerja</span>
               <span className="font-bold text-[#0B2453] inline-flex items-center gap-1">
                 {currentUser.contractType}
-                {currentUser.contractSigned && (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                {contractScanStatusOf(employeeContracts[currentUser.uid]) === 'Valid' && (
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 text-emerald-600"
+                    aria-label="Dokumen kontrak sudah diverifikasi HRD"
+                  />
                 )}
               </span>
             </div>

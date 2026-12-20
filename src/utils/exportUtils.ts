@@ -1,6 +1,7 @@
 import type {
   AttendanceRecord,
   Employee,
+  EmployeeContractDocument,
   EmployeePeriodIncome,
   ExitClearanceRequest,
   InvoiceSummary,
@@ -66,6 +67,25 @@ function stripInvalidXmlChars(value: string): string {
     }
   }
   return out;
+}
+
+const PLAIN_NEGATIVE_NUM = /^-\d+(?:[.,]\d+)?$/;
+
+/**
+ * Cegah CSV / Spreadsheet Formula Injection (`=`, `+`, `@`, `\t`, `\r`, atau `-`
+ * yang bukan angka negatif biasa) saat berkas dibuka di Excel / LibreOffice.
+ */
+export function neutralizeSpreadsheetFormula(value: string): string {
+  const trimmed = value.trimStart();
+  if (!trimmed) return value;
+  const first = trimmed[0];
+  if (first === '=' || first === '+' || first === '@' || first === '\t' || first === '\r') {
+    return `'${value}`;
+  }
+  if (first === '-' && !PLAIN_NEGATIVE_NUM.test(trimmed)) {
+    return `'${value}`;
+  }
+  return value;
 }
 
 function xmlEscape(val: string | number | boolean | undefined | null): string {
@@ -141,7 +161,8 @@ function renderExcelWorksheet(sheet: ExcelSheet): string {
                 : isNum
                   ? 'CellNum'
                   : 'Cell';
-          return `<Cell ss:StyleID="${styleId}"><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEscape(cell)}</Data></Cell>`;
+          const safeCell = isNum ? cell : neutralizeSpreadsheetFormula(String(cell ?? ''));
+          return `<Cell ss:StyleID="${styleId}"><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEscape(safeCell)}</Data></Cell>`;
         })
         .join('');
       return `<Row ss:Height="${kind === 'grand' ? '22' : '19'}">${cells}</Row>`;
@@ -256,10 +277,10 @@ ${sheets.map(renderExcelWorksheet).join('\n')}
 </Workbook>`;
 }
 
-/** Bungkus nilai sel CSV: kutip bila mengandung pemisah/kutip/baris baru. */
+/** Bungkus nilai sel CSV: cegah formula injection & kutip bila mengandung pemisah/kutip/baris baru. */
 export function csvCell(value: string | number): string {
-  const text = String(value ?? '');
-  return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const raw = typeof value === 'number' ? String(value) : neutralizeSpreadsheetFormula(String(value ?? ''));
+  return /[";\n\r]/.test(raw) ? `"${raw.replace(/"/g, '""')}"` : raw;
 }
 
 /** CSV siap dibuka Excel Indonesia: pemisah `;`, BOM UTF-8, akhir baris CRLF. */
@@ -320,8 +341,15 @@ export interface EmployeeExportColumn {
   group: EmployeeExportGroup;
   /** Ikut tercentang saat dialog ekspor dibuka; kolom lain hanya bila dipilih HRD. */
   defaultOn: boolean;
-  /** `nameOf(uid)` menghasilkan nama atasan langsung baris terkait. */
-  value: (emp: Employee, nameOf: (uid: string) => string) => string | number;
+  /**
+   * `nameOf(uid)` menghasilkan nama atasan langsung baris terkait;
+   * `contracts` (bila tersedia) memberi status dokumen kontrak bertanda tangan.
+   */
+  value: (
+    emp: Employee,
+    nameOf: (uid: string) => string,
+    contracts?: Record<string, EmployeeContractDocument>
+  ) => string | number;
 }
 
 /**
@@ -366,10 +394,17 @@ export const EMPLOYEE_EXPORT_COLUMNS: EmployeeExportColumn[] = [
   },
   {
     id: 'ttdKontrak',
-    label: 'Kontrak Ditandatangani',
+    label: 'Dokumen Kontrak Bertanda Tangan',
     group: 'Kontrak & Gaji',
     defaultOn: true,
-    value: (e) => (e.contractSigned ? 'Sudah' : 'Belum'),
+    value: (e, _nameOf, contracts) =>
+      contracts
+        ? contracts[e.uid]?.signedScanUrl
+          ? 'Sudah Diunggah'
+          : 'Belum Diunggah'
+        : e.contractSigned
+          ? 'Sudah'
+          : 'Belum',
   },
   { id: 'gajiPokok', label: 'Gaji Pokok', group: 'Kontrak & Gaji', defaultOn: true, value: (e) => e.baseSalary },
   { id: 'sisaCuti', label: 'Sisa Cuti', group: 'Kepegawaian', defaultOn: true, value: (e) => e.leaveQuota },
@@ -447,14 +482,17 @@ export interface EmployeeExportTable {
 export function buildEmployeeExportTable(
   employees: Employee[],
   columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
-  lookup: Employee[] = employees
+  lookup: Employee[] = employees,
+  contracts?: Record<string, EmployeeContractDocument>
 ): EmployeeExportTable {
   const columns = employeeExportColumns(columnIds);
   const names = new Map(lookup.map((emp) => [emp.uid, emp.name]));
   return {
     headers: columns.map((column) => column.label),
     rows: employees.map((emp) =>
-      columns.map((column) => column.value(emp, (uid) => names.get(uid) ?? ''))
+      columns.map((column) =>
+        column.value(emp, (uid) => names.get(uid) ?? '', contracts)
+      )
     ),
   };
 }
@@ -463,9 +501,10 @@ export function buildEmployeeExportTable(
 export function buildEmployeesExcel(
   employees: Employee[],
   columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
-  lookup?: Employee[]
+  lookup?: Employee[],
+  contracts?: Record<string, EmployeeContractDocument>
 ): string {
-  const table = buildEmployeeExportTable(employees, columnIds, lookup);
+  const table = buildEmployeeExportTable(employees, columnIds, lookup, contracts);
   return renderExcelWorkbook([{ name: 'Karyawan', headers: table.headers, rows: table.rows }]);
 }
 
@@ -473,9 +512,10 @@ export function buildEmployeesExcel(
 export function buildEmployeesCsv(
   employees: Employee[],
   columnIds: string[] = DEFAULT_EMPLOYEE_EXPORT_COLUMNS,
-  lookup?: Employee[]
+  lookup?: Employee[],
+  contracts?: Record<string, EmployeeContractDocument>
 ): string {
-  const table = buildEmployeeExportTable(employees, columnIds, lookup);
+  const table = buildEmployeeExportTable(employees, columnIds, lookup, contracts);
   return renderCsvRows([table.headers, ...table.rows]);
 }
 
