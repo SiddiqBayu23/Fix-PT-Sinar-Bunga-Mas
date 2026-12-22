@@ -360,7 +360,13 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
  * Tanpa huruf/angka yang mudah tertukar (0/O, 1/l/I) dan selalu memuat
  * minimal satu huruf besar serta satu angka.
  */
-export function generateInitialPassword(random: () => number = Math.random, length = 12): string {
+function cryptoRandomFraction(): number {
+  const buf = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(buf);
+  return buf[0] / 0x100000000;
+}
+
+export function generateInitialPassword(random: () => number = cryptoRandomFraction, length = 12): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
   const size = Math.max(8, Math.trunc(length));
   const chars: string[] = [];
